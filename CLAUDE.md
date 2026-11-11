@@ -29,4 +29,5 @@ Copilot) and `.claude/skills/` (for Claude Code). **Always edit files in
 - `documentation/crypto-verification.md` — Crypto verification guide (ML-KEM/Kyber patterns)
 - `documentation/std-models.md` — Adding a model of the Rust standard library (tests, specs)
 - `documentation/tips-and-tricks.md` — Pitfalls, tips, and tricks
+- `documentation/deep-embedding.md` — The `-deep` mode: deep AST terms and denotation theorems
 - `documentation/glossary.md` — Glossary of Aeneas-specific terms
