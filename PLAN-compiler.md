@@ -242,6 +242,122 @@ What it decides, and therefore what is trusted:
   instance), the same, once their serialisation code compiles. This is the check on the
   trusted part.
 
+## 7b. Phase M: a memory model for the in-place updates
+
+**The gap.** The semantics of the IR is functional: `borrow` reads an element and binds
+the setter as the backward function, `appVar back x'` *returns* the updated container,
+and the old one is still a value of the environment. The printer renders slices and
+vectors as views (a pointer and a length) and the application of the backward function as
+a store through the view, so the buffer the old container points to changes too. The two
+agree only if nothing reads the old container, or a view aliasing it, after the store.
+Rust's borrow checker guarantees it and Aeneas's translation preserves it, but the IR does
+not record it and nothing in Lean checks it: this is the one rendering decision of the
+printer justified by a property of the source rather than of the IR (`CPrint.lean`,
+"Borrows"). Phase M closes it.
+
+**The shape.** A second, imperative semantics of the same IR, `Stmt.execM`, over an
+explicit heap of buffers in which the container values are references, and a simulation
+theorem: on programs satisfying a decidable ownership discipline checked by the compiler
+(like `borrowsOk`), the heap semantics agrees with the unchecked semantics `execU` through
+a read-back relation. The printer then renders `execM` clause for clause, and the store
+through a view is literally what `execM` does. What stays trusted is the correspondence
+between the heap of `execM` and C memory (a buffer is a C array or a `malloc`ed block, a
+view is a pointer and a length, assignment copies arrays and shares views), which is
+syntactic. The alternative, a C-subset AST with its own memory semantics and a verified
+printer into it, is the CompCert-style endgame and is listed last.
+
+### Design
+
+- **Memory values.** `Ty.denoteM σ : Ty N → Type` is `Ty.denote` except that an array, a
+  slice and a vector denote a *reference*: `⟨loc, off, len⟩` for a slice, `⟨loc, len,
+  cap⟩` for a vector (the capacity is in the C and not in the model, so it lives here),
+  `loc` for an array. The ADTs of the closed world are the obstacle: their Lean types are
+  the generated structures, with `Vec` fields of the functional type, and their memory
+  representation must hold references instead. So the memory value of an ADT is generic,
+  a tag and the memory values of the fields (`MemVal`, an inductive in `Type`: scalars,
+  tuples, `ctor tag fields`, `arr`, `view`), and the conversions go through the instances:
+  `toMem` by `ElimFn.elim` at result type `MemVal` (allowed: `MemVal : Type`), `ofMem`
+  by `CtorFn.ctor`. They need two more laws on the generated instances, both provable by
+  `cases x <;> rfl` and given as default proofs like `elim_map`, so the OCaml does not
+  change: the β-law `elim (ctor v fields) alts = Fn.apply (alt v) fields` and the η-law
+  `elim x (the constructors) = x`.
+- **The heap.** `Heap σ := Nat → Option (Σ τ : Ty N, List (τ.denoteM σ))`, with `Ty N`
+  deriving `DecidableEq`. A buffer holds memory values, so containers of containers
+  (`Vec<Vec<u32>>`, a slice of structs holding vectors) are representable, but the first
+  version excludes them from the discipline (the printer already prints them; they keep
+  the informal argument until M.5).
+- **Read-back.** `R heap : (τ : Ty N) → τ.denote σ → τ.denoteM σ → Prop`, by recursion
+  on the descriptor: a slice value relates to a view whose buffer segment reads back to
+  its list; an ADT relates through `toMem`. Environments relate pointwise on the *live*
+  variables; the dead ones (an old container after the store) are unconstrained, which is
+  what makes the store sound.
+- **Copying.** The C copies arrays and structs on assignment and shares views. `execM`
+  does the same with a type-directed `copyM : (τ : Ty N) → τ.denoteM σ → Heap → τ.denoteM σ
+  × Heap` (a fresh buffer for an array, the same reference for a view), applied when a
+  variable of a container type is read as a value (`letVal`, a tuple or constructor
+  argument, a call argument). `arrayUpdate` is then copy-on-write (a fresh buffer with the
+  update, as the printer's `r = c; r.data[i] = x`), `sliceUpdate` and the stores of the
+  borrows are in place, `vecPush` is in place below the capacity and a fresh buffer plus a
+  copy at it (`realloc` may move), `arrayToSlice` is a view into the array's buffer (no
+  copy, hence the arrays must be buffers), and the `as_mut_slice` borrow becomes a view
+  into the array itself: the copy and the `memmove` the printer does today disappear.
+- **The discipline.** `ownOk : Stmt → Bool`, in the style of `borrowsOk`: after
+  `appVar back x'` on a slice or a vector, the variable of the container, every variable
+  holding a view derived from it (`arrayToSlice`, `sliceIter`, the pattern variables of a
+  `borrow` on it) and every variable holding a value built from it are dead in the
+  continuation; a view is derived from at most one live container at a time. The compiler
+  runs it after `borrowsOk` and reports `aliasing` when it fails. On the output of Aeneas
+  it should never fail (the borrow checker already enforced it); the dalek report says
+  whether the first version of the discipline is too coarse.
+- **The theorem.** `execM_of_execU`: for `s` with `ownOk s`, environments related on the
+  live variables, and `s.execU env = some v`, there are `heap'` and `vM` with
+  `s.execM envM heap = some (vM, heap')`, `R heap' τ v vM`, and the frame condition: the
+  buffers not reachable from the live variables of `env` are unchanged. Strong induction
+  on `sizeOf` as for the other two theorems; the loop case uses `loopU.partial_correctness`
+  (generated, since `loopU` is an `Option` fixpoint) with the relation as the motive; the
+  `switch` case uses `elim_map` and the two new laws.
+- **The printer.** `CPrint.lean` renders `execM`: the only visible changes are the
+  `as_mut_slice` borrow (no copy), `arrayToSlice` (unchanged text, now justified) and the
+  header, which replaces the ownership paragraph by a reference to `ownOk`.
+
+### Steps
+
+| Step | Content | Effort |
+|---|---|---|
+| M.0 | the discipline `ownOk` and its report; run on the test suite and dalek; this alone turns the informal assumption into an enforced one | 1 week |
+| M.1 | `Ty.denoteM`, `MemVal`, the two instance laws with default proofs, `Heap`, `R`, `copyM`; evaluation checks on the hand-written terms | 1 to 2 weeks |
+| M.2 | `execM`: the heap semantics of every statement and primitive, with the capacity in the vector views; `#eval` checks against `execU` on the hand-written terms | 1 to 2 weeks |
+| M.3 | `execM_of_execU`: the simulation with the frame condition; the loop and `switch` cases last | 3 to 5 weeks |
+| M.4 | the printer on `execM`: drop the copy of `as_mut_slice`, rewrite the header; harnesses; dalek | 1 week |
+| M.5 | containers of containers in the discipline and the relation | 2 weeks, optional |
+| M.6 | the endgame: a C-subset AST with a memory semantics, a verified printer into it, a trusted text printer of the AST | 2 to 3 months, optional |
+
+M.0 is worth doing on its own and first. M.1 to M.4 are about two months and make the
+printer's rendering of memory a theorem up to the C correspondence.
+
+### Risks
+
+- **The frame condition** is where simulation proofs of this kind spend their time: every
+  primitive needs its footprint, and `copyM` allocates. Keeping the heap a plain function
+  and the footprints as finite sets of locations, with one lemma per primitive, is the
+  known way through; a separation-logic layer would be more than this needs.
+- **Views into stack values.** The C views an array through the storage of a local
+  variable (`{a.data, n}`); the model boxes every array in a buffer, so the C
+  correspondence must identify an array-typed local with a buffer whose lifetime is the
+  variable's. Since the IR never returns a view into a local array that outlives it
+  (Rust forbids it, `ownOk` enforces the derived-view rule), this is a matter of stating
+  the correspondence carefully, not of the proof.
+- **The discipline may be too coarse** for some Aeneas output (a container used again
+  after a borrow whose backward function was applied, in a shape the borrow checker
+  allows but the first `ownOk` does not). The report on dalek after M.0 says how much; the
+  remedy is a finer rule, not a different design.
+- **Sub-slicing** (`split_at_mut`, range indexing) is not a primitive yet; when it comes
+  it creates two views of one buffer, which the discipline must allow as disjoint
+  segments. The `off`/`len` in the view representation is there for it.
+- **Nested containers** are excluded at first; the `MemVal` representation is designed to
+  admit them so that M.5 is an extension of the discipline and the relation, not a
+  redesign.
+
 ## 8. Phase A log
 
 ### A.1 Primitive nodes (2026-11-11)
