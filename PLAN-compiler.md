@@ -358,6 +358,99 @@ printer's rendering of memory a theorem up to the C correspondence.
   admit them so that M.5 is an extension of the discipline and the relation, not a
   redesign.
 
+## 7c. The con-agua pilot (2026-12-07)
+
+The alternative to phase M discussed on 2026-12-07: compile the IR to L, the low-level language
+of con-agua (https://github.com/leanprover/con-agua), whose compiler to x86-64 is verified
+against the Kraken x64 semantics, and so replace the trusted C printer and the C compiler by a
+verified path to machine code. The pilot measured the fit on the scalar fragment, in one day.
+
+**What L is** (its `OVERVIEW.md`, `ConAgua/L/{Syntax,Semantics}.lean`). One type, the 64-bit
+word, wrapping arithmetic, `mulhi`, no division; locals numbered per function, parameters first;
+`if`/`while`/`break`/`return`, calls with several results, `abort`; a fixed set of byte and word
+arrays named by static indices, no pointers, no allocation, no structs. The semantics is an
+executable Lean function with fuel (`L.run`); the compiler theorem (`compile_correct`,
+`ConAgua/Compiler/Main.lean`) is a forward simulation to Kraken's x64, with only the Kraken
+semantics, the assembler and a 200-line C harness trusted. Programs are Lean terms (`lfn`
+notation) or a text program file (`ConAgua/E2E/Ser.lean`: `fn NAME NPARAMS NLOCALS BODY`, bodies
+as S-expressions) which `e2e-l run` interprets and `e2e-l asm` compiles.
+
+**What was built.** `Aeneas/Deep/LPrint.lean` and `#deep_l "file.l" crate` (`CDriver.lean`): a
+printer of the scalar fragment of the IR to the text format, with the same shape as `CPrint`
+(a destination per statement, fresh locals per binding) and the choices L forces: a value is a
+list of words, one per *slot* of its type (a tuple is the concatenation, an ADT a tag then the
+fields of every variant, a `ControlFlow` a tag then both payloads); the unsigned scalars of a
+width below 64 are masked after `+ - * <<` and casts, the signed ones kept sign-extended (L's
+signed comparisons apply) and re-extended, `>>` on them is the arithmetic shift computed as
+`((x + 2^63) >> k) - (2^63 >> k)`; `/` and `%` call binary long divisions `__udiv64`/`__urem64`
+emitted with the program; a loop is `while true` over the state's locals with `brk` on `done`; a
+call puts its results in fresh locals; functions return their value's words. This is
+`Stmt.execU`, as for the C. Not covered: arrays, slices, vectors (the arena of phase M), 128-bit
+scalars (two words and `mulhi`), signed division, generic instances, recursive types.
+
+**Results.**
+
+| Check | Outcome |
+|---|---|
+| con-agua's L interpreter and compiler, built alone | 114 modules, 1.5 min; the checker's proofs are not needed |
+| modinv (6 functions) on L's reference interpreter | `inv_mod 3 = 1431655764`, `pow_mod 2 10 = 1024`, `10 2 = 100`, 5 checks right |
+| hand-written terms: 14 of 31 in the fragment; 10 checks (u32 masking, i32, pairs, `Option`) | all right |
+| loops crate: 41 of 77 in the fragment (60 of 77 in C); 7 checks | all right |
+| `e2e-l asm` on modinv | 382 lines of x86-64, assembled to an ELF object by clang (not run: x86-64 Linux only) |
+| proof of `mul_mod` with con-agua's recipe (`vcgen`, `finish`), remainder routine assumed | done, with the state frame |
+| proof of the loop body of `pow_mod` (ifs, two calls, five results) against a model | done on the first attempt |
+
+**Findings.**
+
+- *The tooling is usable as a library.* The L part is separable, builds fast, has a text
+  interface, an interpreter and a compiler to assembly, and the proof framework (`vcgen` over
+  the deep semantics, `grind` with the `lang_grind` vocabulary) works on our printed programs
+  as it does on theirs. The recipe has conventions one must follow: the frame on the locals is
+  `LocEq s' s₀`, not `s'.loc = s₀.loc` (a pattern creates the terms `grind` needs); `finish` is
+  the last tactic of a `sym` block; the memory frame through result stores needed one lemma
+  (`St.setLocs_mem`). The first proof took an hour of such friction, the second ten minutes.
+- *The printer is a day's work for the scalar fragment*, and two bugs it had (the binding order
+  of parameters and of tuple patterns) were caught by the interpreter battery, not by the
+  modinv values, which were right by coincidence: the differential tests must cover functions
+  with several parameters of different roles.
+- *What L lacks costs exactly what was predicted.* Division is a library routine whose proof is
+  a 64-iteration loop invariant (assumed here). Narrow scalars are masks and sign extensions,
+  cheap to print and each a lemma to prove. Arrays and vectors are the real gap: every
+  function of dalek takes and returns field elements (`[u64; 5]` inside structs), and L has no
+  values of that kind, so the IR to L compiler needs an arena, a word array with a stack
+  pointer, and the discipline of M.0 to copy and free; that is the memory-model work of phase M
+  (M.1 to M.3), done against L's semantics instead of an `execM` of our own, and it is also
+  where L's "no allocation" meets `Vec`.
+- *The theorem to prove is the natural one.* For a printed function `f` and its IR body `s`:
+  `s.execU env = some v → ∃ fuel, L.run prog fuel "f" (words env) mem = .ok (words v, mem)`. The
+  loop case needs the fuel to be summed along the run, which is why con-agua states partial
+  correctness with fuel universally quantified; our `loopU` is a least fixpoint and the
+  statement above is the one `loopU.partial_correctness` proves. A verified `LPrint` is a
+  compiler theorem of the size of `compile_correct` plus the slot layout.
+
+**Assessment.** Positive on the three criteria that could be settled in a day: separability,
+the proof recipe, and the fit of the unchecked semantics with L's wrapping words. Open: the
+arena, which no pilot on scalar code can measure, and the x64 run, which needs a Linux machine.
+The recommendation stands: phase M targets L (an arena in a word array, `IR → L` as a verified
+compiler against `L.run`), with the C printer kept as the portable backend; the next step is
+the array fragment, a bump-allocated arena for arrays and slices with the field arithmetic of
+dalek as the yardstick, before any proof. The artifacts are in `build/examples/conagua-pilot/`
+(the programs, the assembly, the proofs and a README with the commands).
+
+**The definitions of L in this repository** (same day). A Lake dependency on con-agua is not
+possible (it requires con-ron, which requires a fork of Aeneas under the package name
+`aeneas`, which clashes with ours), and a submodule would couple the repositories without
+giving Lake anything. So `ConAgua/L/Syntax.lean`, `ConAgua/L/Semantics.lean` and
+`ConAgua/E2E/Ser.lean` (the text form) are vendored as `Aeneas/Deep/L/{Syntax,Semantics,Ser}.lean`
+at the pinned commit `3ae9fec6` (2026-12-04), with only their module paths rewritten;
+`Aeneas/Deep/L/VENDORED.md` records the pin and `scripts/check-vendored-l.sh` diffs the copies
+against upstream (from a clone or from GitHub). A theorem of ours about this `L.run` composes
+with con-agua's `compile_correct` while the copies are identical, which the script checks: the
+same kind of small, explicit trust step as "the C printer renders `execU`". The copies build
+on our toolchain (rc2 of theirs), and `Aeneas/Deep/Tests/L.lean` parses and runs the programs
+`LPrint` prints from the hand-written terms inside Lean, with `#guard`s on their values: the
+L fragment is now tested in the library's own build, without con-agua's binaries.
+
 ## 8. Phase A log
 
 ### A.1 Primitive nodes (2026-11-11)

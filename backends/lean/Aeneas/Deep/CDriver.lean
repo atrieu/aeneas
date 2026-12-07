@@ -2,7 +2,9 @@ module
 public import Lean
 public import Aeneas.Deep.Report
 public import Aeneas.Deep.CPrint
+public import Aeneas.Deep.LPrint
 public meta import Aeneas.Deep.CPrint
+public meta import Aeneas.Deep.LPrint
 public section
 
 /-! # The driver of the C printer
@@ -104,6 +106,54 @@ meta def instantiateDeep (n : Name) : TermElabM (Option (Lean.Expr × Lean.Expr 
     ty := body.instantiate1 a
   pure (some (e, ty, nT, nC))
 
+/-- The deep terms of a crate packaged as a `List AnyDeep` expression, with the crate
+parameters and the `Repr` instances the printers need, and the terms skipped (parameters
+the driver cannot instantiate) or noncomputable -/
+structure Packaged where
+  N : Lean.Expr
+  F : Lean.Expr
+  G : Lean.Expr
+  instN : Lean.Expr
+  dF : Lean.Expr
+  dG : Lean.Expr
+  reprN : Lean.Expr
+  reprF : Lean.Expr
+  reprG : Lean.Expr
+  fns : Lean.Expr
+  skipped : Array String
+  nc : Array String
+
+meta def packageDeepTerms (terms : Array (Name × String)) : TermElabM Packaged := do
+  -- the crate parameters, from the first term
+  let args ← deepTypeArgs terms[0]!.1
+  unless args.size == 9 do throwError "unexpected type of {terms[0]!.1}"
+  let (N, F, G, instN) := (args[0]!, args[1]!, args[2]!, args[3]!)
+  let dF ← mkAppOptM ``CPrint.dummyFunNames #[F, N, instN]
+  let dG ← mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
+  let anyTy := mkAppN (Lean.mkConst ``CPrint.AnyDeep) #[N, F, G, instN, dF, dG]
+  let mut elems := #[]
+  let mut skipped := #[]
+  let mut nc := #[]
+  for (n, cname) in terms do
+    -- a deep term without compiled code (a shallow leaf of it refers to a
+    -- noncomputable function) cannot be evaluated; it is outside the fragment anyway
+    if isNoncomputable (← getEnv) n then
+      nc := nc.push cname
+      continue
+    let some (e, ety, nT, nC) ← instantiateDeep n
+      | skipped := skipped.push cname; continue
+    let a := (← whnfD ety).getAppArgs
+    unless a.size == 9 do throwError "unexpected type of {n}"
+    let ty' := mkAppN (Lean.mkConst ``Aeneas.Deep.Expr) #[N, F, G, instN, dF, dG, a[6]!, a[7]!, a[8]!]
+    let e' ← mkAppOptM ``unsafeCast #[none, ty', e]
+    elems := elems.push <| mkAppN (Lean.mkConst ``CPrint.AnyDeep.mk)
+      #[N, F, G, instN, dF, dG, toExpr cname, toExpr nT, toExpr nC, a[6]!, a[7]!, a[8]!, e']
+  let fns ← mkListLit anyTy elems.toList
+  let reprN ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) N)
+  let reprF ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) F)
+  let reprG ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) G)
+  pure { N, F, G, instN, dF, dG, reprN, reprF, reprG, fns, skipped, nc }
+
 syntax (name := deepC) "#deep_c" str (ident)? (&" externals" " := " term)?
   (&" entries" " := " term)? : command
 
@@ -113,31 +163,9 @@ elab_rules : command
     let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)))
     if terms.isEmpty then throwError "no deep term in the environment"
     let report ← liftTermElabM do
-      -- the crate parameters, from the first term
-      let args ← deepTypeArgs terms[0]!.1
-      unless args.size == 9 do throwError "unexpected type of {terms[0]!.1}"
-      let (N, F, G, instN) := (args[0]!, args[1]!, args[2]!, args[3]!)
-      let dF ← mkAppOptM ``CPrint.dummyFunNames #[F, N, instN]
-      let dG ← mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
-      let anyTy := mkAppN (Lean.mkConst ``CPrint.AnyDeep) #[N, F, G, instN, dF, dG]
-      let mut elems := #[]
-      let mut skipped := #[]
-      let mut nc := #[]
-      for (n, cname) in terms do
-        -- a deep term without compiled code (a shallow leaf of it refers to a
-        -- noncomputable function) cannot be evaluated; it is outside the fragment anyway
-        if isNoncomputable (← getEnv) n then
-          nc := nc.push cname
-          continue
-        let some (e, ety, nT, nC) ← instantiateDeep n
-          | skipped := skipped.push cname; continue
-        let a := (← whnfD ety).getAppArgs
-        unless a.size == 9 do throwError "unexpected type of {n}"
-        let ty' := mkAppN (Lean.mkConst ``Aeneas.Deep.Expr) #[N, F, G, instN, dF, dG, a[6]!, a[7]!, a[8]!]
-        let e' ← mkAppOptM ``unsafeCast #[none, ty', e]
-        elems := elems.push <| mkAppN (Lean.mkConst ``CPrint.AnyDeep.mk)
-          #[N, F, G, instN, dF, dG, toExpr cname, toExpr nT, toExpr nC, a[6]!, a[7]!, a[8]!, e']
-      let fns ← mkListLit anyTy elems.toList
+      let pk ← packageDeepTerms terms
+      let (N, F, G, instN, dF, dG, fns) := (pk.N, pk.F, pk.G, pk.instN, pk.dF, pk.dG, pk.fns)
+      let (skipped, nc) := (pk.skipped, pk.nc)
       let strTy := Lean.mkConst ``String
       let extElt ← mkAppM ``Prod #[strTy, strTy]
       let externals ← match ext with
@@ -155,11 +183,8 @@ elab_rules : command
           Term.synthesizeSyntheticMVarsNoPostponing
           instantiateMVars v
         | none => mkAppOptM ``List.nil #[entElt]
-      let reprN ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) N)
-      let reprF ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) F)
-      let reprG ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) G)
       let app := mkAppN (Lean.mkConst ``CPrint.program)
-        #[N, F, G, instN, dF, dG, reprN, reprF, reprG, fns, externals, entries]
+        #[N, F, G, instN, dF, dG, pk.reprN, pk.reprF, pk.reprG, fns, externals, entries]
       let r ← unsafe evalExpr' Report ``Aeneas.Deep.CPrint.Report app (safety := .unsafe)
       pure (r, skipped, nc)
     let (report, skipped, nc) := report
@@ -171,5 +196,26 @@ elab_rules : command
     let ownMsg := if report.ownRefused == 0 then "" else
       s!"\nrefused by the ownership discipline: {report.ownRefused}"
     logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}{ownMsg}\n{"\n".intercalate report.failures.toList}"
+
+syntax (name := deepL) "#deep_l" str (ident)? : command
+
+/-- Compile and print the closed deep terms of a crate as an L program file (the con-agua
+pilot, `Aeneas.Deep.LPrint`) -/
+elab_rules : command
+  | `(#deep_l $path:str $[$crate:ident]?) => do
+    let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)))
+    if terms.isEmpty then throwError "no deep term in the environment"
+    let (report, skipped, nc) ← liftTermElabM do
+      let pk ← packageDeepTerms terms
+      let app := mkAppN (Lean.mkConst ``LPrint.program)
+        #[pk.N, pk.F, pk.G, pk.instN, pk.dF, pk.dG, pk.reprN, pk.reprF, pk.reprG, pk.fns]
+      let r ← unsafe evalExpr' Report ``Aeneas.Deep.CPrint.Report app (safety := .unsafe)
+      pure (r, pk.skipped, pk.nc)
+    IO.FS.writeFile path.getString report.text
+    let skippedMsg := if skipped.isEmpty then "" else
+      s!"\nskipped (parameters the driver cannot instantiate): {", ".intercalate skipped.toList}"
+    let ncMsg := if nc.isEmpty then "" else
+      s!"\nnoncomputable deep terms (not evaluable): {nc.size}"
+    logInfo m!"deep_l: {report.printed} / {report.total} closed functions printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}\n{"\n".intercalate report.failures.toList}"
 
 end Aeneas.Deep
