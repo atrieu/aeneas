@@ -48,6 +48,7 @@ instance : ElimFn TypeName (.crate .Pair) := ⟨fun _ => fun p alts => Pair.case
 
 local notation "U32T" => Ty.scalar (ScalarTy.u UScalarTy.U32)
 local notation "I32T" => Ty.scalar (ScalarTy.i IScalarTy.I32)
+local notation "I8T" => Ty.scalar (ScalarTy.i IScalarTy.I8)
 
 inductive FunName where
   | mul2_add1
@@ -460,6 +461,30 @@ def vec_set.deep : DeepExpr ⟨[], []⟩ [.adt (.builtin .vec) [U32T] [], .scala
 theorem vec_set.deep_eq (v : alloc.vec.Vec Std.U32) (i : Std.Usize) (x : Std.U32) :
     vec_set v i x = vec_set.deep.denote (v ::ₑ i ::ₑ x ::ₑ .nil) := by deep_rfl
 
+def cmp_i8.deep : DeepExpr ⟨[], []⟩ [I8T, I8T] (.adt (.builtin .ordering) [] []) :=
+  .call (.prim .cmpI8) [] [] [I8T, I8T] (.adt (.builtin .ordering) [] []) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))
+
+theorem cmp_i8.deep_eq (a b : Std.I8) : cmp_i8 a b = cmp_i8.deep.denote (a ::ₑ b ::ₑ .nil) := by
+  deep_rfl
+
+def arr_slice_set.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide)), U32T]
+    (.result (.array U32T (.lit 4 (by decide)))) :=
+  .bind (.call (.prim .arrayToSliceMut) [U32T] [.lit 4 (by decide)] [.array U32T (.lit 4 (by decide))]
+          (.result (.tuple [.slice U32T, .arrow (.slice U32T) (.array U32T (.lit 4 (by decide)))])) rfl rfl
+          (.cons (.var .zero) .nil))
+    (.tuple (.cons .var (.cons .var .nil)))
+    -- s=0, back=1, a=2, x=3
+    (.bind (.call (.prim .sliceUpdate) [U32T] [] [.slice U32T, .scalar (.u .Usize), U32T]
+             (.result (.slice U32T)) rfl rfl
+             (.cons (.var .zero) (.cons (.uscalarLit .Usize 0 (by decide))
+               (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))) .var
+      -- s1=0, s=1, back=2, a=3, x=4
+      (.ok (.app (.var (.succ (.succ .zero))) (.var .zero))))
+
+theorem arr_slice_set.deep_eq (a : Array Std.U32 4#usize) (x : Std.U32) :
+    arr_slice_set a x = arr_slice_set.deep.denote (a ::ₑ x ::ₑ .nil) := by deep_rfl
+
 def arr_borrow.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide)), .scalar (.u .Usize)]
     (.result (.tuple [U32T, .arrow U32T (.array U32T (.lit 4 (by decide)))])) :=
   .call (.prim .arrayIndexMut) [U32T] [.lit 4 (by decide)]
@@ -520,6 +545,9 @@ example : (Compile.compile step_by_next.deep).toBool = true := by decide
 example : (Compile.compile (pair_swap.deep (T := Unit))).toBool = true := by decide
 example : (Compile.compile use_pair_swap.deep).toBool = true := by decide
 example : (Compile.compile vec_set.deep).toBool = true := by decide
+example : (Compile.compile arr_slice_set.deep).toBool = true := by decide
+example : (Compile.compile cmp_i8.deep).toBool = true := by decide
+example : execOn cmp_i8.deep ((-3)#i8 ::ₑ 2#i8 ::ₑ .nil) = some .lt := by decide +kernel
 /-- The backward function of the borrow escapes: rejected by the closure check -/
 example : (match Compile.compile arr_borrow.deep with
     | .error .closureVar => true

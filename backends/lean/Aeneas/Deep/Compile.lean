@@ -142,6 +142,8 @@ mutual
         pure (.borrow .slice targs cargs inputs h₁ h₂ (← compileExprs args) p (← compileStmt k))
       | .call (.prim .vecIndexMut) targs cargs inputs _ h₁ h₂ args, _ => do
         pure (.borrow .vec targs cargs inputs h₁ h₂ (← compileExprs args) p (← compileStmt k))
+      | .call (.prim .arrayToSliceMut) targs cargs inputs _ h₁ h₂ args, _ => do
+        pure (.borrow .arraySlice targs cargs inputs h₁ h₂ (← compileExprs args) p (← compileStmt k))
       | _, .ok e' => do pure (.bindStmt e' p (← compileStmt k))
       | _, .error u => throw u
     | .let_ e p k => do

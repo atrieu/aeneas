@@ -359,8 +359,9 @@ described below), and `CompileCorrect.lean` proves
 `compile e = .ok s → s.exec env = e.denote env`.
 
 The borrow idiom of the translation, `let (x, back) ← index_mut v i; …; back x'` for the
-array, slice and `Vec` primitives (`arrayIndexMut`, `sliceIndexMut`, `vecIndexMut`), is
-compiled to a `borrow` statement which binds the element and its backward function, and
+array, slice and `Vec` primitives (`arrayIndexMut`, `sliceIndexMut`, `vecIndexMut`), and
+the mutable slice of an array (`arrayToSliceMut`, `as_mut_slice`), is compiled to a
+`borrow` statement which binds the element and its backward function, and
 the applications of the backward function (`app (var back) x'` in the deep term) to
 `IExpr.appVar`. The semantics of `borrow` reads the element and binds the setter at the
 index as the backward function: this is what the standard-library models define

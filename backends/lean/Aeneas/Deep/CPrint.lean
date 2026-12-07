@@ -39,7 +39,8 @@ testing. What it decides, and is trusted for:
   container and the index; the application of the backward function (`appVar`) copies
   the container (arrays) and stores the new element, or stores in place (slices and
   vectors, whose old value is then updated too: the realisation assumes, as Rust does,
-  that the old value is dead).
+  that the old value is dead). The borrow of a whole array as a slice (`as_mut_slice`) is
+  a view into a copy of the array, and its backward function copies the slice back.
 - **Memory.** Vectors grow with `realloc` and are never freed.
 
 The driver (`#deep_c`, `Aeneas.Deep.CDriver`) packages the deep terms of a crate
@@ -233,10 +234,15 @@ structure BorrowInfo where
   kind : MutIndex
   /-- The C variable holding the container at the borrow -/
   cont : String
-  /-- The C variable holding the index -/
-  idx : String
+  /-- The C variable holding the index (an element borrow) -/
+  idx : String := ""
   /-- The C type of the container -/
   contTy : String
+  /-- For the borrow of a whole array as a slice: the length, the C types of the elements
+  and of the slice -/
+  len : String := ""
+  elemTy : String := ""
+  sliceTy : String := ""
 
 structure VarInfo where
   name : String
@@ -538,7 +544,13 @@ mutual
       let x ← expr ctx a
       let r ← fresh "r"
       emit s!"{b.contTy} {r} = {b.cont};"
-      emit s!"{r}.{if b.kind == .array then "data" else "ptr"}[{b.idx}] = {x};"
+      match b.kind with
+      | .arraySlice =>
+        -- the slice written back into (a copy of) the array
+        let xs ← fresh "s"
+        emit s!"{b.sliceTy} {xs} = {x};"
+        emit s!"memmove({r}.data, {xs}.ptr, {b.len} * sizeof({b.elemTy}));"
+      | _ => emit s!"{r}.{if b.kind == .array then "data" else "ptr"}[{b.idx}] = {x};"
       pure r
     | .uscalarLit ty n _ => pure (uLit ty n)
     | .iscalarLit ty n _ => pure (iLit ty n)
@@ -657,6 +669,10 @@ mutual
     | .sliceLen, [s] => pure s!"({s}).len"
     | .vecLen, [v] => pure s!"({v}).len"
     | .vecNew, [] => do pure s!"(({← cType output})\{ NULL, 0, 0 })"
+    | .cmpI8, [a, b] => do
+      -- `Ordering`: `lt`, `eq`, `gt` are the variants 0, 1, 2
+      let ty ← cType output
+      pure s!"(({ty})\{ .tag = (({a} < {b}) ? 0 : (({a} == {b}) ? 1 : 2)) })"
     | _, _ => throw s!"the primitive {reprStr p} is not a pure expression"
 end
 
@@ -881,8 +897,21 @@ mutual
       emit "}"
     | .borrow m _ _ inputs _ _ args p k => do
       let as ← exprs ctx args
-      match as, inputs with
-      | [c, i], [ct, _] => do
+      match m, as, inputs with
+      | .arraySlice, [a], [at_] => do
+        -- the whole array as a slice: a view into a copy of the array
+        let contTy ← cType at_
+        let cv ← fresh "c"
+        emit s!"{contTy} {cv} = {a};"
+        let n ← lenOf at_ cv
+        let e ← elemOf at_
+        let elemTy ← cType e
+        let sliceTy ← cType (.slice e)
+        let x ← fresh "x"
+        emit s!"{sliceTy} {x} = (({sliceTy})\{ {cv}.data, {n} });"
+        let vs ← bindBorrowPat p x { kind := m, cont := cv, contTy, len := n, elemTy, sliceTy }
+        stmt (ctx.extend vs) d k
+      | _, [c, i], [ct, _] => do
         let contTy ← cType ct
         let cv ← fresh "c"
         emit s!"{contTy} {cv} = {c};"
@@ -893,7 +922,7 @@ mutual
         emit s!"{← cType (← elemOf ct)} {x} = {cv}.{← dataOf ct}[{iv}];"
         let vs ← bindBorrowPat p x { kind := m, cont := cv, idx := iv, contTy }
         stmt (ctx.extend vs) d k
-      | _, _ => throw "unexpected arguments of a borrow"
+      | _, _, _ => throw "unexpected arguments of a borrow"
 
   /-- A call to a `Result` function: the error is propagated, the value goes to `d` -/
   partial def fallibleCall (d : Dest) (name : String) (τ : Ty N) (as : List String) :

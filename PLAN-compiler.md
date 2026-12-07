@@ -786,3 +786,43 @@ it with `Modinv/C/harness.c` and checks the same values, the inverses of `2` and
 `123456789`, `pow_mod 2 10`, `inv_mod 0`, and the overflow of `mul_mod` on operands above
 `P`, which the C reports as the model does.
 
+### C.2 The mutable slice of an array (2026-12-04)
+
+`as_mut_slice` (17 sites on dalek, the serialisation of field elements and scalars) is
+the last borrow idiom: `let (s, back) ← lift (Array.to_slice_mut a); …; back s'`, the
+backward function writing the slice back into the array (`Array.from_slice`). It is a
+fourth kind of `borrow` (`MutIndex.arraySlice`): the printer of the deep terms absorbs the
+`lift` into a single primitive `arrayToSliceMut` whose implementation is
+`lift (Array.to_slice_mut a)`, the compiler recognises its `bind` as it does for
+`index_mut`, and the lemma `MutIndex.borrow_eq` is reflexivity for it (`lift x` is
+`ok x`, and `to_slice_mut` is the pair of `to_slice` and `from_slice`). The C printer
+renders the borrow as a slice view into a copy of the array and the application of the
+backward function as the copy of the slice back into (a copy of) the array (`memmove`).
+Checked by the hand-written harness (`arr_slice_set`).
+
+**Numbers.** The 17 `as_mut_slice` sites of dalek (28 occurrences over the target
+configurations) are borrows now; with the `i8` comparison below the compiler covers 1,347
+of the 1,912 deep terms (1,341 before). The gain is small because the functions using
+them (the serialisations `to_bytes`/`as_bytes`, the non-adjacent forms) also call the
+`subtle` conversions and methods, which stay leaves: none of them reaches the C printer
+yet (1,291 instances, unchanged), so on dalek these two renderings are exercised by the
+harness only.
+
+### A.7 `Ord::cmp` on `i8` (2026-12-04)
+
+`core::cmp::impls::{impl Ord for i8}::cmp` (20 sites on dalek, the non-adjacent form of
+the scalars) is a pure primitive `cmpI8` returning the builtin `Ordering`; the C printer
+renders it as the two comparisons selecting the variant. Checked by the harness
+(`cmp_i8`: `lt`, `eq`, `gt`) and by kernel evaluation of the IR. A parametric primitive
+over the scalar types would cover the other widths when they appear.
+
+**Numbers.** All 20 sites (36 occurrences) are primitives; see C.2 for the coverage,
+shared with the mutable slice.
+
+**Next.** The `subtle` conversions and methods are the blocker of the serialisation and
+constant-time code of dalek: `Choice::from(u8)`, `bool::from(Choice)` (`Into::into`, 32),
+`conditional_negate` (22), `ct_eq`; their models live in the dalek fork (external
+contracts), not in the library, so they need either a table of user-provided primitives
+(as `externals` provides types) or a model in the library. Then `Clone for [T; N]` at
+concrete element types (17), `LookupTable::select` (functions with trait clauses, 34).
+

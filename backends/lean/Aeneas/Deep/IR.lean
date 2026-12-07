@@ -41,18 +41,22 @@ statement of the IR makes this explicit: its semantics reads the element and bin
 of the element and the setter closure, and the application of the closure (`IExpr.appVar`)
 is, for a C realisation, the store `v[i] = x'`. -/
 
-/-- The primitives returning a mutable borrow of an element -/
+/-- The primitives returning a mutable borrow: of an element of an array, a slice or a
+vector, or of the whole array as a slice (`as_mut_slice`, whose backward function writes
+the slice back into the array) -/
 inductive MutIndex where
   | array
   | slice
   | vec
+  | arraySlice
   deriving DecidableEq, Repr
 
-/-- The `index_mut` primitive -/
+/-- The `index_mut` (or `as_mut_slice`) primitive -/
 @[reducible] def MutIndex.prim : MutIndex → Prim
   | .array => .arrayIndexMut
   | .slice => .sliceIndexMut
   | .vec => .vecIndexMut
+  | .arraySlice => .arrayToSliceMut
 
 /-- The semantics of a borrow: the element, paired with the setter at the index as the
 backward function -/
@@ -66,13 +70,16 @@ def MutIndex.borrow {N : Type} [TypeNames N] : (m : MutIndex) → (ρ : TyEnv) �
   | .vec, _, .cons v (.cons i .nil) =>
     Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice _) v i)
       (fun x => Result.ok (x, alloc.vec.Vec.set v i))
+  | .arraySlice, _, .cons a .nil => Result.ok (Std.Array.to_slice a, Std.Array.from_slice a)
 
 /-- The borrow is the `index_mut` primitive: one lemma per primitive, relating the model
 of `index_mut` and its backward function to the update at the index -/
 theorem MutIndex.borrow_eq {N : Type} [TypeNames N] (m : MutIndex) (ρ : TyEnv)
     (hl : HList (Tys.denote ρ (Prim.def (N := N) m.prim).sig.inputs)) :
     m.borrow ρ hl = Fn.apply ((Prim.def (N := N) m.prim).impl ρ) hl := by
-  cases m <;> (cases hl; rename_i v hl; cases hl; rename_i i hl; cases hl)
+  cases m
+  case arraySlice => cases hl; rename_i a hl; cases hl; rfl
+  all_goals (cases hl; rename_i v hl; cases hl; rename_i i hl; cases hl)
   · rfl
   · rfl
   · change _ = alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice _) v i
@@ -83,7 +90,8 @@ theorem MutIndex.borrow_eq {N : Type} [TypeNames N] (m : MutIndex) (ρ : TyEnv)
 
 /-- Is this function an `index_mut` primitive (whose result holds a closure)? -/
 def _root_.Aeneas.Deep.FunRef.isIndexMut {F : Type} : FunRef F → Bool
-  | .prim .arrayIndexMut | .prim .sliceIndexMut | .prim .vecIndexMut => true
+  | .prim .arrayIndexMut | .prim .sliceIndexMut | .prim .vecIndexMut
+  | .prim .arrayToSliceMut => true
   | _ => false
 
 mutual

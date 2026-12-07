@@ -456,6 +456,11 @@ inductive Prim where
   | arrayIntoIter
   /-- `slice::Iter<T>::next` -/
   | sliceIterNext
+  /-- `[T; N]::as_mut_slice`: the slice and its backward function (`Array.to_slice_mut`,
+  lifted into `Result` as the translation does) -/
+  | arrayToSliceMut
+  /-- `Ord::cmp` on `i8` (pure, returns an `Ordering`) -/
+  | cmpI8
   deriving DecidableEq, Repr
 
 /-- The signature and the implementation of each primitive: `.var 0` is the element type,
@@ -549,6 +554,14 @@ inductive Prim where
     ⟨⟨[.adt (.builtin .sliceIter) [.var 0] []],
       .result (.tuple [.adt (.builtin .option) [.var 0] [], .adt (.builtin .sliceIter) [.var 0] []])⟩,
      fun ρ => @core.slice.iter.IteratorSliceIter.next (tyAt ρ.types 0)⟩
+  | .arrayToSliceMut =>
+    ⟨⟨[.array (.var 0) (.var 0)],
+      .result (.tuple [.slice (.var 0), .arrow (.slice (.var 0)) (.array (.var 0) (.var 0))])⟩,
+     fun ρ => fun a =>
+       Std.lift (@Array.to_slice_mut (tyAt ρ.types 0) (ρ.consts.getD 0 (Usize.ofNat 0)) a)⟩
+  | .cmpI8 =>
+    ⟨⟨[.scalar (.i .I8), .scalar (.i .I8)], .adt (.builtin .ordering) [] []⟩,
+     fun _ => core.cmp.impls.OrdI8.cmp⟩
 
 /-- A function name: a primitive, or a function of the crate -/
 inductive FunRef (F : Type) where
