@@ -76,17 +76,22 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.CList => [[(.var 0), (.adt (.crate TypeName.CList) [(.var 0)] [])], []]
     | TypeName.String => []
 
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 0 :=
-  ⟨fun _ => fun a0 a1 => CList.CCons a0 a1⟩
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 1 := ⟨fun _ => CList.CNil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.CList) :=
-  ⟨fun _ => fun x alts => CList.casesOn x alts.1 alts.2.1⟩
+  { elim := fun _ => fun x alts => CList.casesOn x alts.1 alts.2.1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 0 :=
+  { ctor := fun _ => fun a0 a1 => CList.CCons a0 a1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 1 := { ctor := fun _ => CList.CNil }
 ```
 
-For every type whose variants are described, the constructor (`CtorFn`, one per variant),
-projector (`ProjFn`, one per field of a structure) and eliminator (`ElimFn`, `T.casesOn`
-with a constant motive) instances are generated: they are what the `ctor`, `proj` and
-`match_` nodes denote to. The variants are described for the local inductive types; the
+For every type whose variants are described, the eliminator (`ElimFn`, `T.casesOn` with a
+constant motive), constructor (`CtorFn`, one per variant) and projector (`ProjFn`, one per
+field of a structure) instances are generated: they are what the `match_`, `ctor` and
+`proj` nodes denote to. The classes carry laws with default proofs, filled in by the
+structure-instance syntax: the eliminator is natural in its result type (`elim_map`), a
+constructed value eliminates to the alternative of its variant (`elim_ctor`, the β-law),
+and a projection is the eliminator selecting the field (`proj_elim`); the verified compilers
+(`Unchecked.lean`, phase L) need them to reason about the alternatives of a `switch` and the
+words of a value, and `casesOn` satisfies them by reflexivity. The variants are described for the local inductive types; the
 library provides them, with the instances, for the builtin `Option`, `Range` and
 `Ordering`, and for the iterators `Rev`, `StepBy` and `slice::Iter` (as their Lean
 models, structures over the inner iterator or the slice, so that the C printer can lay

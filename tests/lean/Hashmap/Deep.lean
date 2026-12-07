@@ -43,34 +43,34 @@ instance : Aeneas.Deep.TypeNames TypeName where
       [[(.scalar (.u .Usize)), (.adt (.crate TypeName.Fraction) [] []), (.scalar (.u .Usize)), .bool, (.adt (.builtin .vec) [(.adt (.crate TypeName.AList) [(.var 0)] [])] [])]]
     | TypeName.alloc_alloc_Global => []
 
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 0 :=
-  ⟨fun _ => fun a0 a1 a2 => AList.Cons a0 a1 a2⟩
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 1 :=
-  ⟨fun _ => AList.Nil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.AList) :=
   { elim := fun _ => fun x alts => AList.casesOn x alts.1 alts.2.1 }
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Fraction) 0 :=
-  ⟨fun _ => fun a0 a1 => Fraction.mk a0 a1⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Fraction) 0 :=
-  ⟨fun _ => fun x => x.dividend⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Fraction) 1 :=
-  ⟨fun _ => fun x => x.divisor⟩
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 0 :=
+  { ctor := fun _ => fun a0 a1 a2 => AList.Cons a0 a1 a2 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 1 :=
+  { ctor := fun _ => AList.Nil }
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Fraction) :=
   { elim := fun _ => fun x alts => Fraction.casesOn x alts.1 }
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.HashMap) 0 :=
-  ⟨fun _ => fun a0 a1 a2 a3 a4 => HashMap.mk a0 a1 a2 a3 a4⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 0 :=
-  ⟨fun _ => fun x => x.num_entries⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 1 :=
-  ⟨fun _ => fun x => x.max_load_factor⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 2 :=
-  ⟨fun _ => fun x => x.max_load⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 3 :=
-  ⟨fun _ => fun x => x.saturated⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 4 :=
-  ⟨fun _ => fun x => x.slots⟩
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Fraction) 0 :=
+  { ctor := fun _ => fun a0 a1 => Fraction.mk a0 a1 }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Fraction) 0 :=
+  { proj := fun _ => fun x => x.dividend }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Fraction) 1 :=
+  { proj := fun _ => fun x => x.divisor }
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.HashMap) :=
   { elim := fun _ => fun x alts => HashMap.casesOn x alts.1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.HashMap) 0 :=
+  { ctor := fun _ => fun a0 a1 a2 a3 a4 => HashMap.mk a0 a1 a2 a3 a4 }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 0 :=
+  { proj := fun _ => fun x => x.num_entries }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 1 :=
+  { proj := fun _ => fun x => x.max_load_factor }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 2 :=
+  { proj := fun _ => fun x => x.max_load }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 3 :=
+  { proj := fun _ => fun x => x.saturated }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 4 :=
+  { proj := fun _ => fun x => x.slots }
 
 /-- The functions of the crate -/
 inductive FunName where

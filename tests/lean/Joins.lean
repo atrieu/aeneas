@@ -133,20 +133,20 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.Enum => [[], [], []]
     | TypeName.SharedBool => [[.bool]]
 
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 0 :=
-  ⟨fun _ => Enum.V0⟩
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 1 :=
-  ⟨fun _ => Enum.V1⟩
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 2 :=
-  ⟨fun _ => Enum.V2⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Enum) :=
   { elim := fun _ => fun x alts => Enum.casesOn x alts.1 alts.2.1 alts.2.2.1 }
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.SharedBool) 0 :=
-  ⟨fun _ => fun a0 => SharedBool.mk a0⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.SharedBool) 0 :=
-  ⟨fun _ => fun x => x.value⟩
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 0 :=
+  { ctor := fun _ => Enum.V0 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 1 :=
+  { ctor := fun _ => Enum.V1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 2 :=
+  { ctor := fun _ => Enum.V2 }
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.SharedBool) :=
   { elim := fun _ => fun x alts => SharedBool.casesOn x alts.1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.SharedBool) 0 :=
+  { ctor := fun _ => fun a0 => SharedBool.mk a0 }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.SharedBool) 0 :=
+  { proj := fun _ => fun x => x.value }
 
 /-- The functions of the crate -/
 inductive FunName where

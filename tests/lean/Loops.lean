@@ -1286,18 +1286,18 @@ instance : Aeneas.Deep.TypeNames TypeName where
       [[(.scalar (.u .Usize)), (.var 0), (.adt (.crate TypeName.AList) [(.var 0)] [])], []]
     | TypeName.alloc_alloc_Global => []
 
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.List) 0 :=
-  ⟨fun _ => fun a0 a1 => List.Cons a0 a1⟩
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.List) 1 :=
-  ⟨fun _ => List.Nil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.List) :=
   { elim := fun _ => fun x alts => List.casesOn x alts.1 alts.2.1 }
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 0 :=
-  ⟨fun _ => fun a0 a1 a2 => AList.Cons a0 a1 a2⟩
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 1 :=
-  ⟨fun _ => AList.Nil⟩
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.List) 0 :=
+  { ctor := fun _ => fun a0 a1 => List.Cons a0 a1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.List) 1 :=
+  { ctor := fun _ => List.Nil }
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.AList) :=
   { elim := fun _ => fun x alts => AList.casesOn x alts.1 alts.2.1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 0 :=
+  { ctor := fun _ => fun a0 a1 a2 => AList.Cons a0 a1 a2 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 1 :=
+  { ctor := fun _ => AList.Nil }
 
 /-- The functions of the crate -/
 inductive FunName where

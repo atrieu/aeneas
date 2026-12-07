@@ -599,10 +599,17 @@ let type_decl_variants_fields (decl : type_decl) : field list list =
           | .Foo => [[.var 0, .adt TypeName.Foo [.var 0] []], []]
           | .Bar => []
 
-      instance : Aeneas.Deep.CtorFn TypeName TypeName.Foo 0 := ⟨fun _ => fun a0 a1 => Foo.Cons a0 a1⟩
-      ...
       instance : Aeneas.Deep.ElimFn TypeName TypeName.Foo :=
         { elim := fun _ => fun x alts => Foo.casesOn x alts.1 alts.2.1 }
+      instance : Aeneas.Deep.CtorFn TypeName TypeName.Foo 0 := { ctor := fun _ => fun a0 a1 => Foo.Cons a0 a1 }
+      ...
+    ]}
+    The instances are structure instances so that the laws of the classes
+    (`elim_map`, `elim_ctor`, `proj_elim`), which have default proofs, are
+    filled in; the eliminator comes first because the laws of the others refer
+    to it.
+    {[
+    
     ]}
     The closed world contains all the type declarations (local, builtin and
     opaque) except the tuple structs (which are tuples) and the types with trait
@@ -810,6 +817,15 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
               F.pp_print_string fmt ("{ " ^ f ^ " := fun _ => " ^ body ^ " }"));
           F.pp_close_box fmt ()
         in
+        (* Eliminator *)
+        let alts =
+          List.mapi
+            (fun i _ ->
+              "alts" ^ String.concat "" (List.init i (fun _ -> ".2")) ^ ".1")
+            variants
+        in
+        print_instance ~field:"elim" "ElimFn" ""
+          ("fun x alts => " ^ name ^ ".casesOn x " ^ String.concat " " alts);
         (* Constructors *)
         List.iteri
           (fun vid (fields : field list) ->
@@ -826,30 +842,21 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
                 "fun " ^ String.concat " " args ^ " => " ^ cons ^ " "
                 ^ String.concat " " args
             in
-            print_instance "CtorFn" (" " ^ string_of_int vid) body)
+            print_instance ~field:"ctor" "CtorFn" (" " ^ string_of_int vid) body)
           variants;
         (* Projectors *)
-        (match info.decl.kind with
+        match info.decl.kind with
         | Struct fields ->
             List.iteri
               (fun i _ ->
                 let field =
                   ctx_get_field span (TAdtId id) (FieldId.of_int i) ctx
                 in
-                print_instance "ProjFn"
+                print_instance ~field:"proj" "ProjFn"
                   (" " ^ string_of_int i)
                   ("fun x => x." ^ field))
               fields
-        | _ -> ());
-        (* Eliminator *)
-        let alts =
-          List.mapi
-            (fun i _ ->
-              "alts" ^ String.concat "" (List.init i (fun _ -> ".2")) ^ ".1")
-            variants
-        in
-        print_instance ~field:"elim" "ElimFn" ""
-          ("fun x alts => " ^ name ^ ".casesOn x " ^ String.concat " " alts)))
+        | _ -> ()))
     infos;
   F.pp_print_break fmt 0 0;
   (*

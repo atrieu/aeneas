@@ -60,12 +60,12 @@ instance : Aeneas.Deep.TypeNames TypeName where
   variants
     | TypeName.Struct => [[(.scalar (.u .Usize))]]
 
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Struct) 0 :=
-  ⟨fun _ => fun a0 => Struct.mk a0⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Struct) 0 :=
-  ⟨fun _ => fun x => x.len⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Struct) :=
   { elim := fun _ => fun x alts => Struct.casesOn x alts.1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Struct) 0 :=
+  { ctor := fun _ => fun a0 => Struct.mk a0 }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Struct) 0 :=
+  { proj := fun _ => fun x => x.len }
 
 /-- The functions of the crate -/
 inductive FunName where

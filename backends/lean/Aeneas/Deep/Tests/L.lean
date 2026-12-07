@@ -54,6 +54,19 @@ def prog : _root_.L.Prog :=
 
 #guard prog.length == 11
 
+/-- The text of a program (the `fn` lines of con-agua's format, from the vendored
+serialisation) -/
+def serProg (p : _root_.L.Prog) : String :=
+  "\n".intercalate (p.map fun (n, fd) =>
+    let (body, _) := (_root_.L.E2E.serS fd.body).run #[]
+    s!"fn {n} {fd.nparams} {fd.nlocals} {body}")
+
+-- the round trip of the text form on the parsed program: what `#deep_l` writes is what
+-- con-agua's `e2e-l` reads
+-- (`FunDecl` has no decidable equality: the parsed program is compared through its text)
+#guard (_root_.L.E2E.parseProgFile (serProg prog)).toOption.map (serProg ·.fns.toList) ==
+  some (serProg prog)
+
 /-- Run a function of the program (the memory is empty: no arrays) -/
 def runL (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word) :=
   (_root_.L.run prog 100000 f args {}).toOption.map (·.1)
