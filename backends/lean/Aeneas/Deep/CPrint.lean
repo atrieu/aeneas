@@ -2,6 +2,7 @@ module
 public import Aeneas.Deep.Basic
 public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
+public import Aeneas.Deep.Own
 public import Aeneas.Deep.Compile
 @[expose] public section
 
@@ -52,9 +53,12 @@ What the printer decides, and is trusted for:
 - **Borrows.** A `borrow` reads the element and records the container and the index; the
   application of the backward function (`appVar`) copies the container (arrays) and stores
   the new element, or stores in place (slices and vectors, whose old value is then updated
-  too: the realisation assumes, as Rust does, that the old value is dead). The borrow of a
-  whole array as a slice (`as_mut_slice`) is a view into a copy of the array, and its
-  backward function copies the slice back.
+  too). The in-place stores are justified by the ownership discipline of `Aeneas.Deep.Own`,
+  which the printer checks on every body (with a crate-wide fixpoint for the arguments the
+  callees store into, `ownOracle`): a variable aliasing a stored buffer is never read after
+  the store, and a view of a local array never leaves its function. The borrow of a whole
+  array as a slice (`as_mut_slice`) is a view into a copy of the array, and its backward
+  function copies the slice back.
 - **Memory.** Vectors grow with `realloc` (`abort()` when it fails) and are never freed.
 
 The driver (`#deep_c`, `Aeneas.Deep.CDriver`) packages the deep terms of a crate
@@ -185,22 +189,6 @@ typedef __int128 i128_t;
 "
 
 /-! ## Type descriptors -/
-
-def substCArg (cargs : List CArg) : CArg → CArg
-  | .var i => cargs.getD i (.var i)
-  | c => c
-
-/-- The instantiation of a descriptor over the parameters of a declaration -/
-partial def subst {N : Type} (targs : List (Ty N)) (cargs : List CArg) : Ty N → Ty N
-  | .var i => targs.getD i (.var i)
-  | .tuple tys => .tuple (tys.map (subst targs cargs))
-  | .adt T ts cs => .adt T (ts.map (subst targs cargs)) (cs.map (substCArg cargs))
-  | .array τ n => .array (subst targs cargs τ) (substCArg cargs n)
-  | .slice τ => .slice (subst targs cargs τ)
-  | .result τ => .result (subst targs cargs τ)
-  | .controlFlow a b => .controlFlow (subst targs cargs a) (subst targs cargs b)
-  | .arrow a b => .arrow (subst targs cargs a) (subst targs cargs b)
-  | t => t
 
 def isUnit {N : Type} : Ty N → Bool
   | .unit => true
@@ -935,12 +923,17 @@ def functionText {Γ : List (Ty N)} {τ : Ty N} (name : String) (s : Stmt N F G 
 
 /-- Compile and print one function instance: `e` is the deep term, `tenv`/`cenv` the
 interpretation of its type and const-generic parameters, `externals` the C definitions
-of the opaque types -/
-def printFunction {Γ : List (Ty N)} {τ : Ty N} (tenv : List (Ty N)) (cenv : List CArg)
-    (externals : List (String × String)) (name : String) (e : Expr N F G σ Γ τ) : FnOut N :=
+of the opaque types, `oracle` the arguments the functions of the crate may store into
+(`ownOracle`). A body failing the ownership discipline (`Own.check`) is not printed. -/
+def printFunction {Γ : List (Ty N)} {τ : Ty N} (oracle : F → Nat → Bool) (tenv : List (Ty N))
+    (cenv : List CArg) (externals : List (String × String)) (name : String)
+    (e : Expr N F G σ Γ τ) : FnOut N :=
   match compile e with
   | .error u => { name, text := s!"/* {name}: not compiled ({reprStr u}) */", ok := false }
   | .ok s =>
+    match Own.check oracle (subst tenv cenv) s with
+    | .error v => { name, text := s!"/* {name}: not printed (ownership: {reprStr v}) */", ok := false }
+    | .ok _ =>
     match (functionText name s).run { tenv, cenv, externals } with
     | .ok ((text, proto), st) =>
       { name, text, proto, types := st.types, protos := st.protos, instances := st.instances,
@@ -959,12 +952,38 @@ structure AnyDeep (N F G : Type) [TypeNames N] [FunNames F N] [GlobalNames G N] 
   τ : Ty N
   e : Expr N F G σ Γ τ
 
+/-- The arguments each function of the crate may store into (by C base name), a fixpoint
+over the generic bodies: a function stores into an argument if its body stores into a
+buffer the argument aliases, directly or through a callee. Functions outside the table
+(no deep term) may store into every argument. -/
+partial def ownOracle (fns : List (AnyDeep N F G)) : List (String × List Bool) := Id.run do
+  let lookup (table : List (String × List Bool)) (f : F) (i : Nat) : Bool :=
+    match table.lookup (ctorName f) with
+    | some flags => flags.getD i true
+    | none => true
+  let mut table : List (String × List Bool) := fns.map fun f => (f.name, f.Γ.map fun _ => false)
+  for _ in [0:32] do
+    let mut next : List (String × List Bool) := []
+    for f in fns do
+      let flags := match compile f.e with
+        | .error _ => f.Γ.map fun _ => true
+        | .ok s =>
+          match Own.check (lookup table) id s with
+          | .ok sm => sm.mayStore
+          | .error _ => f.Γ.map fun _ => true
+      next := next ++ [(f.name, flags)]
+    if next == table then break
+    table := next
+  pure table
+
 /-- The output of `program` -/
 structure Report where
   text : String
   printed : Nat
   total : Nat
   failures : Array String
+  /-- The instances refused by the ownership discipline (`Own`) -/
+  ownRefused : Nat := 0
 
 /-- Print the instances of the functions of the crate reachable from the closed ones and
 from `entries` (base name, arguments), with the external types `externals`, and
@@ -977,6 +996,11 @@ partial def program (fns : List (AnyDeep N F G)) (externals : List (String × St
   let mut seen : List String := []
   let mut outs : Array (FnOut N) := #[]
   let mut failures : Array String := #[]
+  let table := ownOracle fns
+  let oracle (f : F) (i : Nat) : Bool :=
+    match table.lookup (ctorName f) with
+    | some flags => flags.getD i true
+    | none => true
   repeat
     match work with
     | [] => break
@@ -990,7 +1014,7 @@ partial def program (fns : List (AnyDeep N F G)) (externals : List (String × St
       if inst.targs.length != f.nTypes || inst.cargs.length != f.nConsts then
         failures := failures.push s!"/* {key}: wrong number of arguments for {f.name} */"
         continue
-      let o := printFunction inst.targs inst.cargs externals key f.e
+      let o := printFunction oracle inst.targs inst.cargs externals key f.e
       outs := outs.push o
       if o.ok then work := work ++ o.instances.toList
       else failures := failures.push o.text
@@ -1009,7 +1033,8 @@ partial def program (fns : List (AnyDeep N F G)) (externals : List (String × St
   text := text ++ "\n/* Types */\n" ++ "\n".intercalate (types.map (·.2)).toList ++ "\n"
   text := text ++ "\n/* Prototypes */\n" ++ "\n".intercalate (protos.map (·.2)).toList ++ "\n"
   text := text ++ "\n/* Functions */\n" ++ "\n".intercalate (outs.map (·.text)).toList
-  pure { text, printed := (outs.filter (·.ok)).size, total := outs.size, failures }
+  let ownRefused := (failures.filter fun f => (f.splitOn "(ownership:").length > 1).size
+  pure { text, printed := (outs.filter (·.ok)).size, total := outs.size, failures, ownRefused }
 
 end
 

@@ -60,9 +60,8 @@ int main(void) {
   CHECK(sx.f0.tag == 1 && sx.f0.u.v1.f0 == 9 && sx.f1.f1 == 3, "slice_iter_next = some 9, index 3");
   sx = slice_iter_next(sx.f1);
   CHECK(sx.f0.tag == 0, "slice_iter_next exhausted");
-  arr_u32_2 ai = arr_lit(5, 6);
-  it = array_into_iter(ai);
-  CHECK(it.f0.len == 2 && it.f0.ptr[1] == 6 && it.f1 == 0, "array_into_iter");
+  /* `array_into_iter` returns a view of its (local) array parameter: the ownership
+     discipline refuses it (`escape`), so it is not in tests.c */
   /* the iterators over ranges */
   range__usize r03 = { 0, 3 }, r11 = { 1, 1 }, r010 = { 0, 10 };
   tup2_option__usize_range__usize nx = range_next(r03);

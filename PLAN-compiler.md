@@ -1019,3 +1019,46 @@ returns a value (`Option`, `Result`), which compiles as an ordinary ADT.
 
 **Next.** A liveness or ownership argument for the in-place updates (the one remaining
 informal step of the printer), the `subtle` primitives, Rust's `Result` as a builtin type.
+
+### M.0 The ownership discipline of the views (2026-12-07)
+
+`Aeneas/Deep/Own.lean`: `Own.check oracle resolve s`, a conservative alias analysis over
+the A-normal form of the IR. Every variable whose type may hold a view or an array gets
+the set of *roots* (buffers) its value may alias: a fresh root for a parameter, an
+allocation (`vecNew`, an array literal, `arrayRepeat`, the copy of `arrayUpdate`) or a
+local array, the roots of the sources for a view built from them (`arrayToSlice`, the
+iterators, a projection, a call), their union for a tuple or a constructor. A store
+(`appVar` of the backward function of a borrow on a slice or a vector, `sliceUpdate`,
+`vecPush`, a call to a function storing into that argument) kills every live variable
+aliasing its roots for the rest of the body, including the backward functions of other
+borrows on them; a read of a killed variable is `useAfterStore`, a read inside the storing
+expression after the store `readInStore`. A loop body is analysed to a fixpoint of the
+roots of its `continue_` values, then once more with the variables it stores into killed
+from the start, since it re-executes. A view of a local array flowing out of the function
+is `escape`; an element which is itself a container is `nested` (phase M.5). The result
+of a successful check is the list of the parameters the body may store into; the printer
+computes it as a crate-wide fixpoint over the generic bodies (`CPrint.ownOracle`, type
+variables treated as views, functions without a deep term assumed to store into every
+argument) and runs the check at every instance it prints, with the types resolved; a
+refused body is reported (`ownership: …`, counted in `Report.ownRefused`).
+
+**Results.** Hand-written terms: 29 of 31 instances printed, one refusal, and it is a
+real bug of the printer that the discipline caught: `array_into_iter` returned
+`{a.data, n}`, a view of its array *parameter*, i.e. a pointer to a local; its harness
+check is gone. (A first version also refused `as_mut_slice` as `nested`, since the
+"element" of that borrow is the slice itself; fixed.) Loops crate: 60 of 77 printed, no
+refusal; Modinv: no refusal; the harnesses pass (34, 9, 8 checks). Dalek: 1,282 of the 1,582 instances printed (1,291 before), 9 refusals, all of the same
+kind: loop functions whose body is not compiled (`subtle` leaves, range indexing), for
+which the oracle assumes the body stores into every argument and the loop then reads a
+killed argument on its next iteration; those loops could not be linked anyway. The C
+(22,350 lines) compiles with `-Wall` without a warning. Two refinements were needed to get
+there, both sound by construction of the translation: the arrays a value holds are its own
+storage (copied on assignment), so a callee can not store into them and they are kept
+apart from the view roots (`Roots.storage`, which only the `escape` check ignores); and a
+callee whose output type holds no view stores into no argument, since the translation
+returns every container a function stores into (the output-type rule at the call).
+
+**What this changes in the trust story.** The paragraph "the realisation assumes, as
+Rust does, that the old value is dead" is gone from the printer's header: the property
+is checked. What remains informal is that the discipline *suffices* for the in-place
+rendering to be faithful, which is the simulation of phase M.3 (or its con-agua variant).
