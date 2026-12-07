@@ -168,6 +168,8 @@ elab_rules : command
       s!"\nskipped (parameters the driver cannot instantiate): {", ".intercalate skipped.toList}"
     let ncMsg := if nc.isEmpty then "" else
       s!"\nnoncomputable deep terms (not evaluable): {nc.size}"
-    logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}\n{"\n".intercalate report.failures.toList}"
+    let ownMsg := if report.ownRefused == 0 then "" else
+      s!"\nrefused by the ownership discipline: {report.ownRefused}"
+    logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}{ownMsg}\n{"\n".intercalate report.failures.toList}"
 
 end Aeneas.Deep

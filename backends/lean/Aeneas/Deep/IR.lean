@@ -30,6 +30,24 @@ namespace Aeneas.Deep.IR
 
 open Aeneas.Std
 
+/-! ## The instantiation of descriptors -/
+
+def substCArg (cargs : List CArg) : CArg → CArg
+  | .var i => cargs.getD i (.var i)
+  | c => c
+
+/-- The instantiation of a descriptor over the parameters of a declaration -/
+partial def subst {N : Type} (targs : List (Ty N)) (cargs : List CArg) : Ty N → Ty N
+  | .var i => targs.getD i (.var i)
+  | .tuple tys => .tuple (tys.map (subst targs cargs))
+  | .adt T ts cs => .adt T (ts.map (subst targs cargs)) (cs.map (substCArg cargs))
+  | .array τ n => .array (subst targs cargs τ) (substCArg cargs n)
+  | .slice τ => .slice (subst targs cargs τ)
+  | .result τ => .result (subst targs cargs τ)
+  | .controlFlow a b => .controlFlow (subst targs cargs a) (subst targs cargs b)
+  | .arrow a b => .arrow (subst targs cargs a) (subst targs cargs b)
+  | t => t
+
 /-! ## Mutable borrows of an element
 
 `index_mut` on an array, a slice or a vector returns the element and a backward function

@@ -448,6 +448,16 @@ outside the fragment, or using a type the printer does not support (type variabl
 recursive or opaque types, strings, closures as values), is printed as a comment and
 reported; its callers get a prototype.
 
+The in-place stores through views (the backward function of a borrow on a slice or a
+vector, `sliceUpdate`, `vecPush`, a callee storing into an argument) are only faithful
+to the functional semantics of the IR if no variable aliasing the stored buffer is read
+afterwards. `Aeneas/Deep/Own.lean` checks this ownership discipline on every body the
+printer prints (`Own.check`, a conservative alias analysis over the A-normal form, with a
+crate-wide fixpoint `ownOracle` for the arguments the callees store into); it also
+refuses a view of a local array flowing out of its function (the C would return a
+pointer to a local) and containers of containers. A refused body is reported as
+`ownership: …` by `#deep_c`.
+
 A complete example, from the Rust source to the C run against Lean's values, is the test
 crate `Modinv` (`tests/src/modinv.rs`, a modular inversion by Fermat's little theorem):
 `tests/lean/Modinv/Example.lean` walks through the deep terms, the compilation, the
