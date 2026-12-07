@@ -472,6 +472,21 @@ expected values follow the Rust source. The harnesses only check runs on which t
 returns a value (the printer's contract); that the model fails on the other inputs is a
 fact about the model, checked on the Lean side.
 
+### The L printer (the con-agua pilot)
+
+`#deep_l "file.l" crate` (`Aeneas/Deep/LPrint.lean`) prints the closed functions of the
+scalar fragment of the IR (scalars, booleans, tuples, ADTs without containers, loops) as a
+program of L, the language of con-agua (https://github.com/leanprover/con-agua), in the
+text format its `e2e-l` tool interprets (`e2e-l run`) and compiles to x86-64 with a verified
+compiler (`e2e-l asm`). A value is a list of 64-bit words (one per slot of its type),
+narrow scalars are masked or sign-extended, `/` and `%` call long-division routines
+emitted with the program. It is a pilot (`PLAN-compiler.md`, §7c): arrays, slices and
+vectors are not covered. The definitions of L (`Aeneas/Deep/L/`: the syntax, the semantics
+`L.run`, the text form of programs) are vendored from con-agua at a pinned commit
+(`Aeneas/Deep/L/VENDORED.md`; `scripts/check-vendored-l.sh` checks the copies against it),
+so that the printed programs can be parsed and run inside Lean (`Aeneas/Deep/Tests/L.lean`)
+and a theorem about them composes with con-agua's compiler theorem.
+
 ## Performance
 
 The kernel check of a theorem is linear in the size of the body. The deep term itself is

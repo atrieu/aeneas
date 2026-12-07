@@ -96,7 +96,8 @@ description is `documentation/deep-embedding.md`; the printer is
 together with the IR (`IR.lean`), the verified compiler to it (`Compile.lean`,
 `CompileCorrect.lean`), the unchecked semantics of the IR which the C printer renders
 (`Unchecked.lean`, `Stmt.execU` and `Stmt.execU_of_exec`), the ownership discipline of
-the views the printer enforces (`Own.lean`), the coverage report
+the views the printer enforces (`Own.lean`), the pilot printer to con-agua's L
+(`LPrint.lean`, `#deep_l`), the coverage report
 (`Report.lean`, `#deep_report`) and the trusted C printer (`CPrint.lean`, `#deep_c` in
 `CDriver.lean`, differential test `Tests/C/run.sh`): a new AST node needs a case in the
 compiler and in its proof (one tactic macro per node), and a new IR statement a clause in
