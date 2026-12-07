@@ -68,10 +68,10 @@ mutual
     | .ite c t e => do pure (.ite (← compileCond c) (← compileExpr t) (← compileExpr e))
     | .tuple es => do pure (.tuple (← compileExprs es))
     | .array τ n h es => do pure (.array τ n h (← compileExprs es))
-    | @Expr.ctor _ _ _ _ _ _ _ _ T v inst targs cargs fields h args => do
-      pure (@IExpr.ctor _ _ _ _ _ _ _ _ T v inst targs cargs fields h (← compileExprs args))
-    | @Expr.proj _ _ _ _ _ _ _ _ T f inst targs cargs τ h e => do
-      pure (@IExpr.proj _ _ _ _ _ _ _ _ T f inst targs cargs τ h (← compileExpr e))
+    | @Expr.ctor _ _ _ _ _ _ _ _ T v elim inst targs cargs fields h args => do
+      pure (@IExpr.ctor _ _ _ _ _ _ _ _ T v elim inst targs cargs fields h (← compileExprs args))
+    | @Expr.proj _ _ _ _ _ _ _ _ T f elim inst targs cargs τ h e => do
+      pure (@IExpr.proj _ _ _ _ _ _ _ _ T f elim inst targs cargs τ h (← compileExpr e))
     | .global g targs cargs τ h =>
       if τ.isResult then throw .fallibleInExpr else pure (.global g targs cargs τ h)
     | .call f targs cargs inputs output h₁ h₂ args =>

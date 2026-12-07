@@ -39,15 +39,15 @@ instance : TypeNames TypeName where
     | .CList => [[.var 0, .adt (.crate .CList) [.var 0] []], []]
     | .Pair => [[.var 0, .var 1]]
 
-instance : CtorFn TypeName (.crate .CList) 0 := ⟨fun _ => fun x tl => CList.CCons x tl⟩
-instance : CtorFn TypeName (.crate .CList) 1 := ⟨fun _ => CList.CNil⟩
 instance : ElimFn TypeName (.crate .CList) :=
   { elim := fun _ => fun l alts => CList.casesOn l alts.1 alts.2.1 }
+instance : CtorFn TypeName (.crate .CList) 0 := { ctor := fun _ => fun x tl => CList.CCons x tl }
+instance : CtorFn TypeName (.crate .CList) 1 := { ctor := fun _ => CList.CNil }
 
-instance : CtorFn TypeName (.crate .Pair) 0 := ⟨fun _ => fun x y => Pair.mk x y⟩
-instance : ProjFn TypeName (.crate .Pair) 0 := ⟨fun _ => fun p => p.x⟩
-instance : ProjFn TypeName (.crate .Pair) 1 := ⟨fun _ => fun p => p.y⟩
 instance : ElimFn TypeName (.crate .Pair) := { elim := fun _ => fun p alts => Pair.casesOn p alts.1 }
+instance : CtorFn TypeName (.crate .Pair) 0 := { ctor := fun _ => fun x y => Pair.mk x y }
+instance : ProjFn TypeName (.crate .Pair) 0 := { proj := fun _ => fun p => p.x }
+instance : ProjFn TypeName (.crate .Pair) 1 := { proj := fun _ => fun p => p.y }
 
 local notation "U32T" => Ty.scalar (ScalarTy.u UScalarTy.U32)
 local notation "I32T" => Ty.scalar (ScalarTy.i IScalarTy.I32)
@@ -606,7 +606,7 @@ mutual
     | .lam _ _ b => b.numBinds
     | .ite c t e => c.numBinds + t.numBinds + e.numBinds
     | .match_ _ (inst := _) _ _ _ _ s brs => s.numBinds + brs.numBinds
-    | .ctor _ _ (inst := _) _ _ _ _ args => args.numBinds
+    | .ctor _ _ (elim := _) (inst := _) _ _ _ _ args => args.numBinds
     | .call _ _ _ _ _ _ _ args => args.numBinds
     | .tuple es => es.numBinds
     | .loop b i => b.numBinds + i.numBinds

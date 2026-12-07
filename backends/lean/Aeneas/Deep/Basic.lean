@@ -334,16 +334,9 @@ parameters of `T` -/
     (ρ : TyEnv) : List Type :=
   Tys.denote ρ ((TypeRef.variants T).getD v [])
 
-/-- The constructor of variant `v` of `T`: one generated instance per variant of the
-types of the crate, library instances for the builtin types -/
-class CtorFn (N : Type) [TypeNames N] (T : TypeRef N) (v : Nat) where
-  ctor : (ρ : TyEnv) → Fn (TypeNames.fieldTys T v ρ) (TypeRef.denote T ρ)
-
-/-- The projector of field `f` of the structure `T`: one instance per field -/
-class ProjFn (N : Type) [TypeNames N] (T : TypeRef N) (f : Nat) where
-  proj : (ρ : TyEnv) → TypeRef.denote T ρ → (TypeNames.fieldTys T 0 ρ).getD f Unit
-
-/-- The eliminator of `T` (`T.casesOn` with a constant motive): one instance per type -/
+/-- The eliminator of `T` (`T.casesOn` with a constant motive): one instance per type. The
+instances are generated before the constructors and the projectors, whose laws refer to
+it. -/
 class ElimFn (N : Type) [TypeNames N] (T : TypeRef N) where
   elim : (ρ : TyEnv) →
     Elim (TypeRef.denote T ρ) ((TypeRef.variants T).map (Tys.denote ρ))
@@ -357,40 +350,82 @@ class ElimFn (N : Type) [TypeNames N] (T : TypeRef N) where
       elim ρ x (Alts.map f alts) = f (elim ρ x alts) := by
     intro ρ τ τ' f x alts; cases x <;> rfl
 
+/-- Field `f` of a heterogeneous list (`()` past the end) -/
+def HList.getD : {Δ : List Type} → (f : Nat) → HList Δ → Δ.getD f Unit
+  | [], _, _ => ()
+  | _ :: _, 0, .cons x _ => x
+  | _ :: _, f + 1, .cons _ xs => HList.getD f xs
+
+/-- The alternative of variant `v` of a list of variants (the curried function of its
+fields) -/
+@[reducible] def Alts.getV {N : Type} [TypeNames N] (ρ : TyEnv) {τ : Type} :
+    (vs : List (List (Ty N))) → (v : Nat) → v < vs.length → Alts (vs.map (Tys.denote ρ)) τ →
+    Fn (Tys.denote ρ (vs.getD v [])) τ
+  | _ :: _, 0, _, (a, _) => a
+  | _ :: vs, v + 1, h, (_, as) => Alts.getV ρ vs v (Nat.lt_of_succ_lt_succ h) as
+
+/-- The alternatives of a structure (one variant) selecting its field `f` -/
+@[reducible] def Alts.structAlt {N : Type} [TypeNames N] (ρ : TyEnv) :
+    (vs : List (List (Ty N))) → vs.length = 1 → (f : Nat) →
+    Alts (vs.map (Tys.denote ρ)) ((Tys.denote ρ (vs.getD 0 [])).getD f Unit)
+  | [Δ], _, f => (HList.curry (Tys.denote ρ Δ) (fun fields => HList.getD f fields), ())
+
+/-- The constructor of variant `v` of `T`: one generated instance per variant of the
+types of the crate, library instances for the builtin types -/
+class CtorFn (N : Type) [TypeNames N] (T : TypeRef N) (v : Nat) [ElimFn N T] where
+  ctor : (ρ : TyEnv) → Fn (TypeNames.fieldTys T v ρ) (TypeRef.denote T ρ)
+  /-- The β-law: eliminating a constructed value applies the alternative of its variant to
+  its fields (as curried functions: the constructor post-composed with the eliminator is
+  the alternative). Reflexivity for the `casesOn` of an inductive type, the default proof. -/
+  elim_ctor : ∀ (ρ : TyEnv) {τ : Type} (h : v < (TypeRef.variants T).length)
+      (alts : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ),
+      Fn.map (fun x => ElimFn.elim ρ x alts) (ctor ρ) =
+        Alts.getV ρ (TypeRef.variants T) v h alts := by
+    intros; rfl
+
+/-- The projector of field `f` of the structure `T`: one instance per field -/
+class ProjFn (N : Type) [TypeNames N] (T : TypeRef N) (f : Nat) [ElimFn N T] where
+  proj : (ρ : TyEnv) → TypeRef.denote T ρ → (TypeNames.fieldTys T 0 ρ).getD f Unit
+  /-- The projector is the eliminator with the alternative selecting the field (a
+  structure has one variant). `cases x <;> rfl` for a generated instance, the default proof. -/
+  proj_elim : ∀ (ρ : TyEnv) (x : TypeRef.denote T ρ) (h : (TypeRef.variants T).length = 1),
+      proj ρ x = ElimFn.elim ρ x (Alts.structAlt ρ (TypeRef.variants T) h f) := by
+    intro ρ x h; cases x <;> rfl
+
 /-! ### The builtin types -/
 
 section
 variable {N : Type} [TypeNames N]
 
-instance : CtorFn N (.builtin .option) 0 := ⟨fun _ => none⟩
-instance : CtorFn N (.builtin .option) 1 := ⟨fun _ => fun x => some x⟩
 instance : ElimFn N (.builtin .option) :=
   { elim := fun _ => fun x alts => Option.casesOn x alts.1 alts.2.1 }
+instance : CtorFn N (.builtin .option) 0 := { ctor := fun _ => none }
+instance : CtorFn N (.builtin .option) 1 := { ctor := fun _ => fun x => some x }
 
-instance : CtorFn N (.builtin .range) 0 := ⟨fun _ => fun a b => core.ops.range.Range.mk a b⟩
-instance : ProjFn N (.builtin .range) 0 := ⟨fun _ => fun r => r.start⟩
-instance : ProjFn N (.builtin .range) 1 := ⟨fun _ => fun r => r.«end»⟩
 instance : ElimFn N (.builtin .range) :=
   { elim := fun _ => fun x alts => core.ops.range.Range.casesOn x alts.1 }
+instance : CtorFn N (.builtin .range) 0 := { ctor := fun _ => fun a b => core.ops.range.Range.mk a b }
+instance : ProjFn N (.builtin .range) 0 := { proj := fun _ => fun r => r.start }
+instance : ProjFn N (.builtin .range) 1 := { proj := fun _ => fun r => r.«end» }
 
 /-- `core::cmp::Ordering` is translated to Lean's `Ordering` (`lt`, `eq`, `gt`, in this order) -/
-instance : CtorFn N (.builtin .ordering) 0 := ⟨fun _ => Ordering.lt⟩
-instance : CtorFn N (.builtin .ordering) 1 := ⟨fun _ => Ordering.eq⟩
-instance : CtorFn N (.builtin .ordering) 2 := ⟨fun _ => Ordering.gt⟩
 instance : ElimFn N (.builtin .ordering) :=
   { elim := fun _ => fun x alts => Ordering.casesOn x alts.1 alts.2.1 alts.2.2.1 }
+instance : CtorFn N (.builtin .ordering) 0 := { ctor := fun _ => Ordering.lt }
+instance : CtorFn N (.builtin .ordering) 1 := { ctor := fun _ => Ordering.eq }
+instance : CtorFn N (.builtin .ordering) 2 := { ctor := fun _ => Ordering.gt }
 
-instance : CtorFn N (.builtin .rev) 0 := ⟨fun _ => fun it => core.iter.adapters.rev.Rev.mk it⟩
-instance : ProjFn N (.builtin .rev) 0 := ⟨fun _ => fun r => r.iter⟩
 instance : ElimFn N (.builtin .rev) :=
   { elim := fun _ => fun x alts => core.iter.adapters.rev.Rev.casesOn x alts.1 }
+instance : CtorFn N (.builtin .rev) 0 := { ctor := fun _ => fun it => core.iter.adapters.rev.Rev.mk it }
+instance : ProjFn N (.builtin .rev) 0 := { proj := fun _ => fun r => r.iter }
 
-instance : CtorFn N (.builtin .stepBy) 0 :=
-  ⟨fun _ => fun it n => core.iter.adapters.step_by.StepBy.mk it n⟩
-instance : ProjFn N (.builtin .stepBy) 0 := ⟨fun _ => fun s => s.iter⟩
-instance : ProjFn N (.builtin .stepBy) 1 := ⟨fun _ => fun s => s.step_by⟩
 instance : ElimFn N (.builtin .stepBy) :=
   { elim := fun _ => fun x alts => core.iter.adapters.step_by.StepBy.casesOn x alts.1 }
+instance : CtorFn N (.builtin .stepBy) 0 :=
+  { ctor := fun _ => fun it n => core.iter.adapters.step_by.StepBy.mk it n }
+instance : ProjFn N (.builtin .stepBy) 0 := { proj := fun _ => fun s => s.iter }
+instance : ProjFn N (.builtin .stepBy) 1 := { proj := fun _ => fun s => s.step_by }
 
 end
 
@@ -792,13 +827,13 @@ mutual
     /-- The constructor of variant `v` of `T`, applied to the field values. `fields` are
     the types of the fields at the type arguments: `h` states that they agree with the
     declaration (`rfl` in generated terms). -/
-    | ctor {Γ : List (Ty N)} (T : TypeRef N) (v : Nat) [inst : CtorFn N T v]
+    | ctor {Γ : List (Ty N)} (T : TypeRef N) (v : Nat) [elim : ElimFn N T] [inst : CtorFn N T v]
         (targs : List (Ty N)) (cargs : List CArg) (fields : List (Ty N))
         (h : Tys.denote σ fields = TypeNames.fieldTys T v (Ty.argEnv σ targs cargs))
         (args : Exprs N F G σ Γ fields) : Expr N F G σ Γ (.adt T targs cargs)
     /-- The projection of field `f` of the structure `T`. `τ` is the type of the field
     at the type arguments: `h` states that it agrees with the declaration. -/
-    | proj {Γ : List (Ty N)} (T : TypeRef N) (f : Nat) [inst : ProjFn N T f]
+    | proj {Γ : List (Ty N)} (T : TypeRef N) (f : Nat) [elim : ElimFn N T] [inst : ProjFn N T f]
         (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N)
         (h : (TypeNames.fieldTys T 0 (Ty.argEnv σ targs cargs)).getD f Unit = τ.denote σ)
         (e : Expr N F G σ Γ (.adt T targs cargs)) : Expr N F G σ Γ τ
@@ -910,9 +945,9 @@ mutual
     | _, _, .fail _ err, _ => Result.fail err
     | _, _, .tuple es, env => (es.denote env).toTuple
     | _, _, .array _ _ h es, env => Env.toArray h (es.denote env)
-    | _, _, .ctor _ _ (inst := inst) targs cargs _ h args, env =>
+    | _, _, .ctor _ _ (elim := _) (inst := inst) targs cargs _ h args, env =>
       Fn.apply (inst.ctor (Ty.argEnv σ targs cargs)) (h ▸ (args.denote env).toHList)
-    | _, _, .proj _ _ (inst := inst) targs cargs _ h e, env =>
+    | _, _, .proj _ _ (elim := _) (inst := inst) targs cargs _ h e, env =>
       h ▸ inst.proj (Ty.argEnv σ targs cargs) (e.denote env)
     | _, _, .match_ _ (inst := inst) targs cargs _ h s brs, env =>
       inst.elim (Ty.argEnv σ targs cargs) (s.denote env) (h ▸ brs.denote env)

@@ -152,11 +152,11 @@ mutual
     /-- An array literal -/
     | array {Γ : List (Ty N)} (τ : Ty N) (n : Nat) (h : n ≤ UScalar.cMax .Usize)
         (es : IExprs N F G σ Γ (List.replicate n τ)) : IExpr N F G σ Γ (.array τ (.lit n h))
-    | ctor {Γ : List (Ty N)} (T : TypeRef N) (v : Nat) [inst : CtorFn N T v]
+    | ctor {Γ : List (Ty N)} (T : TypeRef N) (v : Nat) [elim : ElimFn N T] [inst : CtorFn N T v]
         (targs : List (Ty N)) (cargs : List CArg) (fields : List (Ty N))
         (h : Tys.denote σ fields = TypeNames.fieldTys T v (Ty.argEnv σ targs cargs))
         (args : IExprs N F G σ Γ fields) : IExpr N F G σ Γ (.adt T targs cargs)
-    | proj {Γ : List (Ty N)} (T : TypeRef N) (f : Nat) [inst : ProjFn N T f]
+    | proj {Γ : List (Ty N)} (T : TypeRef N) (f : Nat) [elim : ElimFn N T] [inst : ProjFn N T f]
         (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N)
         (h : (TypeNames.fieldTys T 0 (Ty.argEnv σ targs cargs)).getD f Unit = τ.denote σ)
         (e : IExpr N F G σ Γ (.adt T targs cargs)) : IExpr N F G σ Γ τ
@@ -309,9 +309,9 @@ mutual
       @ite _ (c.denote env).prop (c.denote env).dec (t.denote env) (e.denote env)
     | _, _, .tuple es, env => (es.denote env).toTuple
     | _, _, .array _ _ h es, env => Env.toArray h (es.denote env)
-    | _, _, .ctor _ _ (inst := inst) targs cargs _ h args, env =>
+    | _, _, .ctor _ _ (elim := _) (inst := inst) targs cargs _ h args, env =>
       Fn.apply (inst.ctor (Ty.argEnv σ targs cargs)) (h ▸ (args.denote env).toHList)
-    | _, _, .proj _ _ (inst := inst) targs cargs _ h e, env =>
+    | _, _, .proj _ _ (elim := _) (inst := inst) targs cargs _ h e, env =>
       h ▸ inst.proj (Ty.argEnv σ targs cargs) (e.denote env)
     | _, _, .global g targs cargs _ h, _ => h ▸ GlobalNames.impl (N := N) g (Ty.argEnv σ targs cargs)
     | _, _, .call f targs cargs _ _ h₁ h₂ args, env =>
@@ -408,8 +408,8 @@ mutual
     | .ite c t e => c.calls ++ t.calls ++ e.calls
     | .tuple es => es.calls
     | .array _ _ _ es => es.calls
-    | .ctor _ _ (inst := _) _ _ _ _ args => args.calls
-    | .proj _ _ (inst := _) _ _ _ _ e => e.calls
+    | .ctor _ _ (elim := _) (inst := _) _ _ _ _ args => args.calls
+    | .proj _ _ (elim := _) (inst := _) _ _ _ _ e => e.calls
     | .call f targs cargs _ _ _ _ args => ⟨f, targs, cargs⟩ :: args.calls
     | .continue_ _ _ e => e.calls
     | .break_ _ _ e => e.calls
@@ -494,8 +494,8 @@ mutual
     | .ite c t e => c.borrowsOk bs && t.borrowsOk bs && e.borrowsOk bs
     | .tuple es => es.borrowsOk bs
     | .array _ _ _ es => es.borrowsOk bs
-    | .ctor _ _ (inst := _) _ _ _ _ args => args.borrowsOk bs
-    | .proj _ _ (inst := _) _ _ _ _ e => e.borrowsOk bs
+    | .ctor _ _ (elim := _) (inst := _) _ _ _ _ args => args.borrowsOk bs
+    | .proj _ _ (elim := _) (inst := _) _ _ _ _ e => e.borrowsOk bs
     | .call _ _ _ _ _ _ _ args => args.borrowsOk bs
     | .continue_ _ _ e => e.borrowsOk bs
     | .break_ _ _ e => e.borrowsOk bs

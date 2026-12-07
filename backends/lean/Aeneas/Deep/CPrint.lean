@@ -562,14 +562,14 @@ mutual
       let ty ← cType (.array τ (.lit n h))
       let as ← exprs ctx es
       pure s!"(({ty})\{ \{ {if as.isEmpty then "0" else ", ".intercalate as} } })"
-    | .ctor T v (inst := _) targs cargs _ _ args => do
+    | .ctor T v (elim := _) (inst := _) targs cargs _ _ args => do
       let ty ← cType (.adt T targs cargs)
       let as ← exprs ctx args
       if (TypeRef.variants T).length == 1 then
         pure s!"(({ty})\{ {if as.isEmpty then "0" else ", ".intercalate as} })"
       else if as.isEmpty then pure s!"(({ty})\{ .tag = {v} })"
       else pure s!"(({ty})\{ .tag = {v}, .u.v{v} = \{ {", ".intercalate as} } })"
-    | .proj _ f (inst := _) _ _ _ _ e => do pure s!"({← expr ctx e}).f{f}"
+    | .proj _ f (elim := _) (inst := _) _ _ _ _ e => do pure s!"({← expr ctx e}).f{f}"
     | .global g targs cargs τ _ => do pure s!"{← crateGlobal g targs cargs τ}()"
     | .call f targs cargs inputs output _ _ args => do
       let as ← exprs ctx args

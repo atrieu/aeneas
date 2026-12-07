@@ -230,7 +230,7 @@ mutual
       pure (vars ls)
     | .tuple es => do pure (← exprs ctx es).flatten
     | .array .. => throw "arrays are not supported (phase M)"
-    | .ctor T v (inst := _) targs cargs fields _ args => do
+    | .ctor T v (elim := _) (inst := _) targs cargs fields _ args => do
       let as ← exprs ctx args
       let variants := (TypeRef.variants T).map (·.map (subst targs cargs))
       let mut out : Val := if variants.length > 1 then [s!"(c {v})"] else []
@@ -241,7 +241,7 @@ mutual
           out := out ++ (List.replicate n.2.sum "(c 0)")
       let _ := fields
       pure out
-    | .proj T f (inst := _) targs cargs τ _ e => do
+    | .proj T f (elim := _) (inst := _) targs cargs τ _ e => do
       let v ← expr ctx e
       let (off, sizes) ← liftE (variantLayout T targs cargs 0)
       let start := off + (sizes.take f).sum

@@ -208,12 +208,12 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.CList =>
       [[(.var 0), (.adt (.crate TypeName.CList) [(.var 0)] [])], []]
 
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 0 :=
-  ⟨fun _ => fun a0 a1 => CList.CCons a0 a1⟩
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 1 :=
-  ⟨fun _ => CList.CNil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.CList) :=
   { elim := fun _ => fun x alts => CList.casesOn x alts.1 alts.2.1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 0 :=
+  { ctor := fun _ => fun a0 a1 => CList.CCons a0 a1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 1 :=
+  { ctor := fun _ => CList.CNil }
 
 /-- The functions of the crate -/
 inductive FunName where

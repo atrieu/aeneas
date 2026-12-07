@@ -15,5 +15,10 @@ about this copy composes with it only while the copies are identical, which
 `scripts/check-vendored-l.sh` verifies against the pinned commit. To move the pin: update
 the commit here and in the script, copy the files again, rebuild.
 
+`FuelMono.lean` (more fuel, the same successful run: `L.exec_le`) is *adapted* from
+`ConAgua/L/FuelMono.lean` at the same commit (its import of con-agua's program logic
+replaced by the vendored semantics); it is a proof of ours about the vendored `L.run`, not
+part of what is trusted, and the check script does not cover it.
+
 The copies keep con-agua's license (Apache-2.0, `build/con-agua-pilot/LICENSE` in a clone,
 or the repository's `LICENSE`).

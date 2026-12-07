@@ -668,20 +668,20 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.String => []
     | TypeName.core_result_Result => []
 
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Wrapper) 0 :=
-  ⟨fun _ => fun a0 => Wrapper.mk a0⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Wrapper) 0 :=
-  ⟨fun _ => fun x => x.x⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Wrapper) :=
   { elim := fun _ => fun x alts => Wrapper.casesOn x alts.1 }
-instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Foo) 0 :=
-  ⟨fun _ => fun a0 a1 => Foo.mk a0 a1⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Foo) 0 :=
-  ⟨fun _ => fun x => x.x⟩
-instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Foo) 1 :=
-  ⟨fun _ => fun x => x.y⟩
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Wrapper) 0 :=
+  { ctor := fun _ => fun a0 => Wrapper.mk a0 }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Wrapper) 0 :=
+  { proj := fun _ => fun x => x.x }
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Foo) :=
   { elim := fun _ => fun x alts => Foo.casesOn x alts.1 }
+instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Foo) 0 :=
+  { ctor := fun _ => fun a0 a1 => Foo.mk a0 a1 }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Foo) 0 :=
+  { proj := fun _ => fun x => x.x }
+instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Foo) 1 :=
+  { proj := fun _ => fun x => x.y }
 
 /-- The functions of the crate -/
 inductive FunName where

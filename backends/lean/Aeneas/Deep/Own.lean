@@ -262,8 +262,8 @@ mutual
     | .array _ _ _ es => do
       let rs ← exprs ctx es
       pure (Roots.union (Roots.unions rs) { storage := [← freshRoot true] })
-    | .ctor _ _ (inst := _) _ _ _ _ args => do pure (Roots.unions (← exprs ctx args))
-    | .proj _ _ (inst := _) _ _ _ _ e => expr ctx e
+    | .ctor _ _ (elim := _) (inst := _) _ _ _ _ args => do pure (Roots.unions (← exprs ctx args))
+    | .proj _ _ (elim := _) (inst := _) _ _ _ _ e => expr ctx e
     | .global .. => pure {}
     | .call f _ _ _ output _ _ args => do call oracle resolve f output (← exprs ctx args)
     | .continue_ _ _ e => do

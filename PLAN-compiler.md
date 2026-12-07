@@ -451,6 +451,117 @@ on our toolchain (rc2 of theirs), and `Aeneas/Deep/Tests/L.lean` parses and runs
 `LPrint` prints from the hand-written terms inside Lean, with `#guard`s on their values: the
 L fragment is now tested in the library's own build, without con-agua's binaries.
 
+## 7d. Phase L: verified compilation of the IR to L
+
+The goal: replace the trusted C printer and the C compiler by a verified path to machine
+code. A Lean function `compileL` from the IR to the vendored syntax of L (`Aeneas/Deep/L/`),
+with a theorem against the vendored `L.run`, composed with con-agua's `compile_correct` (a
+theorem about the same `L.run`, as long as `scripts/check-vendored-l.sh` passes) and with
+`Compile.compile_execU`. What stays trusted: the Kraken x64 semantics, the assembler and the
+200-line harness (con-agua's trust base), the vendoring diff, and what every Aeneas proof
+already trusts (the extractor, the library models). No C compiler, no printer.
+
+### The statement
+
+For a crate compiled to the program `prog`, and a function `f` with IR body `s` over the
+parameters `Γ` and the output `τ`, at an instance (closed types):
+
+```
+s.execU env = some v →
+  ∃ fuel, L.run prog fuel "f" (words Γ env) mem = .ok (words τ.value v, mem')
+```
+
+`words` is the slot encoding of the pilot (a scalar is one word, a tuple the concatenation,
+an ADT a tag then the fields of every variant, a `ControlFlow` a tag then both payloads),
+`mem'` is `mem` outside the arena (L.4). This is the *total* direction, the one the C contract
+has: a run of the model which returns a value is a run of the machine which returns it, given
+enough fuel. con-agua's own theorem is the partial direction (the machine returned, so the
+model agrees); ours needs to *produce* the fuel, which is what fixes the proof structure
+below. Composed with `compile_execU`: `f args = ok v → ∃ fuel, L.run prog fuel "f" … = ok
+(words v)`, and with `compile_correct`: for any fuel `N` at least that one, the machine run
+either declines (`rdx = 1`, not enough resources) or returns the words of `v`.
+
+### Design
+
+- **The AST, not the text.** `compileL` produces `L.FunDecl`s; the text `#deep_l` writes is
+  the vendored serialisation, and the round trip `parseProgFile (serProgFile p) = .ok p` is
+  a lemma of ours (both sides are vendored), so the text is not a trusted step. `LPrint`
+  becomes `serS ∘ compileL`.
+- **Locals.** Parameters first, one local per slot; every binding of the A-normal form gets
+  fresh locals; an expression of the IR compiles to an L expression, except a pure call
+  (L calls are statements), hoisted into a `call` with fresh result locals before it.
+- **Scalars.** As the pilot prints them: masks for the unsigned widths below 64, sign
+  extension for the signed ones, the arithmetic shift as `((x + 2^63) >> k) - (2^63 >> k)`.
+  One lemma per operation and width, `wordOf (op.denoteU ty a b) = norm ty (eval op a b)`,
+  proved by `bv_decide` (the scalars are bit-vectors underneath). Division and remainder
+  call `__udiv64`/`__urem64`; their specification is first a hypothesis of the theorem, then
+  a proof about those two L programs (a 64-iteration loop invariant, a week).
+- **ADTs.** Three laws on the generated instances, each a default proof as `elim_map` is,
+  so the OCaml does not change and the crates are regenerated once: the β-law
+  `elim (ctor v fields) alts = alts_v fields` (on `CtorFn`, `rfl`), the projection law
+  `proj f x = elim x (the alternatives selecting field f)` (on `ProjFn`, `cases x <;> rfl`),
+  and `elim_map` (have). `words` of an ADT value is `elim` at the result type `List Word`;
+  a `switch` compiles to tag tests on the words, and its correctness comes from `elim_rel`
+  (the naturality trick of `Unchecked.lean`), a `ctor` from the β-law, a `proj` from the
+  projection law.
+- **Loops.** `while true` over the state's locals, `brk` on `done`, as the pilot prints.
+  The proof uses `loopU.partial_correctness` (generated, since `loopU` is an `Option`
+  fixpoint): the motive "a run of the `while` from the state's words returns the words of
+  the value, for some fuel" is preserved by one iteration.
+- **Calls and fuel.** The semantics of a call in the IR is the callee's *model*
+  (`FunRef.impl`), so the theorem of a function assumes, for each callee, that the program
+  refines the callee's model (`impl g args = ok v → ∃ fuel, L.run prog fuel "g" … = ok
+  (words v)`). The crate theorem discharges them in a topological order of the call graph,
+  which the compiler checks: recursive functions are outside the fragment at first (the
+  loops of the translation are not recursive: `f_loop` calls `f_loop_body`); fuels are
+  combined by fuel monotonicity (`exec p n s = ok r → n ≤ m → exec p m s = ok r`, con-agua's
+  `FuelMono.lean`, vendored or reproved).
+- **The arena (L.4).** L has no values of array type and no allocation: one word array
+  `HEAP` with a global `TOP` is a bump allocator, never freed. A value of array type is one
+  word, the offset of its block; a slice two words (offset, length), a vector three (offset,
+  length, capacity). The first version has **value semantics by copying**: `arrayUpdate`,
+  `sliceUpdate` and the backward functions of the borrows allocate a fresh block and copy
+  (`copy64`, a block primitive of L), `vecPush` copies into a larger block. No aliasing, no
+  in-place store, so no ownership invariant: the read-back relation (the words and the heap
+  of a value denote the IR value) is the whole simulation, and the frame is "the blocks
+  below `TOP` before the call are unchanged". The cost is a copy per update (five words for
+  a field element, thirty-two for a byte array: comparable to passing by value in C) and
+  quadratic vector building, acceptable for the crypto kernels; in-place stores under the
+  M.0 discipline come after, as an optimisation with its own refinement proof (L.5). The
+  theorem gains an arena bound: `∃ fuel N, ∀ arena size ≥ N, …`, exhaustion being an `abort`
+  of the program.
+- **Instances.** As for the C printer: a generic function is compiled at each instance the
+  crate reaches, with the type variables resolved; the theorem is per instance.
+
+### Steps
+
+| Step | Content | Effort |
+|---|---|---|
+| L.0 | the round-trip lemma of the text form; fuel monotonicity (vendor `FuelMono.lean` or reprove); the three instance laws with default proofs, crates regenerated | 1 to 2 weeks |
+| L.1 | `compileL` to the AST, replacing the text printer; `words`; the crate compiler with the call-graph order and the instances | 2 weeks |
+| L.2 | the expression theorem: `evalE (compileExpr e) locals = words (e.denote env)`, the scalar lemmas by `bv_decide` | 2 weeks |
+| L.3 | the statement theorem (strong induction, the loop case by `partial_correctness`, the calls by the callee hypotheses) and the crate theorem for non-recursive call graphs; division assumed, then proved | 4 to 6 weeks |
+| L.4 | the arena with value semantics: the read-back relation, the block primitives, the frame; dalek's field arithmetic as the yardstick | 6 to 8 weeks |
+| L.5 | in-place stores under the M.0 discipline (a refinement of L.4), recursion (the partial direction by induction on fuel, or a call-depth measure), 128-bit scalars as two words with `mulhi`, signed division | open |
+| L.6 | the driver: `#deep_l` with the crate theorem instantiated, the x64 step with con-agua's tool, differential tests on an x86-64 Linux runner with con-agua's harness | 1 week |
+
+L.0 to L.4 are about four months. L.1 to L.3 deliver the scalar fragment with a full
+machine-code theorem, which is already a result (modinv end to end); L.4 is what dalek needs.
+
+### Risks
+
+- **Fuel bookkeeping** in the total direction: every lemma carries an existential fuel and
+  the compositions need monotonicity; the recipe is to state the statement theorem with a
+  universally quantified "enough" fuel (`∀ n ≥ n₀`) rather than `∃ n`.
+- **Recursion** is excluded at first; if a crate needs it, the partial direction (by
+  induction on L's fuel, con-agua's own style) is the fallback, and the total direction
+  can then be recovered from a termination argument on the model.
+- **The arena bound** in the theorem is new: a caller must know how much heap a function
+  needs, which the compiler can compute for loop-free code and only bound for loops.
+- **con-agua drift.** The pin is a commit; moving it is a re-vendoring plus the check
+  script; L is stable by their own account (an ad hoc language that serves one program).
+- **Toolchains.** The copies build on our rc2; a future divergence is a rebase of two files.
+
 ## 8. Phase A log
 
 ### A.1 Primitive nodes (2026-11-11)
@@ -1155,3 +1266,32 @@ returns every container a function stores into (the output-type rule at the call
 Rust does, that the old value is dead" is gone from the printer's header: the property
 is checked. What remains informal is that the discipline *suffices* for the in-place
 rendering to be faithful, which is the simulation of phase M.3 (or its con-agua variant).
+
+### L.0 The ground of phase L (2026-12-07)
+
+- **The instance laws.** `CtorFn` and `ProjFn` now take the eliminator as a class parameter
+  (`[ElimFn N T]`) and carry a law each, with a default proof: the β-law
+  `elim_ctor : Fn.map (fun x => elim ρ x alts) (ctor ρ) = Alts.getV ρ (variants T) v h alts`
+  (the constructor post-composed with the eliminator is the alternative of its variant; as
+  curried functions, so that `rfl` proves it by η without destructuring the fields), and
+  `proj_elim : proj ρ x = elim ρ x (Alts.structAlt ρ (variants T) h f)` (`cases x <;> rfl`).
+  Both selectors take the bound they need (`v < variants.length`, `variants.length = 1`) so
+  that they are total. The `ctor` and `proj` nodes of the deep AST and of the IR carry the
+  `ElimFn` instance too (one more bound instance in every pattern), and the generated
+  instances are structure instances in the order eliminator, constructors, projectors (the
+  OCaml `print_instance ~field`), so that the defaults apply: every crate regenerated.
+- **Fuel monotonicity.** `Aeneas/Deep/L/FuelMono.lean`, adapted from con-agua's
+  (`L.exec_le : n ≤ n' → KExt (exec p n) (exec p n')`): the only change is the import of
+  the vendored semantics instead of their program logic, which brought `Std.WP`.
+- **The round trip of the text form.** Not a lemma: a check. `Aeneas/Deep/Tests/L.lean`
+  serialises the program parsed from the printer's output and parses it again
+  (`serProg (parse (serProg p)) = serProg p`), and `#deep_l` will do the same on every
+  program it writes once `compileL` produces the AST (L.1): the text is then checked per
+  program by evaluation, which is what a theorem would give, at no cost.
+- **Results.** Everything regenerated and rebuilt, nothing changed: the three C harnesses
+  pass (34, 9, 8), `Tests/L.lean` passes (13 checks), the eight test crates with instances
+  differ only in the order and syntax of their instance lines, and dalek is at the same
+  numbers (1,381 of 1,949 deep terms compile, 1,282 of 1,582 instances printed, 9 ownership
+  refusals, 22,350 lines of C, clang clean). The default proofs of the two new laws went
+  through on every generated type of the test suite and of dalek (about 3.5 minutes for
+  the fork's deep module, as before).
