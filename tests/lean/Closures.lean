@@ -310,7 +310,7 @@ inductive TypeName where
   | alloc_alloc_Global
   | core_iter_adapters_map_Map
   | alloc_vec_into_iter_IntoIter
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -323,6 +323,10 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.alloc_alloc_Global => []
     | TypeName.core_iter_adapters_map_Map => []
     | TypeName.alloc_vec_into_iter_IntoIter => []
+  elim?
+    | TypeName.alloc_alloc_Global, _ => none
+    | TypeName.core_iter_adapters_map_Map, _ => none
+    | TypeName.alloc_vec_into_iter_IntoIter, _ => none
 
 
 /-- The functions of the crate -/

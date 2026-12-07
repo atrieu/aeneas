@@ -584,6 +584,18 @@ let type_decl_variants_fields (decl : type_decl) : field list list =
   | Enum variants -> List.map (fun (v : variant) -> v.fields) variants
   | Opaque -> []
 
+(** The eliminator of a type with variants: its [casesOn] with a constant
+    motive, the alternatives being the components of the nested pairs
+    [Aeneas.Deep.Alts] *)
+let elim_body (name : string) (decl : type_decl) : string =
+  let alts =
+    List.mapi
+      (fun i _ ->
+        "alts" ^ String.concat "" (List.init i (fun _ -> ".2")) ^ ".1")
+      (type_decl_variants_fields decl)
+  in
+  "fun x alts => " ^ name ^ ".casesOn x " ^ String.concat " " alts
+
 (** Compute the closed world and print it at the beginning of the deep section.
     The types:
     {[
@@ -639,6 +651,7 @@ let type_decl_variants_fields (decl : type_decl) : field list list =
     the opaque ones) and the globals without trait clauses, whose signatures can
     be described, are in the closed world. The builtin functions (standard
     library models) are not. *)
+
 let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
   (* The closed world *)
   let infos =
@@ -713,8 +726,10 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
               (type_decl_variants_fields info.decl)
           in
           match variants with
-          | Some variants -> (id, info, variants)
-          | None ->
+          | Some (_ :: _ as variants) -> (id, info, variants)
+          | _ ->
+              (* An empty enumeration has no constructor, no eliminator entry
+                 ([TypeNames.elim?] is [none]) and no instances *)
               info.has_variants <- false;
               (id, info, []))
       crate_infos
@@ -735,9 +750,10 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
             (String.length type_name_enum + 1)
             (String.length info.ctor_name - String.length type_name_enum - 1)))
     infos;
-  (* The C printer needs the names of the constructors *)
+  (* The C printer needs the names of the constructors, the L compiler compares
+     descriptors *)
   F.pp_print_cut fmt ();
-  F.pp_print_string fmt "deriving Repr";
+  F.pp_print_string fmt "deriving Repr, DecidableEq";
   F.pp_close_box fmt ();
   F.pp_print_break fmt 0 0;
   (* The [TypeNames] instance *)
@@ -749,7 +765,9 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
   if infos = [] then (
     F.pp_print_string fmt "denote t _ := nomatch t";
     F.pp_print_cut fmt ();
-    F.pp_print_string fmt "variants t := nomatch t")
+    F.pp_print_string fmt "variants t := nomatch t";
+    F.pp_print_cut fmt ();
+    F.pp_print_string fmt "elim? t _ := nomatch t")
   else (
     F.pp_open_vbox fmt ctx.indent_incr;
     F.pp_print_string fmt "denote";
@@ -791,6 +809,26 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
         F.pp_print_string fmt (list (List.map list variants));
         F.pp_close_box fmt ())
       infos;
+    F.pp_close_box fmt ();
+    (* The eliminator table: the entries are the bodies of the [ElimFn]
+       instances below, whose law [elim_canon] is reflexivity *)
+    F.pp_print_cut fmt ();
+    F.pp_open_vbox fmt ctx.indent_incr;
+    F.pp_print_string fmt "elim?";
+    List.iter
+      (fun (id, info, _) ->
+        F.pp_print_cut fmt ();
+        F.pp_open_hovbox fmt ctx.indent_incr;
+        let body =
+          if info.has_variants && not info.is_builtin then
+            let span = info.decl.item_meta.span in
+            let name = ctx_get_type (Some span) (TAdtId id) ctx in
+            "some (" ^ elim_body name info.decl ^ ")"
+          else "none"
+        in
+        F.pp_print_string fmt ("| " ^ info.ctor_name ^ ", _ => " ^ body);
+        F.pp_close_box fmt ())
+      infos;
     F.pp_close_box fmt ());
   F.pp_close_box fmt ();
   F.pp_print_break fmt 0 0;
@@ -818,14 +856,7 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
           F.pp_close_box fmt ()
         in
         (* Eliminator *)
-        let alts =
-          List.mapi
-            (fun i _ ->
-              "alts" ^ String.concat "" (List.init i (fun _ -> ".2")) ^ ".1")
-            variants
-        in
-        print_instance ~field:"elim" "ElimFn" ""
-          ("fun x alts => " ^ name ^ ".casesOn x " ^ String.concat " " alts);
+        print_instance ~field:"elim" "ElimFn" "" (elim_body name info.decl);
         (* Constructors *)
         List.iteri
           (fun vid (fields : field list) ->

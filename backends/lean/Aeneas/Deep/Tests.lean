@@ -29,7 +29,7 @@ namespace Aeneas.Deep.Tests
 inductive TypeName where
   | CList
   | Pair
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : TypeNames TypeName where
   denote
@@ -38,6 +38,9 @@ instance : TypeNames TypeName where
   variants
     | .CList => [[.var 0, .adt (.crate .CList) [.var 0] []], []]
     | .Pair => [[.var 0, .var 1]]
+  elim?
+    | .CList, _ => some (fun l alts => CList.casesOn l alts.1 alts.2.1)
+    | .Pair, _ => some (fun p alts => Pair.casesOn p alts.1)
 
 instance : ElimFn TypeName (.crate .CList) :=
   { elim := fun _ => fun l alts => CList.casesOn l alts.1 alts.2.1 }

@@ -67,6 +67,7 @@ the parameters of the declaration:
 inductive TypeName where
   | CList
   | String
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -75,6 +76,9 @@ instance : Aeneas.Deep.TypeNames TypeName where
   variants
     | TypeName.CList => [[(.var 0), (.adt (.crate TypeName.CList) [(.var 0)] [])], []]
     | TypeName.String => []
+  elim?
+    | TypeName.CList, _ => some (fun x alts => CList.casesOn x alts.1 alts.2.1)
+    | TypeName.String, _ => none
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.CList) :=
   { elim := fun _ => fun x alts => CList.casesOn x alts.1 alts.2.1 }
@@ -91,7 +95,14 @@ structure-instance syntax: the eliminator is natural in its result type (`elim_m
 constructed value eliminates to the alternative of its variant (`elim_ctor`, the β-law),
 and a projection is the eliminator selecting the field (`proj_elim`); the verified compilers
 (`Unchecked.lean`, phase L) need them to reason about the alternatives of a `switch` and the
-words of a value, and `casesOn` satisfies them by reflexivity. The variants are described for the local inductive types; the
+words of a value, and `casesOn` satisfies them by reflexivity. The `TypeNames` instance
+also holds the eliminators as a *table*, `elim?` (`none` for the types without variants),
+with its laws `elim_some` and `elim_map`, and each `ElimFn` instance is the table's entry
+(`elim_canon`): a function over the values of an arbitrary type of the crate (the word
+representation of the L compiler) takes them apart through the table. The table is typed
+with the denotation of the descriptors over an explicit interpretation of the names
+(`Ty.denoteD`), of which `Ty.denote` is the instance at `TypeNames.denote`. The
+enumeration derives `DecidableEq`: the L compiler compares descriptors. The variants are described for the local inductive types; the
 library provides them, with the instances, for the builtin `Option`, `Range` and
 `Ordering`, and for the iterators `Rev`, `StepBy` and `slice::Iter` (as their Lean
 models, structures over the inner iterator or the slice, so that the C printer can lay
@@ -494,6 +505,38 @@ compiled but reported as outside the theorem. The definitions of L (`Aeneas/Deep
 (`Aeneas/Deep/L/VENDORED.md`; `scripts/check-vendored-l.sh` checks the copies against it),
 so that the printed programs can be parsed and run inside Lean (`Aeneas/Deep/Tests/L.lean`)
 and a theorem about them composes with con-agua's compiler theorem.
+
+### The correctness of the L compiler
+
+The compiler is a total function (no `partial def` on the path of the theorem): it
+computes a **layout** per type (`Layout`: a word for a scalar, a boolean, a unit or a
+character; the components of a tuple; the tag and the fields of every variant of an ADT;
+the tag and both payloads of a `ControlFlow`), with a fuel bounding the nesting of the
+ADTs, and refuses the types it cannot lay out (type variables, `Result`, arrays and slices
+until phase L.4, 128-bit scalars). Where the IR only states that two denotations are equal
+(the fields of a constructor, the field of a projection, the arguments and the result of a
+call, the shape of a `switch`), the layout depends on the descriptor, so the compiler
+checks that the descriptors agree once resolved at the instance (`Ty.beq`) and refuses the
+function otherwise.
+
+`Aeneas/Deep/CompileLCorrect.lean` defines the word representation of a value, `words W l τ x`
+(by recursion on the layout `l`; an ADT goes through the eliminator table of its type,
+`TypeNames.elim?`; `W : WEnv` is a type environment with the words of its type
+parameters, instantiated along the type arguments of an instance as the compiler
+substitutes them), and proves the lemmas it needs: the words at an instance are the
+words of the substituted descriptor at the base (`words_subst`), the words have the size
+of the layout (`words_length`), and the expression theorem `expr_correct`: for a simple
+expression (no conditional, call, global, closure or array, whose comparisons are at
+scalars, booleans or characters with the standard instances), the L expressions the
+compiler produces are pure, hoist no statement, leave the state unchanged and evaluate,
+in locals holding the words of the environment, to the words of the value of the
+expression. `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the
+value of a load-free expression as a function of the locals) and the scalar lemmas: the
+word of a scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of
+the IR on scalars are the operations of L on the words followed by the compiler's
+normalisation (mask or sign extension), decided by `bv_decide` at the widths 8, 16, 32 and
+64 (`usize` on a 64-bit platform, the hypothesis `System.Platform.numBits = 64` of the
+theorems). The statements, the loops and the calls are phase L.3.
 
 ## Performance
 

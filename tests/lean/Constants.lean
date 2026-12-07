@@ -204,7 +204,7 @@ inductive TypeName where
   | Pair
   | Wrap
   | V
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -217,6 +217,10 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.Pair => [[(.var 0), (.var 1)]]
     | TypeName.Wrap => [[(.var 0)]]
     | TypeName.V => [[(.array (.var 0) (.var 0))]]
+  elim?
+    | TypeName.Pair, _ => some (fun x alts => Pair.casesOn x alts.1)
+    | TypeName.Wrap, _ => some (fun x alts => Wrap.casesOn x alts.1)
+    | TypeName.V, _ => some (fun x alts => V.casesOn x alts.1)
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Pair) :=
   { elim := fun _ => fun x alts => Pair.casesOn x alts.1 }

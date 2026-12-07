@@ -358,7 +358,7 @@ inductive TypeName where
   | core_ops_control_flow_ControlFlow
   | core_fmt_Formatter
   | core_fmt_Error
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -375,6 +375,12 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.core_ops_control_flow_ControlFlow => []
     | TypeName.core_fmt_Formatter => []
     | TypeName.core_fmt_Error => []
+  elim?
+    | TypeName.core_result_Result, _ => none
+    | TypeName.core_num_error_TryFromIntError, _ => none
+    | TypeName.core_ops_control_flow_ControlFlow, _ => none
+    | TypeName.core_fmt_Formatter, _ => none
+    | TypeName.core_fmt_Error, _ => none
 
 
 /-- The functions of the crate -/

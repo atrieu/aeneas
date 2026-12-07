@@ -199,7 +199,7 @@ set_option maxRecDepth 10000
 /-- The type declarations of the crate -/
 inductive TypeName where
   | CList
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -207,6 +207,8 @@ instance : Aeneas.Deep.TypeNames TypeName where
   variants
     | TypeName.CList =>
       [[(.var 0), (.adt (.crate TypeName.CList) [(.var 0)] [])], []]
+  elim?
+    | TypeName.CList, _ => some (fun x alts => CList.casesOn x alts.1 alts.2.1)
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.CList) :=
   { elim := fun _ => fun x alts => CList.casesOn x alts.1 alts.2.1 }

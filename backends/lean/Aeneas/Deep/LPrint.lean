@@ -38,6 +38,7 @@ def roundTrip (p : L.Prog) : Bool :=
 
 section
 variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
+  [DecidableEq N]
 
 /-- Compile the crate and print it; the report lists the functions not compiled and the
 recursive instances (outside the correctness theorem of phase L) -/

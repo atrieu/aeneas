@@ -119,6 +119,7 @@ structure Packaged where
   reprN : Lean.Expr
   reprF : Lean.Expr
   reprG : Lean.Expr
+  decEqN : Lean.Expr
   fns : Lean.Expr
   skipped : Array String
   nc : Array String
@@ -152,7 +153,8 @@ meta def packageDeepTerms (terms : Array (Name × String)) : TermElabM Packaged 
   let reprN ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) N)
   let reprF ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) F)
   let reprG ← synthInstance (mkApp (Lean.mkConst ``Repr [Level.zero]) G)
-  pure { N, F, G, instN, dF, dG, reprN, reprF, reprG, fns, skipped, nc }
+  let decEqN ← synthInstance (← mkAppM ``DecidableEq #[N])
+  pure { N, F, G, instN, dF, dG, reprN, reprF, reprG, decEqN, fns, skipped, nc }
 
 syntax (name := deepC) "#deep_c" str (ident)? (&" externals" " := " term)?
   (&" entries" " := " term)? : command
@@ -208,7 +210,7 @@ elab_rules : command
     let (report, skipped, nc) ← liftTermElabM do
       let pk ← packageDeepTerms terms
       let app := mkAppN (Lean.mkConst ``LPrint.program)
-        #[pk.N, pk.F, pk.G, pk.instN, pk.dF, pk.dG, pk.reprN, pk.reprF, pk.reprG, pk.fns]
+        #[pk.N, pk.F, pk.G, pk.instN, pk.dF, pk.dG, pk.reprN, pk.reprF, pk.reprG, pk.decEqN, pk.fns]
       let r ← unsafe evalExpr' Report ``Aeneas.Deep.CPrint.Report app (safety := .unsafe)
       pure (r, pk.skipped, pk.nc)
     IO.FS.writeFile path.getString report.text

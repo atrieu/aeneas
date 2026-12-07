@@ -652,7 +652,7 @@ inductive TypeName where
   | Foo
   | String
   | core_result_Result
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -667,6 +667,11 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.Foo => [[(.var 0), (.var 1)]]
     | TypeName.String => []
     | TypeName.core_result_Result => []
+  elim?
+    | TypeName.Wrapper, _ => some (fun x alts => Wrapper.casesOn x alts.1)
+    | TypeName.Foo, _ => some (fun x alts => Foo.casesOn x alts.1)
+    | TypeName.String, _ => none
+    | TypeName.core_result_Result, _ => none
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Wrapper) :=
   { elim := fun _ => fun x alts => Wrapper.casesOn x alts.1 }

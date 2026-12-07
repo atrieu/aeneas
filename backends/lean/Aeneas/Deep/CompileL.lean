@@ -17,9 +17,13 @@ The text form `#deep_l` writes (`Aeneas/Deep/LPrint.lean`) is the vendored seria
 the program this compiler produces, checked per program by a round trip.
 
 **Values.** L has one type, the 64-bit word, and no structs: a value of the IR is a list of
-words, one per *slot* of its type (`slots`): a scalar, a boolean, a unit are one slot; a
-tuple the concatenation of its components; an ADT a tag (when it has several variants)
-then the fields of every variant in order; a `ControlFlow` a tag then both payloads.
+words, one per *slot* of the layout of its type (`Layout`, `layout`): a scalar, a boolean,
+a unit are one slot; a tuple the concatenation of its components; an ADT a tag (when it
+has several variants) then the fields of every variant in order; a `ControlFlow` a tag then
+both payloads. The layout depends on the descriptor of the type, not only on its
+denotation: where the IR only states that two denotations are equal (the fields of a
+constructor, the arguments of a call, the shape of a `switch`), the compiler checks that
+the descriptors agree (`checkTy`), and refuses the function otherwise.
 
 **Scalars.** The unsigned scalars of a width below 64 are masked after `+ - * <<` and
 casts (`norm`); the signed ones are kept sign-extended to 64 bits (L's signed comparisons
@@ -43,43 +47,109 @@ open CPrint (AnyDeep ctorName funName)
 
 abbrev E := Except String
 
-/-! ## Slots -/
+/-! ## Layouts
+
+The words of a value of a type: one per *slot*, the leaves of the layout. The compiler
+computes the layout of the (resolved, closed) type with a fuel bounding the nesting of
+the ADTs (a recursive type is unrepresentable), and the word representation of the
+correctness theorem (`Aeneas/Deep/CompileLCorrect.lean`) is defined by recursion on the
+layout. -/
+
+/-- The layout of a value in words -/
+inductive Layout where
+  /-- A scalar, a boolean, a unit, a character: one word -/
+  | word
+  /-- The components of a tuple, in order -/
+  | tuple (ls : List Layout)
+  /-- An ADT: the tag (when `tagged`, i.e. the type has several variants), then the
+  fields of every variant in order -/
+  | adt (tagged : Bool) (vs : List (List Layout))
+  /-- A `ControlFlow`: the tag (`0` for `continue`), then both payloads -/
+  | cf (a b : Layout)
+  deriving Repr, Inhabited
+
+mutual
+  /-- The number of words -/
+  def Layout.size : Layout → Nat
+    | .word => 1
+    | .tuple ls => Layout.sizes ls
+    | .adt tagged vs => (if tagged then 1 else 0) + Layout.sizess vs
+    | .cf a b => 1 + a.size + b.size
+  def Layout.sizes : List Layout → Nat
+    | [] => 0
+    | l :: ls => l.size + Layout.sizes ls
+  def Layout.sizess : List (List Layout) → Nat
+    | [] => 0
+    | ls :: vs => Layout.sizes ls + Layout.sizess vs
+end
+
+@[simp] theorem Layout.sizes_eq : ∀ (ls : List Layout), Layout.sizes ls = (ls.map Layout.size).sum
+  | [] => rfl
+  | _ :: ls => by simp [Layout.sizes, Layout.sizes_eq ls]
+
+@[simp] theorem Layout.sizess_eq : ∀ (vs : List (List Layout)),
+    Layout.sizess vs = (vs.map Layout.sizes).sum
+  | [] => rfl
+  | _ :: vs => by simp [Layout.sizess, Layout.sizess_eq vs]
+
+/-- `List.mapM` in `E`, by structural recursion (for the proofs) -/
+def mapE {α β : Type} (f : α → E β) : List α → E (List β)
+  | [] => pure []
+  | x :: xs => do pure ((← f x) :: (← mapE f xs))
 
 section
-variable {N : Type} [TypeNames N] [Repr N] (resolve : Ty N → Ty N)
+variable {N : Type} [TypeNames N] [Repr N]
 
-/-- The number of words of a value of this type (`fuel` bounds the nesting of the ADTs: a
-recursive type is unrepresentable) -/
-partial def slotsF (fuel : Nat) (t : Ty N) : E Nat :=
-  match resolve t with
-  | .scalar (.u .U128) | .scalar (.i .I128) => throw "128-bit scalars are not supported"
-  | .scalar _ | .bool | .unit | .char => pure 1
-  | .tuple tys => do pure (← tys.mapM (slotsF fuel)).sum
-  | .controlFlow a b => do pure (1 + (← slotsF fuel a) + (← slotsF fuel b))
-  | .result τ => slotsF fuel τ
-  | .adt T targs cargs =>
-    match T with
-    | .builtin .vec | .builtin .sliceIter => throw "vectors and slice iterators are not supported"
-    | _ => do
-      if fuel == 0 then throw s!"recursive type {reprStr t}"
-      let variants := (TypeRef.variants T).map (·.map (subst targs cargs))
-      if variants.isEmpty then throw s!"opaque type {reprStr t}"
-      let sizes ← variants.mapM fun fs => do pure (← fs.mapM (slotsF (fuel - 1))).sum
-      pure ((if variants.length > 1 then 1 else 0) + sizes.sum)
-  | .var i => throw s!"type variable T{i}"
-  | .array _ _ | .slice _ => throw "arrays and slices are not supported (phase L.4)"
-  | .str => throw "strings are not supported"
-  | .arrow _ _ => throw "closures are not supported"
+mutual
+  /-- The layout of a closed type, `prev` being the layout of the fields of an ADT (one
+  level of nesting less) -/
+  def layoutAt (prev : Ty N → E Layout) : Ty N → E Layout
+    | .scalar (.u .U128) | .scalar (.i .I128) => throw "128-bit scalars are not supported"
+    | .scalar _ | .bool | .unit | .char => pure .word
+    | .tuple tys => do pure (.tuple (← layoutsAt prev tys))
+    | .controlFlow a b => do pure (.cf (← layoutAt prev a) (← layoutAt prev b))
+    | t@(.adt T targs cargs) =>
+      if !T.representable then throw s!"unrepresentable type {reprStr t}"
+      else do
+        let fields ← mapE (fun fs => mapE (fun φ => prev (subst targs cargs φ)) fs) (TypeRef.variants T)
+        pure (.adt ((TypeRef.variants T).length > 1) fields)
+    | .var i => throw s!"type variable T{i}"
+    -- the values of a `Result` type are never represented: a statement of that type
+    -- yields the words of its value (`Ty.value`)
+    | .result _ => throw "Result type"
+    | .array _ _ | .slice _ => throw "arrays and slices are not supported (phase L.4)"
+    | .str => throw "strings are not supported"
+    | .arrow _ _ => throw "closures are not supported"
+  def layoutsAt (prev : Ty N → E Layout) : List (Ty N) → E (List Layout)
+    | [] => pure []
+    | τ :: tys => do pure ((← layoutAt prev τ) :: (← layoutsAt prev tys))
+end
 
-def slots (t : Ty N) : E Nat := slotsF resolve 8 t
+/-- The layout of a closed type, with a fuel bounding the nesting of the ADTs -/
+def layoutF : Nat → Ty N → E Layout
+  | 0, t => throw s!"recursive type {reprStr t}"
+  | fuel + 1, t => layoutAt (layoutF fuel) t
 
-/-- The offset of the fields of variant `v` of an ADT in its words, and their sizes -/
-def variantLayout (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) (v : Nat) :
-    E (Nat × List Nat) := do
-  let variants := (TypeRef.variants T).map (·.map (subst targs cargs))
-  let sizes ← variants.mapM fun fs => fs.mapM (slotsF resolve 7)
-  let before := (sizes.take v).map (·.sum)
-  pure ((if variants.length > 1 then 1 else 0) + before.sum, sizes.getD v [])
+/-- The nesting of ADTs the compiler accepts -/
+def maxDepth : Nat := 8
+
+/-- The layout of a type, at the instance `resolve` -/
+def layout (resolve : Ty N → Ty N) (t : Ty N) : E Layout := layoutF maxDepth (resolve t)
+
+/-- The number of words of a value of this type -/
+def slots (resolve : Ty N → Ty N) (t : Ty N) : E Nat := do pure (← layout resolve t).size
+
+/-- The layout of an ADT: whether it is tagged, and the layouts of the fields of its
+variants -/
+def adtLayout (resolve : Ty N → Ty N) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) :
+    E (Bool × List (List Layout)) := do
+  match ← layout resolve (.adt T targs cargs) with
+  | .adt tagged vs => pure (tagged, vs)
+  | _ => throw "not an ADT"
+
+/-- The offset of the fields of variant `v` in the words of an ADT, and their sizes -/
+def variantOffset (tagged : Bool) (vs : List (List Layout)) (v : Nat) : Nat × List Nat :=
+  ((if tagged then 1 else 0) + ((vs.take v).map Layout.sizes).sum, (vs.getD v []).map Layout.size)
 
 end
 
@@ -152,7 +222,7 @@ def seqOf : List L.Stmt → L.Stmt
 
 section
 variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
-  [Repr N] [Repr F] [Repr G]
+  [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The naming context: the locals of every variable of `Γ`, innermost first -/
 abbrev Ctx := List (List Nat)
@@ -183,6 +253,10 @@ def materialize (st : St N) (v : List L.Expr) : List L.Stmt × List Nat × St N 
   let (ls, st) := fresh st v.length
   ((ls.zip v).map fun (l, e) => .set l e, ls, st)
 
+/-- `v` stored into the locals `ls` -/
+def sets (ls : List Nat) (v : List L.Expr) : List L.Stmt :=
+  (ls.zip v).map fun (l, e) => L.Stmt.set l e
+
 def lookup (ctx : Ctx) {Γ : List (Ty N)} {τ : Ty N} (v : Var N Γ τ) : E (List Nat) :=
   match ctx[v.toNat]? with
   | some ls => pure ls
@@ -203,43 +277,156 @@ def crateInst (st : St N) (base : String) (targs : List (Ty N)) (cargs : List CA
   (name, if st.insts.any (fun (b, ts, cs) => funName b ts cs == name) then st
     else { st with insts := (base, targs, cargs) :: st.insts })
 
-/-- The scalar type of a comparison, or `none` for a boolean -/
+/-- The signedness of the comparison of two values of a type: scalars of a width the
+words represent, booleans and characters (unsigned) -/
 def cmpSigned (resolve : Ty N → Ty N) (α : Ty N) : E Bool :=
   match resolve α with
-  | .scalar ty => pure (isSigned ty)
+  | .scalar ty => if bitsOf ty ≥ 128 then throw "128-bit scalars are not supported" else pure (isSigned ty)
   | .bool | .char => pure false
   | _ => throw "comparison of a non-scalar value"
 
+/-- The scalars of a width the words represent -/
+def check64 (ty : ScalarTy) : E Unit :=
+  if bitsOf ty ≥ 128 then throw "128-bit scalars are not supported" else pure ()
+
+/-! ### Descriptors
+
+The IR states that the denotations of the types it relates (the fields of a constructor,
+the arguments of a call, …) are equal; the layout depends on the descriptor, so the
+compiler checks that the descriptors themselves agree once resolved at the instance. -/
+
+/-- The resolved descriptors of the arguments of a type, a function or a global -/
+def resolveArgs (st : St N) (targs : List (Ty N)) (cargs : List CArg) :
+    List (Ty N) × List CArg :=
+  (targs.map st.resolve, cargs.map st.resolveC)
+
+/-- `resolve a` is the (resolved) descriptor `b` -/
+def checkTy (st : St N) (a b : Ty N) : E Unit :=
+  if Ty.beq (st.resolve a) b then pure ()
+  else throw s!"the descriptors {reprStr (st.resolve a)} and {reprStr b} differ"
+
+def checkTys (st : St N) : List (Ty N) → List (Ty N) → E Unit
+  | [], [] => pure ()
+  | a :: as, b :: bs => do checkTy st a b; checkTys st as bs
+  | _, _ => throw "the numbers of descriptors differ"
+
+/-- The field descriptors of variant `v` of `T`, at the resolved arguments -/
+def fieldsOf (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) (v : Nat) : List (Ty N) :=
+  ((TypeRef.variants T).getD v []).map (subst targs cargs)
+
+/-- The inputs and the output of a call agree with the signature of the callee -/
+def checkSig (st : St N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg)
+    (inputs : List (Ty N)) (output : Ty N) : E Unit := do
+  let (targs, cargs) := resolveArgs st targs cargs
+  let sg := FunRef.sig (N := N) f
+  checkTys st inputs (sg.inputs.map (subst targs cargs))
+  checkTy st output (subst targs cargs sg.output)
+
+/-- The shape of a `switch` agrees with the variants of the type -/
+def checkShape (st : St N) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) :
+    List (List (Ty N)) → Nat → E Unit
+  | [], v => if v == (TypeRef.variants T).length then pure () else throw "the shape differs"
+  | Δ :: shape, v => do
+    let (targs', cargs') := resolveArgs st targs cargs
+    checkTys st Δ (fieldsOf T targs' cargs' v)
+    checkShape st T targs cargs shape (v + 1)
+
+/-! ### Expressions -/
+
+/-- The values of two scalar sub-expressions, in order (their statements first) -/
+def two (va vb : Val N) : E (L.Expr × L.Expr × St N × List L.Stmt) := do
+  let [a] := va.vals | throw "scalar expected"
+  let [b] := vb.vals | throw "scalar expected"
+  pure (a, b, vb.st, va.stmts ++ vb.stmts)
+
+def one (va : Val N) : E (L.Expr × St N × List L.Stmt) := do
+  let [a] := va.vals | throw "scalar expected"
+  pure (a, va.st, va.stmts)
+
+/-- A comparison of the IR on the values of its operands -/
+def cmpVals (resolve : Ty N → Ty N) (α : Ty N) (c : String) (va vb : Val N) (swap : Bool) :
+    E (L.Cond × St N × List L.Stmt) := do
+  let signed ← cmpSigned resolve α
+  let (a, b, st, ss) ← two va vb
+  let (a, b) := if swap then (b, a) else (a, b)
+  pure (.cmp (cmpOf signed c) a b, st, ss)
+
+/-- A comparison as a word -/
+def cmpW (resolve : Ty N → Ty N) (α : Ty N) (c : String) (va vb : Val N) (swap : Bool) :
+    E (L.Expr × St N × List L.Stmt) := do
+  let signed ← cmpSigned resolve α
+  let (a, b, st, ss) ← two va vb
+  let (a, b) := if swap then (b, a) else (a, b)
+  pure (.cmpw (cmpOf signed c) a b, st, ss)
+
+/-- The words of a constructed value: the tag, zeros for the variants before `v`, the
+values of the fields, zeros for the variants after -/
+def ctorVals (tagged : Bool) (vs : List (List Layout)) (v : Nat) (fields : List L.Expr) : List L.Expr :=
+  (if tagged then [word v] else []) ++ List.replicate (Layout.sizess (vs.take v)) (word 0) ++
+    fields ++ List.replicate (Layout.sizess (vs.drop (v + 1))) (word 0)
+
+def bitop : ScalarBitop → L.BinOp
+  | .and => .and
+  | .or => .or
+  | .xor => .xor
+
+def boolop : BoolBinop → L.BinOp
+  | .and => .and
+  | .or => .or
+  | .xor => .xor
+
+/-- A call on the values `as` of its arguments: the crate functions and the primitives of
+the fragment -/
+def call (as : Val N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg) (output : Ty N) :
+    E (Val N) :=
+  match f with
+  | .crate fn => do
+    let n ← slots as.st.resolve output
+    let (name, st) := crateInst as.st (ctorName fn) targs cargs
+    let (ss, ls, st) := callTo st name n as.vals
+    pure { stmts := as.stmts ++ ss, vals := vars ls, st }
+  | .prim .lift => pure as
+  | .prim p => throw s!"the primitive {reprStr p} is not in the scalar fragment"
+
 mutual
   /-- The value of a pure expression -/
-  partial def expr {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) :
+  def expr {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) :
       IExpr N F G σ Γ τ → E (Val N)
     | .var v => do pure { vals := vars (← lookup ctx v), st }
     | .appVar _ _ => throw "closures are not supported"
-    | .uscalarLit _ n _ => pure { vals := [word n], st }
-    | .iscalarLit _ n _ => pure { vals := [word (wordOfInt n)], st }
+    | .uscalarLit ty n _ => do check64 (.u ty); pure { vals := [word n], st }
+    | .iscalarLit ty n _ => do check64 (.i ty); pure { vals := [word (wordOfInt n)], st }
     | .boolLit b => pure { vals := [word (if b then 1 else 0)], st }
     | .unitLit => pure { vals := [word 0], st }
-    | .scalarBitop op _ a b => do
-      let (a, b, st, ss) ← two st ctx a b
-      pure { stmts := ss, vals := [.bin (match op with | .and => .and | .or => .or | .xor => .xor) a b], st }
+    | .scalarBitop op ty a b => do
+      check64 ty
+      let va ← expr st ctx a
+      let vb ← expr va.st ctx b
+      let (a, b, st, ss) ← two va vb
+      pure { stmts := ss, vals := [.bin (bitop op) a b], st }
     | .bitNot ty a => do
-      let (a, st, ss) ← one st ctx a
+      check64 ty
+      let (a, st, ss) ← one (← expr st ctx a)
       let all := if isSigned ty then 2 ^ 64 - 1 else 2 ^ (bitsOf ty) - 1
       pure { stmts := ss, vals := [.bin .xor a (word all)], st }
-    | .cast _ tgt a => do
-      let (a, st, ss) ← one st ctx a
-      if bitsOf tgt ≥ 128 then throw "128-bit scalars are not supported"
+    | .cast src tgt a => do
+      check64 src; check64 tgt
+      let (a, st, ss) ← one (← expr st ctx a)
       pure { stmts := ss, vals := [norm tgt a], st }
-    | .castFromBool _ a => expr st ctx a
+    | .castFromBool tgt a => do check64 tgt; expr st ctx a
     | .boolBinop op a b => do
-      let (a, b, st, ss) ← two st ctx a b
-      pure { stmts := ss, vals := [.bin (match op with | .and => .and | .or => .or | .xor => .xor) a b], st }
+      let va ← expr st ctx a
+      let vb ← expr va.st ctx b
+      let (a, b, st, ss) ← two va vb
+      pure { stmts := ss, vals := [.bin (boolop op) a b], st }
     | .boolNot a => do
-      let (a, st, ss) ← one st ctx a
+      let (a, st, ss) ← one (← expr st ctx a)
       pure { stmts := ss, vals := [.bin .xor a (word 1)], st }
-    | .bne (inst := _) a b => do
-      let (a, b, st, ss) ← two st ctx a b
+    | .bne (α := α) (inst := _) a b => do
+      let _ ← cmpSigned st.resolve α
+      let va ← expr st ctx a
+      let vb ← expr va.st ctx b
+      let (a, b, st, ss) ← two va vb
       pure { stmts := ss, vals := [.cmpw .ne a b], st }
     | .decide c => do
       let (c, st, ss) ← condW st ctx c
@@ -250,113 +437,106 @@ mutual
       let (ls, st) := fresh st n
       let vt ← expr st ctx t
       let ve ← expr vt.st ctx e
-      let sets (v : Val N) := v.stmts ++ (ls.zip v.vals).map fun (l, e) => L.Stmt.set l e
-      pure { stmts := ss ++ [.ite c (seqOf (sets vt)) (seqOf (sets ve))], vals := vars ls, st := ve.st }
+      pure { stmts := ss ++ [.ite c (seqOf (vt.stmts ++ sets ls vt.vals)) (seqOf (ve.stmts ++ sets ls ve.vals))],
+             vals := vars ls, st := ve.st }
     | .tuple es => exprs st ctx es
     | .array .. => throw "arrays are not supported (phase L.4)"
-    | .ctor T v (elim := _) (inst := _) targs cargs _ _ args => do
+    | .ctor T v (elim := _) (inst := _) targs cargs fields _ args => do
       let as ← exprs st ctx args
-      let variants := (TypeRef.variants T).map (·.map (subst targs cargs))
-      let mut out : List L.Expr := if variants.length > 1 then [word v] else []
-      for u in List.range variants.length do
-        if u == v then out := out ++ as.vals
-        else
-          let (_, sizes) ← variantLayout st.resolve T targs cargs u
-          out := out ++ (List.replicate sizes.sum (word 0))
-      pure { as with vals := out }
+      let (tagged, vs) ← adtLayout st.resolve T targs cargs
+      if v ≥ vs.length then throw "no such variant"
+      let (targs', cargs') := resolveArgs st targs cargs
+      checkTys st fields (fieldsOf T targs' cargs' v)
+      pure { as with vals := ctorVals tagged vs v as.vals }
     | .proj T f (elim := _) (inst := _) targs cargs τ _ e => do
       let v ← expr st ctx e
-      let (off, sizes) ← variantLayout st.resolve T targs cargs 0
-      let start := off + (sizes.take f).sum
-      let n ← slots st.resolve τ
-      pure { v with vals := (v.vals.drop start).take n }
+      let (tagged, vs) ← adtLayout st.resolve T targs cargs
+      if tagged then throw "projection on an enumeration"
+      if f ≥ (vs.getD 0 []).length then throw "no such field"
+      let (targs', cargs') := resolveArgs st targs cargs
+      checkTy st τ ((fieldsOf T targs' cargs' 0).getD f .unit)
+      let (off, sizes) := variantOffset tagged vs 0
+      pure { v with vals := (v.vals.drop (off + (sizes.take f).sum)).take (sizes.getD f 0) }
     | .global g targs cargs τ _ => do
       let n ← slots st.resolve τ
+      let (targs', cargs') := resolveArgs st targs cargs
+      checkTy st τ (subst targs' cargs' (GlobalNames.ty (N := N) g))
       let (name, st) := crateInst st (ctorName g) targs cargs
       let (ss, ls, st) := callTo st name n []
       pure { stmts := ss, vals := vars ls, st }
-    | .call f targs cargs _ output _ _ args => call st ctx f targs cargs output args
-    | .continue_ α β e => do
+    | .call f targs cargs inputs output _ _ args => do
+      checkSig st f targs cargs inputs output
+      call (← exprs st ctx args) f targs cargs output
+    | .continue_ _ β e => do
       let v ← expr st ctx e
-      let _ := α
       pure { v with vals := word 0 :: v.vals ++ List.replicate (← slots st.resolve β) (word 0) }
-    | .break_ α β e => do
+    | .break_ α _ e => do
       let v ← expr st ctx e
-      let _ := β
       pure { v with vals := word 1 :: List.replicate (← slots st.resolve α) (word 0) ++ v.vals }
+  termination_by structural e => e
 
-  /-- Two sub-expressions in order (their statements first) -/
-  partial def two {Γ : List (Ty N)} {α β : Ty N} (st : St N) (ctx : Ctx)
-      (a : IExpr N F G σ Γ α) (b : IExpr N F G σ Γ β) : E (L.Expr × L.Expr × St N × List L.Stmt) := do
-    let va ← expr st ctx a
-    let vb ← expr va.st ctx b
-    let [a] := va.vals | throw "scalar expected"
-    let [b] := vb.vals | throw "scalar expected"
-    pure (a, b, vb.st, va.stmts ++ vb.stmts)
-
-  partial def one {Γ : List (Ty N)} {α : Ty N} (st : St N) (ctx : Ctx)
-      (a : IExpr N F G σ Γ α) : E (L.Expr × St N × List L.Stmt) := do
-    let va ← expr st ctx a
-    let [a] := va.vals | throw "scalar expected"
-    pure (a, va.st, va.stmts)
-
-  partial def exprs {Γ : List (Ty N)} {tys : List (Ty N)} (st : St N) (ctx : Ctx) :
+  def exprs {Γ : List (Ty N)} {tys : List (Ty N)} (st : St N) (ctx : Ctx) :
       IExprs N F G σ Γ tys → E (Val N)
     | .nil => pure { vals := [], st }
     | .cons e es => do
       let v ← expr st ctx e
       let vs ← exprs v.st ctx es
       pure { stmts := v.stmts ++ vs.stmts, vals := v.vals ++ vs.vals, st := vs.st }
+  termination_by structural es => es
 
   /-- A condition of L -/
-  partial def cond {Γ : List (Ty N)} (st : St N) (ctx : Ctx) :
+  def cond {Γ : List (Ty N)} (st : St N) (ctx : Ctx) :
       ICond N F G σ Γ → E (L.Cond × St N × List L.Stmt)
     | .bool b => do
-      let (b, st, ss) ← one st ctx b
+      let (b, st, ss) ← one (← expr st ctx b)
       pure (.cmp .ne b (word 0), st, ss)
     | .not c => do
       let (c, st, ss) ← cond st ctx c
       pure (.not c, st, ss)
-    | .eq (α := α) (inst := _) a b => scalarCmp st ctx α "eq" a b false
-    | .lt (α := α) (ord := _) (inst := _) a b => scalarCmp st ctx α "lt" a b false
-    | .le (α := α) (ord := _) (inst := _) a b => scalarCmp st ctx α "le" a b false
-    | .gt (α := α) (ord := _) (inst := _) a b => scalarCmp st ctx α "lt" a b true
-    | .ge (α := α) (ord := _) (inst := _) a b => scalarCmp st ctx α "le" a b true
-
-  partial def scalarCmp {Γ : List (Ty N)} {α : Ty N} (st : St N) (ctx : Ctx) (α' : Ty N)
-      (c : String) (a b : IExpr N F G σ Γ α) (swap : Bool) : E (L.Cond × St N × List L.Stmt) := do
-    let signed ← cmpSigned st.resolve α'
-    let (a, b, st, ss) ← two st ctx a b
-    let (a, b) := if swap then (b, a) else (a, b)
-    pure (.cmp (cmpOf signed c) a b, st, ss)
+    | .eq (α := α) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpVals st.resolve α "eq" va (← expr va.st ctx b) false
+    | .lt (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpVals st.resolve α "lt" va (← expr va.st ctx b) false
+    | .le (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpVals st.resolve α "le" va (← expr va.st ctx b) false
+    | .gt (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpVals st.resolve α "lt" va (← expr va.st ctx b) true
+    | .ge (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpVals st.resolve α "le" va (← expr va.st ctx b) true
+  termination_by structural c => c
 
   /-- A condition as a word (`decide`) -/
-  partial def condW {Γ : List (Ty N)} (st : St N) (ctx : Ctx) :
+  def condW {Γ : List (Ty N)} (st : St N) (ctx : Ctx) :
       ICond N F G σ Γ → E (L.Expr × St N × List L.Stmt)
-    | .bool b => one st ctx b
+    | .bool b => do one (← expr st ctx b)
     | .not c => do
       let (c, st, ss) ← condW st ctx c
       pure (.bin .xor c (word 1), st, ss)
-    | c => do
-      let (c, st, ss) ← cond st ctx c
-      match c with
-      | .cmp cm a b => pure (.cmpw cm a b, st, ss)
-      | _ => throw "unexpected condition"
+    | .eq (α := α) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpW st.resolve α "eq" va (← expr va.st ctx b) false
+    | .lt (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpW st.resolve α "lt" va (← expr va.st ctx b) false
+    | .le (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpW st.resolve α "le" va (← expr va.st ctx b) false
+    | .gt (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpW st.resolve α "lt" va (← expr va.st ctx b) true
+    | .ge (α := α) (ord := _) (inst := _) a b => do
+      let va ← expr st ctx a
+      cmpW st.resolve α "le" va (← expr va.st ctx b) true
+  termination_by structural c => c
 
-  /-- A call: the crate functions and the primitives of the fragment -/
-  partial def call {Γ : List (Ty N)} {inputs : List (Ty N)} (st : St N) (ctx : Ctx) (f : FunRef F)
-      (targs : List (Ty N)) (cargs : List CArg) (output : Ty N) (args : IExprs N F G σ Γ inputs) :
-      E (Val N) := do
-    let as ← exprs st ctx args
-    match f with
-    | .crate fn => do
-      let n ← slots st.resolve output
-      let (name, st) := crateInst as.st (ctorName fn) targs cargs
-      let (ss, ls, st) := callTo st name n as.vals
-      pure { stmts := as.stmts ++ ss, vals := vars ls, st }
-    | .prim .lift => pure as
-    | .prim p => throw s!"the primitive {reprStr p} is not in the scalar fragment"
 end
+
+/-! ### Statements -/
 
 /-- The destination of the value of a statement -/
 inductive Dest where
@@ -367,17 +547,18 @@ inductive Dest where
 def yield (d : Dest) (v : List L.Expr) : List L.Stmt :=
   match d with
   | .ret => [.ret v]
-  | .locals ls => (ls.zip v).map fun (l, e) => .set l e
+  | .locals ls => sets ls v
   | .discard => []
 
-/-- Bind the variables of a pattern over a value, slot by slot: the locals of each -/
-partial def bindPat (resolve : Ty N → Ty N) : {α : Ty N} → {Δ : List (Ty N)} → Pat N α Δ →
-    List Nat → E (List (List Nat))
-  | _, _, .var, ls => pure [ls]
-  | _, _, .ignore, _ => pure []
-  | .tuple tys, _, .tuple ps, ls => bindPats resolve tys ps ls
-where
-  bindPats (resolve : Ty N → Ty N) : (tys : List (Ty N)) → {Δ : List (Ty N)} → Pats N tys Δ →
+mutual
+  /-- Bind the variables of a pattern over a value, slot by slot: the locals of each -/
+  def bindPat (resolve : Ty N → Ty N) : {α : Ty N} → {Δ : List (Ty N)} → Pat N α Δ →
+      List Nat → E (List (List Nat))
+    | _, _, .var, ls => pure [ls]
+    | _, _, .ignore, _ => pure []
+    | .tuple tys, _, .tuple ps, ls => bindPats resolve tys ps ls
+  termination_by structural p => p
+  def bindPats (resolve : Ty N → Ty N) : (tys : List (Ty N)) → {Δ : List (Ty N)} → Pats N tys Δ →
       List Nat → E (List (List Nat))
     | _, _, .nil, _ => pure []
     | τ :: tys, _, .cons p ps, ls => do
@@ -385,10 +566,12 @@ where
       let a ← bindPat resolve (α := τ) p (ls.take n)
       let b ← bindPats resolve tys ps (ls.drop n)
       pure (a ++ b)
+  termination_by structural ps => ps
+end
 
 mutual
   /-- The statements of a statement of the IR, its value going to `d` -/
-  partial def stmt {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (d : Dest) :
+  def stmt {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (d : Dest) :
       Stmt N F G σ Γ τ → E (List L.Stmt × St N)
     | .pure e | .ret e => do
       let v ← expr st ctx e
@@ -406,16 +589,22 @@ mutual
       let vs ← bindPat st.resolve p ls
       let (sk, st) ← stmt st (vs ++ ctx) d k
       pure (ss ++ sk, st)
-    | .call f targs cargs _ τ _ _ args => do
-      let v ← call st ctx f targs cargs τ args
+    | .call f targs cargs inputs τ _ _ args => do
+      checkSig st f targs cargs inputs (.result τ)
+      let v ← call (← exprs st ctx args) f targs cargs τ
       pure (v.stmts ++ yield d v.vals, v.st)
     | .global g targs cargs τ _ => do
       let n ← slots st.resolve τ
+      let (targs', cargs') := resolveArgs st targs cargs
+      checkTy st (.result τ) (subst targs' cargs' (GlobalNames.ty (N := N) g))
       let (name, st) := crateInst st (ctorName g) targs cargs
       let (ss, ls, st) := callTo st name n []
       pure (ss ++ yield d (vars ls), st)
     | .scalarBinop op ty a b => do
-      let (a, b, st, ss) ← two st ctx a b
+      check64 ty
+      let va ← expr st ctx a
+      let vb ← expr va.st ctx b
+      let (a, b, st, ss) ← two va vb
       match divCall op with
       | some f =>
         if isSigned ty then throw "signed division is not supported"
@@ -423,7 +612,8 @@ mutual
         pure (ss ++ sc ++ yield d (vars ls), st)
       | none => pure (ss ++ yield d [← scalarOp op ty a b], st)
     | .neg ty a => do
-      let (a, st, ss) ← one st ctx a
+      check64 (.i ty)
+      let (a, st, ss) ← one (← expr st ctx a)
       pure (ss ++ yield d [norm (.i ty) (.bin .sub (word 0) a)], st)
     | .assert _ => pure (yield d [word 0], st)
     | .ite c t e => do
@@ -432,9 +622,11 @@ mutual
       let (se, st) ← stmt st ctx d e
       pure (ss ++ [.ite c (seqOf st') (seqOf se)], st)
     | .switch T (inst := _) targs cargs shape _ scrut brs => do
+      checkShape st T targs cargs shape 0
       let v ← expr st ctx scrut
       let (ss, ls, st) := materialize v.st v.vals
-      let (sb, st) ← branches st ctx d T targs cargs ls (shape.length > 1) 0 brs
+      let (tagged, vs) ← adtLayout st.resolve T targs cargs
+      let (sb, st) ← branches st ctx d tagged vs ls 0 brs
       pure (v.stmts ++ ss ++ sb, st)
     | .loop (α := α) (β := β) p init body => do
       let v ← expr st ctx init
@@ -450,26 +642,28 @@ mutual
         (seqOf (sb ++ [.ite (.cmp .eq (.var cf.head!) (word 0)) (seqOf update) (seqOf done)]))
       pure (v.stmts ++ ss ++ [w], st)
     | .borrow .. => throw "borrows are not supported (phase L.4)"
+  termination_by structural s => s
 
-  partial def branches {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
-      (st : St N) (ctx : Ctx) (d : Dest) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
-      (ls : List Nat) (tagged : Bool) (i : Nat) :
-      SBranches N F G σ Γ shape τ → E (List L.Stmt × St N)
+  /-- The branches of a `switch` on the locals `ls` of the scrutinee, whose layout is
+  `(tagged, vs)`, from variant `i` on -/
+  def branches {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
+      (st : St N) (ctx : Ctx) (d : Dest) (tagged : Bool) (vs : List (List Layout))
+      (ls : List Nat) (i : Nat) : SBranches N F G σ Γ shape τ → E (List L.Stmt × St N)
     | .nil => pure ([], st)
-    | .cons (Δ := Δ) b bs => do
-      let (off, sizes) ← variantLayout st.resolve T targs cargs i
+    | .cons b bs => do
+      let (off, sizes) := variantOffset tagged vs i
       -- the fields of the variant, as locals of the scrutinee
-      let mut vs : List (List Nat) := []
+      let mut fs : List (List Nat) := []
       let mut pos := off
       for n in sizes do
-        vs := vs ++ [(ls.drop pos).take n]
+        fs := fs ++ [(ls.drop pos).take n]
         pos := pos + n
-      let _ := Δ
-      let (sb, st) ← stmt st (vs ++ ctx) d b
+      let (sb, st) ← stmt st (fs ++ ctx) d b
       if tagged then
-        let (rest, st) ← branches st ctx d T targs cargs ls tagged (i + 1) bs
+        let (rest, st) ← branches st ctx d tagged vs ls (i + 1) bs
         pure ([.ite (.cmp .eq (.var ls.head!) (word i)) (seqOf sb) (seqOf rest)], st)
       else pure (sb, st)
+  termination_by structural brs => brs
 end
 
 /-- The L function of a compiled body, and the instances it calls -/
@@ -515,7 +709,7 @@ def urem : L.FunDecl := {
 
 section
 variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N]
-  [Repr N] [Repr F] [Repr G]
+  [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The outcome of compiling a crate: the program, the functions not compiled (with the
 reason), and the instances which are recursive (the correctness theorem of phase L excludes

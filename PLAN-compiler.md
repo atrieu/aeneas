@@ -1318,3 +1318,112 @@ runs them with the vendored `L.run` (13 checks) and checks the round trip.
 (modinv, the hand-written terms, the loops crate); the hand-written crate prints 15 of 31
 functions (14 before: the instance `pair_swap__u32` is reached now); `e2e-l asm` compiles
 modinv's program as before. Artifacts refreshed in `build/examples/conagua-pilot/`.
+
+### L.2 The expression theorem (2026-12-07)
+
+The word representation of the values of the IR and the theorem for the pure expressions
+of the scalar fragment, in two new modules, `Aeneas/Deep/CompileLScalars.lean` and
+`Aeneas/Deep/CompileLCorrect.lean` (≈ 2,300 lines, no `sorry`).
+
+**The eliminator table.** A representation of the values of an *arbitrary* ADT of the crate
+needs its eliminator without a per-node instance: `TypeNames` gains `elim? : (n : N) →
+(ρ : TyEnv) → Option (Elim (denote n ρ) ((variants n).map (Tys.denoteD denote ρ)))`
+(`none` for the opaque types) with two laws with default proofs, `elim_some` (an entry
+exactly for the types with variants) and `elim_map` (naturality, as `ElimFn.elim_map`);
+`ElimFn` gains `elim_canon` (the instance is the table's entry, by reflexivity). Typing
+the table inside the class needs the denotation of the descriptors over an explicit
+interpretation of the names, `Ty.denoteD D σ τ`; `Ty.denote σ τ` is now the reducible alias
+`Ty.denoteD TypeNames.denote σ τ` (nothing in the repository unfolded `Ty.denote` by
+tactic, so the refactor was invisible). `TypeRef.elim?`/`representable` dispatch to the
+builtin types (`Vec` and the slice iterator have no entry). The OCaml emits the `elim?`
+block of the `TypeNames` instance (the same `casesOn` lambdas as the `ElimFn` instances,
+`none` for the types whose fields are not described), `deriving Repr, DecidableEq` on
+`TypeName` (the compiler compares descriptors), and drops the instances of empty
+enumerations (no constructor, `elim?` would contradict `elim_some`). All crates
+regenerated; `tests/lean` builds (4,044 jobs).
+
+**The compiler, total.** `CompileL.lean` has no `partial def` left in the theorem's path:
+`expr`/`exprs`/`cond`/`condW` are structural (the helpers `two`/`one`/`call`/`cmpVals`/
+`cmpW` take computed values, `condW` enumerates the comparisons), `stmt`/`branches` and
+`bindPat` too; `subst` is structural (`substs` on lists; a parameter past the arguments
+is `.unit`/`.lit 0`, as `tyAt`/`CArg.denote` denote it). The slot count became a
+**layout** (`Layout`: `word`, `tuple`, `adt tagged vs`, `cf`), computed once per type by
+`layoutF` (fuel on the nesting of ADTs, `mapE` instead of `mapM` for the proofs) and read
+by `ctor`/`proj`/`switch` (`adtLayout`, `variantOffset`, `ctorVals`): the fuel mismatch of
+L.1 (`slotsF 8` vs `7`) is gone. The compiler **checks the descriptors** where the IR only
+states that denotations are equal (`Ty.beq`, soundness `Ty.eq_of_beq`): the fields of a
+`ctor`, the field of a `proj`, the inputs/output of a `call` (`checkSig`), the shape of a
+`switch`, a global's type; a `Result` type has no layout (a statement of that type yields
+the words of its value, `Ty.value`); 128-bit scalars are refused everywhere (literals,
+casts, comparisons). The constructor case is a pure function (`ctorVals`), not a loop.
+
+**The representation.** `WEnv` = a type environment with the words of its type
+parameters (`words : (i : Nat) → Layout → tyAt types i → List Word`); `WEnv.inst W targs
+cargs f` instantiates it (the words of the `i`-th parameter are `f` on the `i`-th
+argument, `wordsAt`); `words W l τ x` is defined by well-founded recursion on the layout
+(with `wordsTuple`, `wordsFields`, `alts`), the ADT case going through `elimWords` (the
+table's entry on alternatives returning the tag, zeros for the other variants and the
+fields' words); the environment of the fields computes the words of the arguments at the
+layouts below the ADT's (`if sizeOf l' < sizeOf vs then words W l' t y else []`), which is
+what makes the recursion well-founded. `words` is `noncomputable` (the bound is `sizeOf`).
+
+**The lemmas.** `words_agree` (two environments with the same types agreeing on the words
+of the parameters agree everywhere; recursive theorems mirroring the definition);
+`words_subst` (the words at an instance are the words of the substituted descriptor at the
+base, `subst_aux` by induction on the size of the layout, with `denote_subst`/
+`argEnv_subst`/`consts_subst` and the heterogeneous-equality toolkit `heq_fst/snd/cont/
+done/hcons`, `elimWords_congr`, `alts_heq`); `words_length` (the words have the size of
+the layout the compiler computed, `layoutF_mono` and the naturality of the table through
+`alts_map_length`); the layouts' inversion lemmas; `subst_subst`; `getV_alts`,
+`Fn.apply_curry/map`, `elim_apply_ctor` (the β-law applied), `alts_all_single` and
+`proj_words_single` (the projection through `elim_rel`, the pointwise relation of the
+alternatives of `Unchecked.lean`). Scalars (`CompileLScalars.lean`): the pure expressions
+of L (`pureE`, `pval`, `evalE_pure`: a load-free expression evaluates to a function of the
+locals), `scalarWord` (zero-/sign-extension to 64 bits), `normW` (the compiler's mask/sign
+extension), the bit-vector lemmas for the widths 8/16/32/64 by `bv_decide` (and/or/xor/not,
+add/sub/mul/neg, the 16 cast combinations, injectivity, the four comparisons, `usize` on a
+64-bit platform: hypothesis `hplat : System.Platform.numBits = 64`), the literals
+(`Int.bmod_eq_of_le` for the signed ones), booleans and characters.
+
+**The theorem.** `expr_correct` (`CompileLCorrect.lean`): for an IR typed at the
+environment of an instance (`WEnv.instW W₀ R C`, the compiler resolving by `subst R C`),
+a *simple* expression (`IExpr.simple`: no conditional, call, global, closure, array; they
+hoist statements) whose comparisons are at scalars, booleans or characters with the
+standard instances (`IExpr.std`: `CmpTy`, `StdBEq`, `StdLT`, `StdLE`), if `expr st ctx e =
+.ok v` and the type's layout is `l`, then `v.stmts = []`, `v.st = st`, the values are pure
+and `v.vals.map (pval loc) = words W l τ (e.denote env)` whenever the locals hold the
+words of the environment (`CtxRel`). Proved by induction on the size of the expression
+(`expr_correct_aux`, the statements `ExprP`/`ExprsP`/`CondP`/`CondWP`), one case per
+node: the constructor case is the β-law + `getV_alts` + the double substitution of the
+fields (`wordsFields_ctor`, `layoutsAt_of_checked`), the projection case the projection
+law + `wordsFields_drop_take` (the field is a slice of the fields' words, by `words_length`).
+
+**Results.** Dalek: C unchanged (1,381/1,949 compile, 1,282/1,582 printed, 9 ownership
+refusals, 22,351 lines, clang clean); L: 19/1,582 instances in the scalar fragment (1,082
+need arrays, L.4; 127 unrepresentable ADTs; the descriptor checks refuse 48: 26 "the
+descriptors differ" on a `Result` output of a `Stmt.call`, 22 "the numbers of descriptors
+differ", to look at with the calls in L.3). The pipeline now runs `#deep_l`
+(`build/dalek-trial/pipeline-L2.sh`, `GenDalekL.lean`, output `l/dalek.l`). Tests: the 13 L
+guards and the round trip, all crates, the C harnesses unchanged.
+
+**Lessons.** A class field whose type mentions a sibling needs the sibling's dependencies
+defined before the class (hence `denoteD`); `Option (Elim …)` is `Type 1` and `some (elim ρ)`
+instantiates the implicit `{τ}` (state the laws with `Option.get`/explicit lambdas); a
+local variable of class type is a *local instance*: `x < y` in a definition with `(ord : LT
+…)` in scope resolves to `ord`, so `StdLT` is stated on `.val`; structural and
+well-founded recursion of theorems over the IR fail once a case uses `cases` on a
+parameter in tactic mode (the measure keeps the original variable) → the usual
+strong induction on `sizeOf` with explicit `ExprP n`; `rw` cannot see through `WEnv.env
+(W.inst …) = Ty.argEnv W.env …` (reducible but not syntactic: give the environment
+explicitly and use `erw`); `generalize` cannot abstract `TypeRef.variants T` (the type of
+the instance's `elim` mentions it) → relate alternatives pointwise with `elim_rel`
+instead; the `▸` of the IR is `Eq.rec`-shaped in one node and not in another
+(`eqRec_heq` vs a lemma stated with `▸`); `simp` does not rewrite in implicit arguments
+(the shape of `Alts`): name them (`(shape := [Δ])`); `rcases … with rfl` and `subst h`
+eliminate the variable the user does not expect (use `subst x`); `cases … with | ctor a b`
+names only the explicit fields (`rename_i` for the implicit and instance ones). `sizeOf`
+is not executable: a definition bounded by it is `noncomputable`.
+
+**Next.** L.3: the statement theorem (locals, `letVal`/`letStmt`, `ite`, `switch` with
+the pointwise relation, loops by `loopU.partial_correctness`, the calls with the callee
+hypotheses) and the crate theorem; look at the 48 descriptor refusals on dalek.
