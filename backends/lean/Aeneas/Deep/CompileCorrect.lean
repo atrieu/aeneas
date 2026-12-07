@@ -1,6 +1,7 @@
 module
 public import Aeneas.Deep.Basic
 public import Aeneas.Deep.IR
+public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Compile
 public section
 
@@ -322,6 +323,14 @@ theorem compile_correct {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ τ)
     split at h
     · simp only [Pure.pure, Except.pure, Except.ok.injEq] at h; rw [h]
     · simp [throw, throwThe, MonadExceptOf.throw] at h
+
+/-- The compiled body under the unchecked semantics (the one the C printer renders,
+`Aeneas.Deep.Unchecked`): on a run where the deep term, hence the Rust model, returns a
+value, the unchecked execution of the IR returns the same value -/
+theorem compile_execU {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ (.result τ))
+    (s : Stmt N F G σ Γ (.result τ)) (h : compile e = .ok s) (env : Env N σ Γ) (v : τ.denote σ)
+    (hv : e.denote env = .ok v) : s.execU env = some v :=
+  s.execU_of_exec_ok env v (by rw [compile_correct e s h env]; exact hv)
 
 end Compile
 

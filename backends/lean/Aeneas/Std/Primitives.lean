@@ -349,6 +349,12 @@ theorem bind_mono {R : Type a} {α} {S : Type b} [PartialOrder α]
 -- to instantiate monotonicity theorems for those effects.
 -- This will allow partial fixpoint definitions that call the effects.
 
+/-- A chain whose supremum returns a value contains that very return
+(`ITree.csup_ret_mem`, for `Result`) -/
+theorem Result.csup_ok_mem {α : Type u} {c : Result α → Prop} (hc : chain c) {v : α}
+    (h : CCPO.csup hc = .ok v) : c (.ok v) :=
+  ITree.csup_ret_mem hc h
+
 end Order
 
 /-- Aeneas-internal version of `Function.uncurry` for tuple destructuring in bind

@@ -383,6 +383,18 @@ set_option maxHeartbeats 0 in
 #deep_report
 ```
 
+### The unchecked semantics
+
+`Aeneas/Deep/Unchecked.lean` gives the IR a second interpreter, `Stmt.execU`, into
+`Option`: the same clauses as `Stmt.exec` with the checks removed (`ScalarBinop.denoteU`:
+`+ - *` wrap, the other checked operations, the accesses, `assert` and `fail` are `none`,
+loops are the unchecked `loopU`, a least fixpoint in `Option`). `Stmt.execU_of_exec`
+proves that a run of `exec` which returns `ok v` is a run of `execU` which returns
+`some v`; the loop case is a fixpoint induction on `Std.loop`, the `switch` case uses the
+naturality law `ElimFn.elim_map` of the eliminators (proven by reflexivity in every
+generated instance). `Compile.compile_execU` composes it with `compile_correct`. This is
+the semantics the C printer renders.
+
 ## The C printer
 
 `Aeneas/Deep/CPrint.lean` is the *trusted* printer from the IR to C (phase P of
@@ -411,16 +423,30 @@ derives the C names of the functions, globals and types from the names of their
 constructors; `-deep` emits the `deriving`); the tables of the crate (`FunNames`,
 `GlobalNames`), which may be noncomputable, are never consulted by the printer and are
 replaced by stand-ins.
+
+The printer renders the *unchecked* semantics of the IR, `Stmt.execU`
+(`Aeneas/Deep/Unchecked.lean`), clause for clause. Its contract: on an environment where
+`s.execU env = some v`, the C function returns `v`. The checks of the model are not
+rendered: `execU` is `none` where the model fails (an overflow of the checked arithmetic
+wraps, an access out of bounds, an assertion and a failure are undefined), and the C
+computes anything there. The theorem `Stmt.execU_of_exec` (a run of `exec` which is
+`ok v` is a run of `execU` which is `some v`) and its corollary `Compile.compile_execU`
+carry the contract back to the model: a run of the Rust model which returns a value is a
+run of the C which returns it, which is what the specifications proven about the model
+guarantee. A panic of the Rust source is therefore a bug the proof excludes, never a way
+to validate an input: an input validation returns a value (`Option`, `Result`).
+
 What the C realisation decides, and is trusted for, is listed at the top of `CPrint.lean`:
 the C types (scalars to `<stdint.h>`, tuples and ADTs to structs and tagged unions,
 arrays to structs holding a C array, slices and vectors to pointer-and-length *views*
-updated in place), the calling convention (`Result τ` functions return an error code and
-write their value to an out-parameter), the checked primitives (`__builtin_*_overflow`,
-explicit checks for division, shifts and indexing), and the rendering of the borrows (a
-read, then stores through the recorded container and index). A function outside the
-fragment, or using a type the printer does not support (type variables, recursive or opaque
-types, strings, closures as values), is printed as a comment and reported; its callers
-get a prototype.
+updated in place), the calling convention (a function returns its value: a `Result τ`
+function returns a `τ`), the primitives (the checked `+ - *` wrap, computed in the
+unsigned type of the width; `/ % << >>`, the negation and the casts are C's; the accesses
+are not bounds-checked; `assert` is not rendered; `fail` is `abort()`), and the rendering
+of the borrows (a read, then stores through the recorded container and index). A function
+outside the fragment, or using a type the printer does not support (type variables,
+recursive or opaque types, strings, closures as values), is printed as a comment and
+reported; its callers get a prototype.
 
 A complete example, from the Rust source to the C run against Lean's values, is the test
 crate `Modinv` (`tests/src/modinv.rs`, a modular inversion by Fermat's little theorem):
@@ -432,7 +458,9 @@ The printer is checked by differential testing: `Aeneas/Deep/Tests/C/run.sh` gen
 the C of the hand-written terms of `Tests.lean`, compiles it with `harness.c` and runs the
 checks of `Tests.lean` (`reducesOn`/`execOn`) against the C; `run_loops.sh` (from
 `tests/lean`) does the same for the generated `loops` crate with `harness_loops.c`, whose
-expected values follow the Rust source.
+expected values follow the Rust source. The harnesses only check runs on which the model
+returns a value (the printer's contract); that the model fails on the other inputs is a
+fact about the model, checked on the Lean side.
 
 ## Performance
 

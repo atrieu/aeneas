@@ -65,6 +65,17 @@ variant of the scrutinee type. -/
 @[reducible] def Elim (σ : Type) (shape : List (List Type)) : Type 1 :=
   ∀ {τ : Type}, σ → Alts shape τ → τ
 
+/-- Post-composition on a curried function -/
+def Fn.map {τ τ' : Type} (f : τ → τ') : {Δ : List Type} → Fn Δ τ → Fn Δ τ'
+  | [], g => f g
+  | _ :: _, g => fun a => Fn.map f (g a)
+
+/-- Post-composition on every alternative -/
+def Alts.map {τ τ' : Type} (f : τ → τ') :
+    {shape : List (List Type)} → Alts shape τ → Alts shape τ'
+  | [], _ => ()
+  | _ :: _, (a, as) => (Fn.map f a, Alts.map f as)
+
 /-- A decidable proposition, used to denote `if` conditions. -/
 structure DecProp : Type where
   prop : Prop
@@ -223,6 +234,11 @@ inductive Ty (N : Type) : Type where
   | arrow (a b : Ty N)
   deriving Repr
 
+/-- Is this a `Result` type? -/
+def Ty.isResult {N : Type} : Ty N → Bool
+  | .result _ => true
+  | _ => false
+
 /-- The interpretation of the type and const-generic binders of a definition (or of the
 parameters of a type declaration) -/
 structure TyEnv where
@@ -331,6 +347,15 @@ class ProjFn (N : Type) [TypeNames N] (T : TypeRef N) (f : Nat) where
 class ElimFn (N : Type) [TypeNames N] (T : TypeRef N) where
   elim : (ρ : TyEnv) →
     Elim (TypeRef.denote T ρ) ((TypeRef.variants T).map (Tys.denote ρ))
+  /-- The eliminator applies one alternative to the fields of the scrutinee, whatever the
+  result type: it commutes with the post-composition of the alternatives. The `casesOn` of
+  an inductive type satisfies it by reflexivity, which is the default proof (the unchecked
+  semantics of the IR, `Aeneas.Deep.IR.Stmt.execU`, needs it to relate the alternatives of
+  a `switch` under two semantics). -/
+  elim_map : ∀ (ρ : TyEnv) {τ τ' : Type} (f : τ → τ') (x : TypeRef.denote T ρ)
+      (alts : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ),
+      elim ρ x (Alts.map f alts) = f (elim ρ x alts) := by
+    intro ρ τ τ' f x alts; cases x <;> rfl
 
 /-! ### The builtin types -/
 
@@ -340,32 +365,32 @@ variable {N : Type} [TypeNames N]
 instance : CtorFn N (.builtin .option) 0 := ⟨fun _ => none⟩
 instance : CtorFn N (.builtin .option) 1 := ⟨fun _ => fun x => some x⟩
 instance : ElimFn N (.builtin .option) :=
-  ⟨fun _ => fun x alts => Option.casesOn x alts.1 alts.2.1⟩
+  { elim := fun _ => fun x alts => Option.casesOn x alts.1 alts.2.1 }
 
 instance : CtorFn N (.builtin .range) 0 := ⟨fun _ => fun a b => core.ops.range.Range.mk a b⟩
 instance : ProjFn N (.builtin .range) 0 := ⟨fun _ => fun r => r.start⟩
 instance : ProjFn N (.builtin .range) 1 := ⟨fun _ => fun r => r.«end»⟩
 instance : ElimFn N (.builtin .range) :=
-  ⟨fun _ => fun x alts => core.ops.range.Range.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => core.ops.range.Range.casesOn x alts.1 }
 
 /-- `core::cmp::Ordering` is translated to Lean's `Ordering` (`lt`, `eq`, `gt`, in this order) -/
 instance : CtorFn N (.builtin .ordering) 0 := ⟨fun _ => Ordering.lt⟩
 instance : CtorFn N (.builtin .ordering) 1 := ⟨fun _ => Ordering.eq⟩
 instance : CtorFn N (.builtin .ordering) 2 := ⟨fun _ => Ordering.gt⟩
 instance : ElimFn N (.builtin .ordering) :=
-  ⟨fun _ => fun x alts => Ordering.casesOn x alts.1 alts.2.1 alts.2.2.1⟩
+  { elim := fun _ => fun x alts => Ordering.casesOn x alts.1 alts.2.1 alts.2.2.1 }
 
 instance : CtorFn N (.builtin .rev) 0 := ⟨fun _ => fun it => core.iter.adapters.rev.Rev.mk it⟩
 instance : ProjFn N (.builtin .rev) 0 := ⟨fun _ => fun r => r.iter⟩
 instance : ElimFn N (.builtin .rev) :=
-  ⟨fun _ => fun x alts => core.iter.adapters.rev.Rev.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => core.iter.adapters.rev.Rev.casesOn x alts.1 }
 
 instance : CtorFn N (.builtin .stepBy) 0 :=
   ⟨fun _ => fun it n => core.iter.adapters.step_by.StepBy.mk it n⟩
 instance : ProjFn N (.builtin .stepBy) 0 := ⟨fun _ => fun s => s.iter⟩
 instance : ProjFn N (.builtin .stepBy) 1 := ⟨fun _ => fun s => s.step_by⟩
 instance : ElimFn N (.builtin .stepBy) :=
-  ⟨fun _ => fun x alts => core.iter.adapters.step_by.StepBy.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => core.iter.adapters.step_by.StepBy.casesOn x alts.1 }
 
 end
 

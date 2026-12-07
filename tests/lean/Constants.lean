@@ -225,19 +225,19 @@ instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Pair) 0 :=
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Pair) 1 :=
   ⟨fun _ => fun x => x.y⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Pair) :=
-  ⟨fun _ => fun x alts => Pair.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => Pair.casesOn x alts.1 }
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Wrap) 0 :=
   ⟨fun _ => fun a0 => Wrap.mk a0⟩
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Wrap) 0 :=
   ⟨fun _ => fun x => x.value⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Wrap) :=
-  ⟨fun _ => fun x alts => Wrap.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => Wrap.casesOn x alts.1 }
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.V) 0 :=
   ⟨fun _ => fun a0 => V.mk a0⟩
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.V) 0 :=
   ⟨fun _ => fun x => x.x⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.V) :=
-  ⟨fun _ => fun x alts => V.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => V.casesOn x alts.1 }
 
 /-- The functions of the crate -/
 inductive FunName where

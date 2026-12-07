@@ -1,6 +1,7 @@
 module
 public import Aeneas.Deep.Basic
 public import Aeneas.Deep.IR
+public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Compile
 @[expose] public section
 
@@ -9,7 +10,19 @@ public import Aeneas.Deep.Compile
 A function from the IR (`Aeneas.Deep.IR`) to C text. Nothing here is verified: the printer
 is the trusted part of the pipeline of `PLAN-compiler.md` (section 7), kept small and
 written as plainly as possible so that it can be reviewed, and checked by differential
-testing. What it decides, and is trusted for:
+testing.
+
+**The contract.** The printer renders the *unchecked* semantics of the IR,
+`Stmt.execU` (`Aeneas.Deep.Unchecked`), clause for clause: on an environment where
+`s.execU env = some v`, the C function returns `v`. The checks of the model (overflow,
+bounds, assertions, failures) are not rendered: on a run where the model fails, `execU` is
+`none` and the C computes anything. The theorems `Stmt.execU_of_exec` and
+`Compile.compile_execU` relate this to the model: a run of the Rust model which returns a
+value is a run of the C which returns it, which is what the specifications proven about
+the model guarantee. Consequently a panic of the Rust source is a bug the proof excludes,
+not a way to validate an input: an input validation returns a value (`Option`, `Result`).
+
+What the printer decides, and is trusted for:
 
 - **Types.** Scalars to the `<stdint.h>` types (`usize` to `size_t`, `isize` to
   `ptrdiff_t`, 128-bit scalars to the `__int128` extension); `Bool` to `bool`; `Unit` to
@@ -24,24 +37,25 @@ testing. What it decides, and is trusted for:
   closed functions (and the requested entries): the type and const-generic parameters
   (`Ty.var i`, `CArg.var i`) are resolved through the environment of the instance, and the
   instance is named after its arguments (`list_nth__u32`).
-- **Calling convention.** A function returning `Result τ` returns an error code (`int`,
-  `AENEAS_OK` is `0`) and writes its value to an out-parameter (none for `Result Unit`); a
-  pure function returns its value. `fail` returns the code; `assert` checks and returns.
-  Calls propagate the code. Globals are nullary functions.
-- **Primitives.** The checked arithmetic uses `__builtin_*_overflow`; division and
-  remainder check the divisor (and `MIN / -1`); shifts check the amount and are computed
-  in the unsigned type; casts are C casts (two's complement); `index`/`update`/`push`
-  check the bounds and copy the container (arrays) or write in place (slices, vectors);
-  the iterators over ranges (`Range<usize>::next`, `rev`, `Rev::next`, `step_by`,
-  `StepBy::next`) compare the bounds and step the start or the end; the slice iterators
-  (`iter`, `into_iter`, `Iter::next`) are the slice view and an index.
-- **Borrows.** A `borrow` reads the element (with its bounds check) and records the
-  container and the index; the application of the backward function (`appVar`) copies
-  the container (arrays) and stores the new element, or stores in place (slices and
-  vectors, whose old value is then updated too: the realisation assumes, as Rust does,
-  that the old value is dead). The borrow of a whole array as a slice (`as_mut_slice`) is
-  a view into a copy of the array, and its backward function copies the slice back.
-- **Memory.** Vectors grow with `realloc` and are never freed.
+- **Calling convention.** A function returns its value (`Ty.value` of its type: the
+  value of a `Result τ` function is a `τ`); a `Result Unit` function returns a `unit_t`.
+  Globals are nullary functions.
+- **Primitives.** The checked `+ - *` are computed in the unsigned type of the width
+  and converted back (`ScalarBinop.denoteU`: they wrap, and no signed overflow occurs in
+  the C); `/ % << >>` and the negation are C's (undefined where the model fails: a zero
+  divisor, `MIN / -1`, a shift by the width or more); the casts are C casts (two's
+  complement); `index`/`update`/`push` read, copy the container (arrays) or write in place
+  (slices, vectors) with no bounds check; `assert` is not rendered; `fail` (a panic of the
+  source) is `abort()`; the iterators over ranges (`Range<usize>::next`, `rev`, `Rev::next`,
+  `step_by`, `StepBy::next`) compare the bounds and step the start or the end; the slice
+  iterators (`iter`, `into_iter`, `Iter::next`) are the slice view and an index.
+- **Borrows.** A `borrow` reads the element and records the container and the index; the
+  application of the backward function (`appVar`) copies the container (arrays) and stores
+  the new element, or stores in place (slices and vectors, whose old value is then updated
+  too: the realisation assumes, as Rust does, that the old value is dead). The borrow of a
+  whole array as a slice (`as_mut_slice`) is a view into a copy of the array, and its
+  backward function copies the slice back.
+- **Memory.** Vectors grow with `realloc` (`abort()` when it fails) and are never freed.
 
 The driver (`#deep_c`, `Aeneas.Deep.CDriver`) packages the deep terms of a crate
 (`AnyDeep`) and runs `program`, which prints the reachable instances and assembles the
@@ -123,16 +137,6 @@ def cNameScalar : ScalarTy → String
   | .u t => cNameU t
   | .i t => cNameI t
 
-def bitsU : UScalarTy → Nat
-  | .U8 => 8 | .U16 => 16 | .U32 => 32 | .U64 => 64 | .U128 => 128 | .Usize => 64
-
-def bitsI : IScalarTy → Nat
-  | .I8 => 8 | .I16 => 16 | .I32 => 32 | .I64 => 64 | .I128 => 128 | .Isize => 64
-
-def bits : ScalarTy → Nat
-  | .u t => bitsU t
-  | .i t => bitsI t
-
 /-- The unsigned type of the same width -/
 def unsignedOf : ScalarTy → UScalarTy
   | .u t => t
@@ -166,15 +170,6 @@ def iLit (ty : IScalarTy) (n : Int) : String :=
       | t => s!"(({cNameI t}){m})"
     if n < 0 then s!"(-{pos})" else pos
 
-def errCode : Error → String
-  | .assertionFailure => "AENEAS_ASSERTION_FAILURE"
-  | .integerOverflow => "AENEAS_INTEGER_OVERFLOW"
-  | .divisionByZero => "AENEAS_DIVISION_BY_ZERO"
-  | .arrayOutOfBounds => "AENEAS_ARRAY_OUT_OF_BOUNDS"
-  | .maximumSizeExceeded => "AENEAS_MAXIMUM_SIZE_EXCEEDED"
-  | .panic => "AENEAS_PANIC"
-  | .undef => "AENEAS_UNDEF"
-
 /-- The prelude of every translation unit -/
 def prelude : String := "\
 #include <stdint.h>
@@ -187,17 +182,6 @@ typedef uint8_t unit_t;
 typedef unsigned __int128 u128_t;
 typedef __int128 i128_t;
 #define AENEAS_I128_MIN (-(i128_t)(((u128_t)1 << 127) - 1) - 1)
-
-enum aeneas_error {
-  AENEAS_OK = 0,
-  AENEAS_ASSERTION_FAILURE,
-  AENEAS_INTEGER_OVERFLOW,
-  AENEAS_DIVISION_BY_ZERO,
-  AENEAS_ARRAY_OUT_OF_BOUNDS,
-  AENEAS_MAXIMUM_SIZE_EXCEEDED,
-  AENEAS_PANIC,
-  AENEAS_UNDEF
-};
 "
 
 /-! ## Type descriptors -/
@@ -404,16 +388,13 @@ section
 variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
   [Repr N] [Repr F] [Repr G]
 
-/-- The prototype of a function instance (registered for the translation unit) -/
+/-- The prototype of a function instance (registered for the translation unit): the
+function returns its value (`Ty.value`) -/
 def protoOf (name : String) (inputs : List (Ty N)) (output : Ty N) : M N String := do
   let mut ps := #[]
   for h : i in [0:inputs.length] do
     ps := ps.push s!"{← cType inputs[i]} p{i}"
-  match ← resolve output with
-  | .result .unit => pure s!"int {name}({if ps.isEmpty then "void" else ", ".intercalate ps.toList});"
-  | .result ρ => do
-    pure s!"int {name}({", ".intercalate (ps.push s!"{← cType ρ} *out").toList});"
-  | ρ => do pure s!"{← cType ρ} {name}({if ps.isEmpty then "void" else ", ".intercalate ps.toList});"
+  pure s!"{← cType output.value} {name}({if ps.isEmpty then "void" else ", ".intercalate ps.toList});"
 
 def needProto (name : String) (inputs : List (Ty N)) (output : Ty N) : M N Unit := do
   if (← get).protos.any (·.1 == name) then return
@@ -488,48 +469,41 @@ def dataOf (t : Ty N) : M N String := do
 
 /-- The destination of the value of a statement -/
 inductive Dest where
-  /-- The result of a `Result` function: written to `*out` (unless unit), `AENEAS_OK` returned -/
-  | retRes (unit : Bool)
-  /-- The result of a pure function -/
-  | retPure
+  /-- The result of the function -/
+  | ret
+  /-- The declaration of the variable `x`, of C type `ty`, initialised with the value -/
+  | declare (ty : String) (x : String)
   | assign (x : String)
   | discard
 
 def yield (d : Dest) (v : String) : M N Unit :=
   match d with
-  | .retRes true => emit "return AENEAS_OK;"
-  | .retRes false => do emit s!"*out = {v};"; emit "return AENEAS_OK;"
-  | .retPure => emit s!"return {v};"
+  | .ret => emit s!"return {v};"
+  | .declare ty x => emit s!"{ty} {x} = {v};"
   | .assign x => emit s!"{x} = {v};"
   | .discard => pure ()
 
-/-- A checked scalar operation: `r` receives the result, or the function returns the
-error -/
-def checkedOp (op : ScalarBinop) (ty : ScalarTy) (a b r : String) : M N Unit := do
+/-- Before a statement which yields in several blocks (`if`, `switch`, `loop`): a
+declaration is emitted first, and the blocks assign -/
+def Dest.settle (d : Dest) : M N Dest := do
+  match d with
+  | .declare ty x => do emit s!"{ty} {x};"; pure (.assign x)
+  | d => pure d
+
+/-- The unchecked scalar operations (`ScalarBinop.denoteU`): `+ - *` wrap, computed in the
+unsigned type of the width so that no signed overflow occurs in the C; `/ % << >>` are
+C's (undefined where the model fails) -/
+def uncheckedOp (op : ScalarBinop) (ty : ScalarTy) (a b : String) : String :=
   let T := cNameScalar ty
   let U := cNameU (unsignedOf ty)
-  let signed := match ty with | .i _ => true | .u _ => false
   match op with
-  | .add => emit s!"{T} {r}; if (__builtin_add_overflow({a}, {b}, &{r})) return AENEAS_INTEGER_OVERFLOW;"
-  | .sub => emit s!"{T} {r}; if (__builtin_sub_overflow({a}, {b}, &{r})) return AENEAS_INTEGER_OVERFLOW;"
-  | .mul => emit s!"{T} {r}; if (__builtin_mul_overflow({a}, {b}, &{r})) return AENEAS_INTEGER_OVERFLOW;"
-  | .div => do
-    emit s!"if ({b} == 0) return AENEAS_DIVISION_BY_ZERO;"
-    if let .i it := ty then
-      emit s!"if ({a} == {minI it} && {b} == -1) return AENEAS_INTEGER_OVERFLOW;"
-    emit s!"{T} {r} = {a} / {b};"
-  | .rem => do
-    emit s!"if ({b} == 0) return AENEAS_DIVISION_BY_ZERO;"
-    if signed then emit s!"{T} {r} = ({b} == -1) ? 0 : {a} % {b};"
-    else emit s!"{T} {r} = {a} % {b};"
-  | .shl rhs => do
-    if let .i _ := rhs then emit s!"if ({b} < 0) return AENEAS_INTEGER_OVERFLOW;"
-    emit s!"if ({b} >= {bits ty}) return AENEAS_INTEGER_OVERFLOW;"
-    emit s!"{T} {r} = ({T})(({U}){a} << {b});"
-  | .shr rhs => do
-    if let .i _ := rhs then emit s!"if ({b} < 0) return AENEAS_INTEGER_OVERFLOW;"
-    emit s!"if ({b} >= {bits ty}) return AENEAS_INTEGER_OVERFLOW;"
-    emit s!"{T} {r} = {a} >> {b};"
+  | .add => s!"(({T})(({U}){a} + ({U}){b}))"
+  | .sub => s!"(({T})(({U}){a} - ({U}){b}))"
+  | .mul => s!"(({T})(({U}){a} * ({U}){b}))"
+  | .div => s!"({a} / {b})"
+  | .rem => s!"({a} % {b})"
+  | .shl _ => s!"(({T})(({U}){a} << {b}))"
+  | .shr _ => s!"({a} >> {b})"
 
 mutual
   /-- The C expression of a pure expression; the statements it needs are emitted first -/
@@ -676,20 +650,16 @@ mutual
     | _, _ => throw s!"the primitive {reprStr p} is not a pure expression"
 end
 
-/-- The fallible primitives, as statements -/
+/-- The primitives in `Result`, unchecked (`Prim.def` through `Option.ofResult` in
+`Stmt.execU`): their value where the model does not fail -/
 def fallPrim (d : Dest) (p : Prim) (inputs : List (Ty N)) (τ : Ty N) (as : List String) :
     M N Unit := do
   match p, as, inputs with
   | .lift, [x], _ => yield d x
   | .arrayIndex, [c, i], [ct, _] | .sliceIndex, [c, i], [ct, _] | .vecIndex, [c, i], [ct, _] => do
     let c ← atom ct c
-    let i ← atom (.scalar (.u .Usize) : Ty N) i
-    emit s!"if ({i} >= {← lenOf ct c}) return AENEAS_ARRAY_OUT_OF_BOUNDS;"
     yield d s!"{c}.{← dataOf ct}[{i}]"
   | .arrayUpdate, [c, i, x], [ct, _, _] | .sliceUpdate, [c, i, x], [ct, _, _] => do
-    let c ← atom ct c
-    let i ← atom (.scalar (.u .Usize) : Ty N) i
-    emit s!"if ({i} >= {← lenOf ct c}) return AENEAS_ARRAY_OUT_OF_BOUNDS;"
     let r ← fresh "r"
     emit s!"{← cType ct} {r} = {c};"
     emit s!"{r}.{← dataOf ct}[{i}] = {x};"
@@ -697,7 +667,7 @@ def fallPrim (d : Dest) (p : Prim) (inputs : List (Ty N)) (τ : Ty N) (as : List
   | .vecPush, [v, x], [vt, et] => do
     let r ← fresh "r"
     emit s!"{← cType vt} {r} = {v};"
-    emit s!"if ({r}.len == {r}.cap) \{ size_t ncap = {r}.cap ? 2 * {r}.cap : 8; void *np = realloc({r}.ptr, ncap * sizeof({← cType et})); if (!np) return AENEAS_MAXIMUM_SIZE_EXCEEDED; {r}.ptr = np; {r}.cap = ncap; }"
+    emit s!"if ({r}.len == {r}.cap) \{ size_t ncap = {r}.cap ? 2 * {r}.cap : 8; void *np = realloc({r}.ptr, ncap * sizeof({← cType et})); if (!np) abort(); {r}.ptr = np; {r}.cap = ncap; }"
     emit s!"{r}.ptr[{r}.len++] = {x};"
     yield d r
   | .rangeNextUsize, [r], [rt] => do
@@ -728,9 +698,7 @@ def fallPrim (d : Dest) (p : Prim) (inputs : List (Ty N)) (τ : Ty N) (as : List
     emit s!"else \{ {res} = (({outTy})\{ (({optTy})\{ .tag = 0 }), {rv} }); }"
     yield d res
   | .rangeStepByUsize, [r, n], _ => do
-    -- `Iterator::step_by`: `StepBy { iter: r, step }`, a panic on a zero step
-    let n ← atom (.scalar (.u .Usize) : Ty N) n
-    emit s!"if ({n} == 0) return AENEAS_PANIC;"
+    -- `Iterator::step_by`: `StepBy { iter: r, step }` (the model panics on a zero step)
     yield d s!"(({← cType τ})\{ {r}, {n} })"
   | .stepByRangeNextUsize, [sb], [st] => do
     -- `StepBy<Range<usize>>::next`: the start, then the start advanced by the step
@@ -767,7 +735,7 @@ def fallPrim (d : Dest) (p : Prim) (inputs : List (Ty N)) (τ : Ty N) (as : List
     yield d res
   | .arrayIndexMut, _, _ | .sliceIndexMut, _, _ | .vecIndexMut, _, _ =>
     throw "an `index_mut` primitive outside a borrow"
-  | _, _, _ => throw s!"the primitive {reprStr p} is not a fallible statement (type {reprStr τ})"
+  | _, _, _ => throw s!"the primitive {reprStr p} is not a statement (type {reprStr τ})"
 
 mutual
   /-- Bind the variables of a pattern to the components of the C value `v` -/
@@ -817,26 +785,25 @@ def bindBorrowPat : {α : Ty N} → {Δ : List (Ty N)} → Pat N α Δ → Strin
   | _, _, _, _, _ => throw "unexpected pattern for a borrow"
 
 mutual
-  /-- Print a statement, its value going to `d` -/
+  /-- Print a statement, its value going to `d` (`Stmt.execU`, clause for clause) -/
   partial def stmt {Γ : List (Ty N)} {τ : Ty N} (ctx : Ctx) (d : Dest) :
       Stmt N F G σ Γ τ → M N Unit
     | .pure e => do yield d (← expr ctx e)
     | .ret e => do yield d (← expr ctx e)
-    | .fail _ err => emit s!"return {errCode err};"
+    -- a failure of the model: outside the contract (a panic of the source)
+    | .fail _ _ => emit "abort();"
     | .letVal e p k => do
       let v ← expr ctx e
       let vs ← bindPat p v
       stmt (ctx.extend vs) d k
     | .letStmt (α := α) s p k => do
       let t ← fresh "t"
-      emit s!"{← cType α} {t};"
-      stmt ctx (.assign t) s
+      stmt ctx (.declare (← cType α) t) s
       let vs ← bindPat p t
       stmt (ctx.extend vs) d k
     | .bindStmt (α := α) s p k => do
       let t ← fresh "t"
-      emit s!"{← cType α} {t};"
-      stmt ctx (.assign t) s
+      stmt ctx (.declare (← cType α) t) s
       let vs ← bindPat p t
       stmt (ctx.extend vs) d k
     | .call f targs cargs inputs τ _ _ args => do
@@ -844,25 +811,22 @@ mutual
       match f with
       | .crate fn => do
         let name ← crateFun fn targs cargs inputs (.result τ)
-        fallibleCall d name τ as
+        yield d s!"{name}({", ".intercalate as})"
       | .prim p => fallPrim d p inputs τ as
     | .global g targs cargs τ _ => do
       let name ← crateGlobal g targs cargs (.result τ)
-      fallibleCall d name τ []
+      yield d s!"{name}()"
     | .scalarBinop op ty a b => do
-      let a ← atom (.scalar ty : Ty N) (← expr ctx a)
-      let b ← atom (.scalar (op.rhsTy ty) : Ty N) (← expr ctx b)
-      let r ← fresh "r"
-      checkedOp op ty a b r
-      yield d r
+      let a ← expr ctx a
+      let b ← expr ctx b
+      yield d (uncheckedOp op ty a b)
     | .neg ty a => do
-      let a ← atom (.scalar (.i ty) : Ty N) (← expr ctx a)
-      emit s!"if ({a} == {minI ty}) return AENEAS_INTEGER_OVERFLOW;"
-      yield d s!"(-{a})"
-    | .assert c => do
-      emit s!"if (!{← cond ctx c}) return AENEAS_ASSERTION_FAILURE;"
-      yield d "((unit_t)0)"
+      let a ← expr ctx a
+      yield d s!"(({cNameI ty})(-({cNameU (unsignedOf (.i ty))}){a}))"
+    -- an assertion of the model: outside the contract when it fails
+    | .assert _ => yield d "((unit_t)0)"
     | .ite c t e => do
+      let d ← d.settle
       let c ← cond ctx c
       emit s!"if ({c}) \{"
       indented (stmt ctx d t)
@@ -870,6 +834,7 @@ mutual
       indented (stmt ctx d e)
       emit "}"
     | .switch T (inst := _) targs cargs shape _ scrut brs => do
+      let d ← d.settle
       let s ← expr ctx scrut
       let t ← fresh "s"
       emit s!"{← cType (.adt T targs cargs)} {t} = {s};"
@@ -881,6 +846,7 @@ mutual
         emit "default: abort();"
         emit "}"
     | .loop (α := α) (β := β) p init body => do
+      let d ← d.settle
       let st ← fresh "st"
       emit s!"{← cType α} {st} = {← expr ctx init};"
       emit "for (;;) {"
@@ -917,27 +883,11 @@ mutual
         emit s!"{contTy} {cv} = {c};"
         let iv ← fresh "i"
         emit s!"size_t {iv} = {i};"
-        emit s!"if ({iv} >= {← lenOf ct cv}) return AENEAS_ARRAY_OUT_OF_BOUNDS;"
         let x ← fresh "x"
         emit s!"{← cType (← elemOf ct)} {x} = {cv}.{← dataOf ct}[{iv}];"
         let vs ← bindBorrowPat p x { kind := m, cont := cv, idx := iv, contTy }
         stmt (ctx.extend vs) d k
       | _, _, _ => throw "unexpected arguments of a borrow"
-
-  /-- A call to a `Result` function: the error is propagated, the value goes to `d` -/
-  partial def fallibleCall (d : Dest) (name : String) (τ : Ty N) (as : List String) :
-      M N Unit := do
-    let rc ← fresh "rc"
-    if isUnit (← resolve τ) then
-      emit s!"int {rc} = {name}({", ".intercalate as});"
-      emit s!"if ({rc}) return {rc};"
-      yield d "((unit_t)0)"
-    else
-      let t ← fresh "t"
-      emit s!"{← cType τ} {t};"
-      emit s!"int {rc} = {name}({", ".intercalate (as ++ [s!"&{t}"])});"
-      emit s!"if ({rc}) return {rc};"
-      yield d t
 
   partial def branches {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
       (ctx : Ctx) (d : Dest) (scrut : String) (tagged : Bool) (i : Nat) :
@@ -975,14 +925,11 @@ def functionText {Γ : List (Ty N)} {τ : Ty N} (name : String) (s : Stmt N F G 
   for h : i in [0:Γ.length] do
     ps := ps.push s!"{← cType Γ[i]} p{i}"
     vars := vars ++ [({ name := s!"p{i}" } : VarInfo)]
-  let (retTy, dest, ps') ← match ← resolve τ with
-    | .result .unit => pure ("int", Dest.retRes true, ps)
-    | .result ρ => do pure ("int", Dest.retRes false, ps.push s!"{← cType ρ} *out")
-    | ρ => do pure (← cType ρ, Dest.retPure, ps)
-  let params := if ps'.isEmpty then "void" else ", ".intercalate ps'.toList
+  let retTy ← cType τ.value
+  let params := if ps.isEmpty then "void" else ", ".intercalate ps.toList
   let sig := s!"{retTy} {name}({params})"
   modify fun st => { st with lines := #[], indent := 1 }
-  stmt { vars } dest s
+  stmt { vars } .ret s
   let body := (← get).lines
   pure (sig ++ " {\n" ++ "\n".intercalate body.toList ++ "\n}\n", sig ++ ";")
 
