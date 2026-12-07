@@ -1038,7 +1038,7 @@ inductive TypeName where
   | List
   | AList
   | alloc_alloc_Global
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -1051,6 +1051,10 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.AList =>
       [[(.scalar (.u .Usize)), (.var 0), (.adt (.crate TypeName.AList) [(.var 0)] [])], []]
     | TypeName.alloc_alloc_Global => []
+  elim?
+    | TypeName.List, _ => some (fun x alts => List.casesOn x alts.1 alts.2.1)
+    | TypeName.AList, _ => some (fun x alts => AList.casesOn x alts.1 alts.2.1)
+    | TypeName.alloc_alloc_Global, _ => none
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.List) :=
   { elim := fun _ => fun x alts => List.casesOn x alts.1 alts.2.1 }

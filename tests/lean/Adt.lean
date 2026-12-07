@@ -52,13 +52,15 @@ set_option maxRecDepth 10000
 /-- The type declarations of the crate -/
 inductive TypeName where
   | Struct
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
     | TypeName.Struct, _ => Struct
   variants
     | TypeName.Struct => [[(.scalar (.u .Usize))]]
+  elim?
+    | TypeName.Struct, _ => some (fun x alts => Struct.casesOn x alts.1)
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Struct) :=
   { elim := fun _ => fun x alts => Struct.casesOn x alts.1 }

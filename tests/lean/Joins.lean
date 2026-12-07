@@ -123,7 +123,7 @@ set_option maxRecDepth 10000
 inductive TypeName where
   | Enum
   | SharedBool
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -132,6 +132,9 @@ instance : Aeneas.Deep.TypeNames TypeName where
   variants
     | TypeName.Enum => [[], [], []]
     | TypeName.SharedBool => [[.bool]]
+  elim?
+    | TypeName.Enum, _ => some (fun x alts => Enum.casesOn x alts.1 alts.2.1 alts.2.2.1)
+    | TypeName.SharedBool, _ => some (fun x alts => SharedBool.casesOn x alts.1)
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Enum) :=
   { elim := fun _ => fun x alts => Enum.casesOn x alts.1 alts.2.1 alts.2.2.1 }

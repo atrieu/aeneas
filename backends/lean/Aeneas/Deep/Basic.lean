@@ -234,6 +234,54 @@ inductive Ty (N : Type) : Type where
   | arrow (a b : Ty N)
   deriving Repr
 
+mutual
+  /-- The equality of descriptors (`Ty` is a nested inductive type: the equality is written
+  by hand, and only its soundness is proved, which is what a compiler checking two
+  descriptors needs) -/
+  def Ty.beq {N : Type} [DecidableEq N] : Ty N → Ty N → Bool
+    | .var i, .var j => i == j
+    | .scalar a, .scalar b => a == b
+    | .bool, .bool | .char, .char | .unit, .unit | .str, .str => true
+    | .tuple as, .tuple bs => Tys.beq as bs
+    | .adt T ts cs, .adt T' ts' cs' => T == T' && Tys.beq ts ts' && cs == cs'
+    | .array a n, .array b m => Ty.beq a b && n == m
+    | .slice a, .slice b => Ty.beq a b
+    | .result a, .result b => Ty.beq a b
+    | .controlFlow a b, .controlFlow a' b' => Ty.beq a a' && Ty.beq b b'
+    | .arrow a b, .arrow a' b' => Ty.beq a a' && Ty.beq b b'
+    | _, _ => false
+  def Tys.beq {N : Type} [DecidableEq N] : List (Ty N) → List (Ty N) → Bool
+    | [], [] => true
+    | a :: as, b :: bs => Ty.beq a b && Tys.beq as bs
+    | _, _ => false
+end
+
+mutual
+  theorem Ty.eq_of_beq {N : Type} [DecidableEq N] : ∀ {a b : Ty N}, Ty.beq a b = true → a = b
+    | .var _, b, h => by cases b <;> simp [Ty.beq] at h; rw [h]
+    | .scalar _, b, h => by cases b <;> simp [Ty.beq] at h; rw [h]
+    | .bool, b, h => by cases b <;> simp [Ty.beq] at h; rfl
+    | .char, b, h => by cases b <;> simp [Ty.beq] at h; rfl
+    | .unit, b, h => by cases b <;> simp [Ty.beq] at h; rfl
+    | .str, b, h => by cases b <;> simp [Ty.beq] at h; rfl
+    | .tuple _, b, h => by cases b <;> simp [Ty.beq] at h; rw [Tys.eq_of_beq h]
+    | .adt _ _ _, b, h => by
+      cases b <;> simp [Ty.beq] at h; obtain ⟨rfl, h₂, rfl⟩ := h; rw [Tys.eq_of_beq h₂]
+    | .array _ _, b, h => by
+      cases b <;> simp [Ty.beq] at h; obtain ⟨h₁, rfl⟩ := h; rw [Ty.eq_of_beq h₁]
+    | .slice _, b, h => by cases b <;> simp [Ty.beq] at h; rw [Ty.eq_of_beq h]
+    | .result _, b, h => by cases b <;> simp [Ty.beq] at h; rw [Ty.eq_of_beq h]
+    | .controlFlow _ _, b, h => by
+      cases b <;> simp [Ty.beq] at h; obtain ⟨h₁, h₂⟩ := h; rw [Ty.eq_of_beq h₁, Ty.eq_of_beq h₂]
+    | .arrow _ _, b, h => by
+      cases b <;> simp [Ty.beq] at h; obtain ⟨h₁, h₂⟩ := h; rw [Ty.eq_of_beq h₁, Ty.eq_of_beq h₂]
+  theorem Tys.eq_of_beq {N : Type} [DecidableEq N] : ∀ {as bs : List (Ty N)},
+      Tys.beq as bs = true → as = bs
+    | [], bs, h => by cases bs <;> simp [Tys.beq] at h; rfl
+    | _ :: _, bs, h => by
+      cases bs <;> simp [Tys.beq] at h; obtain ⟨h₁, h₂⟩ := h; rw [Ty.eq_of_beq h₁, Tys.eq_of_beq h₂]
+end
+
 /-- Is this a `Result` type? -/
 def Ty.isResult {N : Type} : Ty N → Bool
   | .result _ => true
@@ -252,15 +300,6 @@ variable. -/
   | [], _ => Unit
   | t :: _, 0 => t
   | _ :: ts, n + 1 => tyAt ts n
-
-/-- The closed world of ADTs of a crate: one generated instance per crate. -/
-class TypeNames (N : Type) where
-  /-- The Lean type, given the interpretation of the parameters of the declaration -/
-  denote : N → TyEnv → Type
-  /-- The field types of every variant (a single variant for structures), over the
-  parameters of the declaration (`Ty.var i` is the `i`-th type parameter). Empty for
-  the types which are not inductive definitions (opaque and builtin types). -/
-  variants : N → List (List (Ty N))
 
 def CArg.denote (κ : List Usize) : CArg → Usize
   | .var i => κ.getD i (Usize.ofNat 0)
@@ -288,39 +327,86 @@ def CArg.denote (κ : List Usize) : CArg → Usize
   -- `CtorFn`/`ProjFn`/`ElimFn` instances), they go through the primitives
   | .sliceIter => [[.slice (.var 0), .scalar (.u .Usize)]]
 
-@[reducible] def TypeRef.denote {N : Type} [TypeNames N] : TypeRef N → TyEnv → Type
-  | .builtin b, ρ => b.denote ρ
-  | .crate T, ρ => TypeNames.denote T ρ
+/-! The denotation of the descriptors is defined over an interpretation `D` of the type
+names of the crate (`Ty.denoteD`), so that the closed-world class below can type its
+eliminator table with it; `Ty.denote` is the denotation over the interpretation of the
+class. -/
 
-@[reducible] def TypeRef.variants {N : Type} [TypeNames N] : TypeRef N → List (List (Ty N))
-  | .builtin b => b.variants
-  | .crate T => TypeNames.variants T
+@[reducible] def TypeRef.denoteD {N : Type} (D : N → TyEnv → Type) : TypeRef N → TyEnv → Type
+  | .builtin b, ρ => b.denote ρ
+  | .crate T, ρ => D T ρ
 
 mutual
-  @[reducible] def Ty.denote {N : Type} [TypeNames N] (σ : TyEnv) : Ty N → Type
+  @[reducible] def Ty.denoteD {N : Type} (D : N → TyEnv → Type) (σ : TyEnv) : Ty N → Type
     | .var i => tyAt σ.types i
     | .scalar ty => ty.denote
     | .bool => Bool
     | .char => Char
     | .unit => Unit
     | .str => Str
-    | .tuple tys => Tys.denoteTuple σ tys
+    | .tuple tys => Tys.denoteTupleD D σ tys
     | .adt T targs cargs =>
-      TypeRef.denote T ⟨Tys.denote σ targs, cargs.map (CArg.denote σ.consts)⟩
-    | .array τ n => Array (τ.denote σ) (n.denote σ.consts)
-    | .slice τ => Slice (τ.denote σ)
-    | .result τ => Result (τ.denote σ)
-    | .controlFlow a b => ControlFlow (a.denote σ) (b.denote σ)
-    | .arrow a b => a.denote σ → b.denote σ
+      TypeRef.denoteD D T ⟨Tys.denoteD D σ targs, cargs.map (CArg.denote σ.consts)⟩
+    | .array τ n => Array (Ty.denoteD D σ τ) (n.denote σ.consts)
+    | .slice τ => Slice (Ty.denoteD D σ τ)
+    | .result τ => Result (Ty.denoteD D σ τ)
+    | .controlFlow a b => ControlFlow (Ty.denoteD D σ a) (Ty.denoteD D σ b)
+    | .arrow a b => Ty.denoteD D σ a → Ty.denoteD D σ b
   /-- Right-nested tuples, as the shallow printer prints them -/
-  @[reducible] def Tys.denoteTuple {N : Type} [TypeNames N] (σ : TyEnv) : List (Ty N) → Type
+  @[reducible] def Tys.denoteTupleD {N : Type} (D : N → TyEnv → Type) (σ : TyEnv) :
+      List (Ty N) → Type
     | [] => Unit
-    | [τ] => τ.denote σ
-    | τ :: tys => τ.denote σ × Tys.denoteTuple σ tys
-  @[reducible] def Tys.denote {N : Type} [TypeNames N] (σ : TyEnv) : List (Ty N) → List Type
+    | [τ] => Ty.denoteD D σ τ
+    | τ :: tys => Ty.denoteD D σ τ × Tys.denoteTupleD D σ tys
+  @[reducible] def Tys.denoteD {N : Type} (D : N → TyEnv → Type) (σ : TyEnv) :
+      List (Ty N) → List Type
     | [] => []
-    | τ :: tys => τ.denote σ :: Tys.denote σ tys
+    | τ :: tys => Ty.denoteD D σ τ :: Tys.denoteD D σ tys
 end
+
+/-- The closed world of ADTs of a crate: one generated instance per crate. -/
+class TypeNames (N : Type) where
+  /-- The Lean type, given the interpretation of the parameters of the declaration -/
+  denote : N → TyEnv → Type
+  /-- The field types of every variant (a single variant for structures), over the
+  parameters of the declaration (`Ty.var i` is the `i`-th type parameter). Empty for
+  the types which are not inductive definitions (opaque and builtin types). -/
+  variants : N → List (List (Ty N))
+  /-- The eliminator of every type with variants (`T.casesOn` with a constant motive),
+  `none` for the others. The `ElimFn` instances are the entries of this table
+  (`ElimFn.elim_canon`): a consumer which takes a value of an arbitrary type of the crate
+  apart (the word representation of the L compiler, `Aeneas.Deep.CompileLCorrect.words`)
+  goes through the table. -/
+  elim? : (n : N) → (ρ : TyEnv) →
+    Option (Elim (denote n ρ) ((variants n).map (Tys.denoteD denote ρ)))
+  /-- The table has an entry exactly for the types with variants (by reflexivity on a
+  generated instance, the default proof) -/
+  elim_some : ∀ (n : N) (ρ : TyEnv), (elim? n ρ).isSome = !(variants n).isEmpty := by
+    intro n ρ; cases n <;> rfl
+  /-- The entries commute with the post-composition of the alternatives (as `ElimFn.elim_map`;
+  by reflexivity on a generated instance, the default proof) -/
+  elim_map : ∀ (n : N) (ρ : TyEnv) {τ τ' : Type} (f : τ → τ') (x : denote n ρ)
+      (alts : Alts ((variants n).map (Tys.denoteD denote ρ)) τ) (h : (elim? n ρ).isSome = true),
+      (elim? n ρ).get h x (Alts.map f alts) = f ((elim? n ρ).get h x alts) := by
+    intro n ρ τ τ' f x alts h
+    cases n <;> first | (cases x <;> rfl) | (simp at h)
+
+@[reducible] def TypeRef.denote {N : Type} [TypeNames N] : TypeRef N → TyEnv → Type :=
+  TypeRef.denoteD TypeNames.denote
+
+@[reducible] def TypeRef.variants {N : Type} [TypeNames N] : TypeRef N → List (List (Ty N))
+  | .builtin b => b.variants
+  | .crate T => TypeNames.variants T
+
+@[reducible] def Ty.denote {N : Type} [TypeNames N] (σ : TyEnv) (τ : Ty N) : Type :=
+  Ty.denoteD TypeNames.denote σ τ
+
+/-- Right-nested tuples, as the shallow printer prints them -/
+@[reducible] def Tys.denoteTuple {N : Type} [TypeNames N] (σ : TyEnv) (tys : List (Ty N)) : Type :=
+  Tys.denoteTupleD TypeNames.denote σ tys
+
+@[reducible] def Tys.denote {N : Type} [TypeNames N] (σ : TyEnv) (tys : List (Ty N)) : List Type :=
+  Tys.denoteD TypeNames.denote σ tys
 
 /-- The interpretation of the parameters of a declaration (a type, a function, a global),
 given its arguments -/
@@ -334,12 +420,65 @@ parameters of `T` -/
     (ρ : TyEnv) : List Type :=
   Tys.denote ρ ((TypeRef.variants T).getD v [])
 
+/-- The eliminators of the builtin types with variants (none for the opaque `Vec`, nor for
+the slice iterator, whose model is not a structure over its descriptor) -/
+@[reducible] def BuiltinTy.elim? {N : Type} [TypeNames N] : (b : BuiltinTy) → (ρ : TyEnv) →
+    Option (Elim (b.denote ρ) ((b.variants (N := N)).map (Tys.denote ρ)))
+  | .option, _ => some (fun x alts => Option.casesOn x alts.1 alts.2.1)
+  | .vec, _ => none
+  | .range, _ => some (fun x alts => core.ops.range.Range.casesOn x alts.1)
+  | .ordering, _ => some (fun x alts => Ordering.casesOn x alts.1 alts.2.1 alts.2.2.1)
+  | .rev, _ => some (fun x alts => core.iter.adapters.rev.Rev.casesOn x alts.1)
+  | .stepBy, _ => some (fun x alts => core.iter.adapters.step_by.StepBy.casesOn x alts.1)
+  | .sliceIter, _ => none
+
+/-- The eliminator table of the closed world: the builtin types and the types of the crate -/
+@[reducible] def TypeRef.elim? {N : Type} [TypeNames N] : (T : TypeRef N) → (ρ : TyEnv) →
+    Option (Elim (TypeRef.denote T ρ) ((TypeRef.variants T).map (Tys.denote ρ)))
+  | .builtin b, ρ => b.elim? ρ
+  | .crate T, ρ => TypeNames.elim? T ρ
+
+/-- The types a word representation can take apart: those with an eliminator (the types
+with variants, but the slice iterator) -/
+def TypeRef.representable {N : Type} [TypeNames N] : TypeRef N → Bool
+  | .builtin .vec | .builtin .sliceIter => false
+  | .builtin _ => true
+  | .crate T => !(TypeNames.variants T).isEmpty
+
+theorem BuiltinTy.elim_map {N : Type} [TypeNames N] (b : BuiltinTy) (ρ : TyEnv) {τ τ' : Type}
+    (f : τ → τ') (x : b.denote ρ) (alts : Alts ((b.variants (N := N)).map (Tys.denote ρ)) τ)
+    (h : (BuiltinTy.elim? (N := N) b ρ).isSome = true) :
+    (BuiltinTy.elim? (N := N) b ρ).get h x (Alts.map f alts) =
+      f ((BuiltinTy.elim? (N := N) b ρ).get h x alts) := by
+  cases b <;> first | (cases x <;> rfl) | (simp [BuiltinTy.elim?] at h)
+
+/-- The entries of the table commute with the post-composition of the alternatives -/
+theorem TypeRef.elim_map {N : Type} [TypeNames N] (T : TypeRef N) (ρ : TyEnv) {τ τ' : Type}
+    (f : τ → τ') (x : TypeRef.denote T ρ) (alts : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ)
+    (h : (TypeRef.elim? T ρ).isSome = true) :
+    (TypeRef.elim? T ρ).get h x (Alts.map f alts) = f ((TypeRef.elim? T ρ).get h x alts) := by
+  cases T with
+  | builtin b => exact BuiltinTy.elim_map b ρ f x alts h
+  | crate T => exact TypeNames.elim_map T ρ f x alts h
+
+theorem TypeRef.elim_some {N : Type} [TypeNames N] (T : TypeRef N) (ρ : TyEnv)
+    (h : T.representable = true) : (TypeRef.elim? T ρ).isSome = true := by
+  cases T with
+  | builtin b => cases b <;> simp_all [TypeRef.representable, TypeRef.elim?, BuiltinTy.elim?]
+  | crate T =>
+    simp only [TypeRef.representable] at h
+    simp only [TypeRef.elim?, TypeNames.elim_some, h]
+
 /-- The eliminator of `T` (`T.casesOn` with a constant motive): one instance per type. The
 instances are generated before the constructors and the projectors, whose laws refer to
 it. -/
 class ElimFn (N : Type) [TypeNames N] (T : TypeRef N) where
   elim : (ρ : TyEnv) →
     Elim (TypeRef.denote T ρ) ((TypeRef.variants T).map (Tys.denote ρ))
+  /-- The instance is the entry of the table of the closed world (`TypeNames.elim?`), by
+  reflexivity for a generated instance (the default proof): the two are the same term. -/
+  elim_canon : ∀ (ρ : TyEnv),
+      TypeRef.elim? T ρ = some (fun {τ} x alts => elim ρ (τ := τ) x alts) := by intro ρ; rfl
   /-- The eliminator applies one alternative to the fields of the scrutinee, whatever the
   result type: it commutes with the post-composition of the alternatives. The `casesOn` of
   an inductive type satisfies it by reflexivity, which is the default proof (the unchecked

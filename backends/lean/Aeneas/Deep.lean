@@ -9,6 +9,8 @@ public import Aeneas.Deep.CompileCorrect
 public import Aeneas.Deep.Report
 public import Aeneas.Deep.CPrint
 public import Aeneas.Deep.LPrint
+public import Aeneas.Deep.CompileLScalars
+public import Aeneas.Deep.CompileLCorrect
 public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics
 public import Aeneas.Deep.L.Ser

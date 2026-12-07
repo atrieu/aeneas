@@ -166,7 +166,7 @@ set_option maxRecDepth 10000
 inductive TypeName where
   | core_panicking_AssertKind
   | core_fmt_Arguments
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -175,6 +175,9 @@ instance : Aeneas.Deep.TypeNames TypeName where
   variants
     | TypeName.core_panicking_AssertKind => []
     | TypeName.core_fmt_Arguments => []
+  elim?
+    | TypeName.core_panicking_AssertKind, _ => none
+    | TypeName.core_fmt_Arguments, _ => none
 
 
 /-- The functions of the crate -/

@@ -80,11 +80,12 @@ set_option maxRecDepth 10000
 
 /-- The type declarations of the crate -/
 inductive TypeName where
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote t _ := nomatch t
   variants t := nomatch t
+  elim? t _ := nomatch t
 
 
 /-- The functions of the crate -/

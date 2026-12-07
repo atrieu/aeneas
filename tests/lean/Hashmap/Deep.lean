@@ -27,7 +27,7 @@ inductive TypeName where
   | Fraction
   | HashMap
   | alloc_alloc_Global
-  deriving Repr
+  deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
@@ -42,6 +42,11 @@ instance : Aeneas.Deep.TypeNames TypeName where
     | TypeName.HashMap =>
       [[(.scalar (.u .Usize)), (.adt (.crate TypeName.Fraction) [] []), (.scalar (.u .Usize)), .bool, (.adt (.builtin .vec) [(.adt (.crate TypeName.AList) [(.var 0)] [])] [])]]
     | TypeName.alloc_alloc_Global => []
+  elim?
+    | TypeName.AList, _ => some (fun x alts => AList.casesOn x alts.1 alts.2.1)
+    | TypeName.Fraction, _ => some (fun x alts => Fraction.casesOn x alts.1)
+    | TypeName.HashMap, _ => some (fun x alts => HashMap.casesOn x alts.1)
+    | TypeName.alloc_alloc_Global, _ => none
 
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.AList) :=
   { elim := fun _ => fun x alts => AList.casesOn x alts.1 alts.2.1 }

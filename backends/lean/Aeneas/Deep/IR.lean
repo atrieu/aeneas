@@ -32,21 +32,38 @@ open Aeneas.Std
 
 /-! ## The instantiation of descriptors -/
 
+/-- The instantiation of a const-generic argument over the parameters of a declaration (a
+parameter past the arguments denotes `0`, `CArg.denote`) -/
 def substCArg (cargs : List CArg) : CArg → CArg
-  | .var i => cargs.getD i (.var i)
+  | .var i => cargs.getD i (.lit 0 (Nat.zero_le _))
   | c => c
 
-/-- The instantiation of a descriptor over the parameters of a declaration -/
-partial def subst {N : Type} (targs : List (Ty N)) (cargs : List CArg) : Ty N → Ty N
-  | .var i => targs.getD i (.var i)
-  | .tuple tys => .tuple (tys.map (subst targs cargs))
-  | .adt T ts cs => .adt T (ts.map (subst targs cargs)) (cs.map (substCArg cargs))
-  | .array τ n => .array (subst targs cargs τ) (substCArg cargs n)
-  | .slice τ => .slice (subst targs cargs τ)
-  | .result τ => .result (subst targs cargs τ)
-  | .controlFlow a b => .controlFlow (subst targs cargs a) (subst targs cargs b)
-  | .arrow a b => .arrow (subst targs cargs a) (subst targs cargs b)
-  | t => t
+mutual
+  /-- The instantiation of a descriptor over the parameters of a declaration (a parameter
+  past the arguments denotes `Unit`, `tyAt`) -/
+  def subst {N : Type} (targs : List (Ty N)) (cargs : List CArg) : Ty N → Ty N
+    | .var i => targs.getD i .unit
+    | .tuple tys => .tuple (substs targs cargs tys)
+    | .adt T ts cs => .adt T (substs targs cargs ts) (cs.map (substCArg cargs))
+    | .array τ n => .array (subst targs cargs τ) (substCArg cargs n)
+    | .slice τ => .slice (subst targs cargs τ)
+    | .result τ => .result (subst targs cargs τ)
+    | .controlFlow a b => .controlFlow (subst targs cargs a) (subst targs cargs b)
+    | .arrow a b => .arrow (subst targs cargs a) (subst targs cargs b)
+    | .scalar ty => .scalar ty
+    | .bool => .bool
+    | .char => .char
+    | .unit => .unit
+    | .str => .str
+  def substs {N : Type} (targs : List (Ty N)) (cargs : List CArg) : List (Ty N) → List (Ty N)
+    | [] => []
+    | τ :: tys => subst targs cargs τ :: substs targs cargs tys
+end
+
+@[simp] theorem substs_eq_map {N : Type} (targs : List (Ty N)) (cargs : List CArg) :
+    ∀ (tys : List (Ty N)), substs targs cargs tys = tys.map (subst targs cargs)
+  | [] => rfl
+  | _ :: tys => by simp [substs, substs_eq_map targs cargs tys]
 
 /-! ## Mutable borrows of an element
 
