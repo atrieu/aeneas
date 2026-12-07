@@ -1,71 +1,58 @@
 module
 public import Aeneas.Deep.Tests
+public import Aeneas.Deep.CompileL
 public import Aeneas.Deep.LPrint
 public import Aeneas.Deep.L.Semantics
 public import Aeneas.Deep.L.Ser
 public meta import Aeneas.Deep.Tests
+public meta import Aeneas.Deep.CompileL
 public meta import Aeneas.Deep.LPrint
 public meta import Aeneas.Deep.L.Semantics
 public meta import Aeneas.Deep.L.Ser
 @[expose] public section
 
-/-! # The L printer, run inside Lean
+/-! # The L compiler, run inside Lean
 
-The hand-written terms of `Aeneas/Deep/Tests.lean` in the scalar fragment are printed as an
-L program (`Aeneas/Deep/LPrint.lean`), parsed back with the vendored text format
-(`Aeneas/Deep/L/Ser.lean`) and run with the vendored semantics of L (`L.run`,
+The hand-written terms of `Aeneas/Deep/Tests.lean` in the scalar fragment are compiled to L
+(`Aeneas/Deep/CompileL.lean`) and run with the vendored semantics of L (`L.run`,
 `Aeneas/Deep/L/Semantics.lean`); the values are those of the `reducesOn`/`execOn` checks of
-`Tests.lean`. -/
+`Tests.lean`. The text form (`LPrint.serProg`) is checked to parse back to the program. -/
 
 namespace Aeneas.Deep.Tests.L
 
-open Aeneas.Deep.Tests Compile LPrint
+open Aeneas.Deep.Tests Compile CompileL LPrint
 
-/-- The L function of a deep term, or a comment -/
-def printFn {Γ : List (Ty TypeName)} {τ : Ty TypeName} (name : String)
-    (e : Expr TypeName FunName GlobalName ⟨[], []⟩ Γ τ) : String :=
+/-- The L function of a deep term (a closed one) -/
+def compileTo {Γ : List (Ty TypeName)} {τ : Ty TypeName} (name : String)
+    (e : Expr TypeName FunName GlobalName ⟨[], []⟩ Γ τ) : Option (String × _root_.L.FunDecl) :=
   match compile e with
-  | .error u => s!"# {name}: not compiled ({reprStr u})"
+  | .error _ => none
   | .ok s =>
-    match (functionText name s).run {} with
-    | .ok (t, _) => t
-    | .error m => s!"# {name}: not printed ({m})"
+    match compileFn id id s with
+    | .ok (fd, _) => some (name, fd)
+    | .error _ => none
 
-def progText : String := "\n".intercalate [
-  printFn "mul2_add1" mul2_add1.deep,
-  printFn "use_mul2_add1" use_mul2_add1.deep,
-  printFn "i32_id" i32_id.deep,
-  printFn "sum_loop_body" sum_loop.body.deep,
-  printFn "sum_loop" sum_loop.deep,
-  printFn "sum" sum.deep,
-  printFn "pair_sum" pair_sum.deep,
-  printFn "pair_fst" pair_fst.deep,
-  printFn "mk_pair" mk_pair.deep,
-  printFn "lift_add" lift_add.deep,
-  printFn "opt_or" opt_or.deep]
+def fns : List (Option (String × _root_.L.FunDecl)) := [
+  compileTo "mul2_add1" mul2_add1.deep,
+  compileTo "use_mul2_add1" use_mul2_add1.deep,
+  compileTo "i32_id" i32_id.deep,
+  compileTo "sum_loop_body" sum_loop.body.deep,
+  compileTo "sum_loop" sum_loop.deep,
+  compileTo "sum" sum.deep,
+  compileTo "pair_sum" pair_sum.deep,
+  compileTo "pair_fst" pair_fst.deep,
+  compileTo "mk_pair" mk_pair.deep,
+  compileTo "lift_add" lift_add.deep,
+  compileTo "opt_or" opt_or.deep]
 
--- every function of the fragment is printed (no comment line)
-#guard !(progText.splitOn "\n").any (·.startsWith "#")
+-- every function of the fragment compiles
+#guard fns.all (·.isSome)
 
-def prog : _root_.L.Prog :=
-  match _root_.L.E2E.parseProgFile progText with
-  | .ok pf => pf.fns.toList
-  | .error _ => []
+def prog : _root_.L.Prog := fns.filterMap id
 
-#guard prog.length == 11
-
-/-- The text of a program (the `fn` lines of con-agua's format, from the vendored
-serialisation) -/
-def serProg (p : _root_.L.Prog) : String :=
-  "\n".intercalate (p.map fun (n, fd) =>
-    let (body, _) := (_root_.L.E2E.serS fd.body).run #[]
-    s!"fn {n} {fd.nparams} {fd.nlocals} {body}")
-
--- the round trip of the text form on the parsed program: what `#deep_l` writes is what
--- con-agua's `e2e-l` reads
--- (`FunDecl` has no decidable equality: the parsed program is compared through its text)
-#guard (_root_.L.E2E.parseProgFile (serProg prog)).toOption.map (serProg ·.fns.toList) ==
-  some (serProg prog)
+-- the text form parses back to the program (what `#deep_l` writes is what con-agua's
+-- `e2e-l` reads)
+#guard roundTrip prog
 
 /-- Run a function of the program (the memory is empty: no arrays) -/
 def runL (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word) :=

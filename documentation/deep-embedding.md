@@ -479,14 +479,17 @@ fact about the model, checked on the Lean side.
 
 ### The L printer (the con-agua pilot)
 
-`#deep_l "file.l" crate` (`Aeneas/Deep/LPrint.lean`) prints the closed functions of the
-scalar fragment of the IR (scalars, booleans, tuples, ADTs without containers, loops) as a
-program of L, the language of con-agua (https://github.com/leanprover/con-agua), in the
-text format its `e2e-l` tool interprets (`e2e-l run`) and compiles to x86-64 with a verified
-compiler (`e2e-l asm`). A value is a list of 64-bit words (one per slot of its type),
-narrow scalars are masked or sign-extended, `/` and `%` call long-division routines
-emitted with the program. It is a pilot (`PLAN-compiler.md`, §7c): arrays, slices and
-vectors are not covered. The definitions of L (`Aeneas/Deep/L/`: the syntax, the semantics
+`#deep_l "file.l" crate` compiles the scalar fragment of the IR (scalars, booleans,
+tuples, ADTs without containers, loops, calls, generic instances) to L, the language of
+con-agua (https://github.com/leanprover/con-agua), with `Aeneas/Deep/CompileL.lean`, a
+pure compiler to the syntax of L which is the object of the correctness theorem of phase L
+(`PLAN-compiler.md`, §7d), and writes the program in the text format con-agua's `e2e-l`
+tool interprets (`e2e-l run`) and compiles to x86-64 with a verified compiler (`e2e-l asm`),
+checking per program that the text parses back to the program (`Aeneas/Deep/LPrint.lean`).
+A value is a list of 64-bit words (one per slot of its type), narrow scalars are masked or
+sign-extended, `/` and `%` call long-division routines emitted with the program; arrays,
+slices and vectors are not covered yet (phase L.4), and the recursive functions are
+compiled but reported as outside the theorem. The definitions of L (`Aeneas/Deep/L/`: the syntax, the semantics
 `L.run`, the text form of programs) are vendored from con-agua at a pinned commit
 (`Aeneas/Deep/L/VENDORED.md`; `scripts/check-vendored-l.sh` checks the copies against it),
 so that the printed programs can be parsed and run inside Lean (`Aeneas/Deep/Tests/L.lean`)

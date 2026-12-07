@@ -1295,3 +1295,26 @@ rendering to be faithful, which is the simulation of phase M.3 (or its con-agua 
   refusals, 22,350 lines of C, clang clean). The default proofs of the two new laws went
   through on every generated type of the test suite and of dalek (about 3.5 minutes for
   the fork's deep module, as before).
+
+### L.1 The compiler to the AST of L (2026-12-07)
+
+`Aeneas/Deep/CompileL.lean`: `compileFn resolve resolveC s : Except String (L.FunDecl × instances)`
+and `compileCrate fns : Outcome` (the program, the failures, the recursive instances), a
+pure function with an explicit state (the next free local, the instances called, the
+resolvers of the type variables at the instance) threaded through `Except`, no monad
+transformer: the shape the proofs of L.2 and L.3 want. It makes the choices of the pilot
+printer (the slot encoding of values, the masking and sign extension of narrow scalars, the
+arithmetic shift, the calls of `__udiv64`/`__urem64`, which are now `FunDecl`s of the
+module, hoisted calls, `while true` loops with `brk`) and adds what the text printer lacked:
+the instances of generic functions, compiled at the arguments of their call sites through a
+worklist as the C printer does, and the call graph, whose cycles name the recursive
+instances the theorem of L.3 excludes (`i32_id` on the hand-written terms). `LPrint.lean`
+is now the serialisation of the compiler's output (`serProg`) with the round-trip check per
+program (`roundTrip`: the text parsed back serialises to the same text; a failure is
+reported in the file). `Tests/L.lean` compiles the hand-written terms with `compileFn` and
+runs them with the vendored `L.run` (13 checks) and checks the round trip.
+
+**Results.** The 22 checks of the pilot's interpreter battery pass through the compiler
+(modinv, the hand-written terms, the loops crate); the hand-written crate prints 15 of 31
+functions (14 before: the instance `pair_swap__u32` is reached now); `e2e-l asm` compiles
+modinv's program as before. Artifacts refreshed in `build/examples/conagua-pilot/`.
