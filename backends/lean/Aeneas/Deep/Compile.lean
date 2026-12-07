@@ -43,11 +43,6 @@ inductive Unsupported where
   | closureVar
   deriving Repr, Inhabited
 
-/-- Is this a `Result` type? -/
-def _root_.Aeneas.Deep.Ty.isResult {N : Type} : Ty N → Bool
-  | .result _ => true
-  | _ => false
-
 variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
 
 /-! ## The pure fragment -/
@@ -146,21 +141,26 @@ mutual
         pure (.borrow .arraySlice targs cargs inputs h₁ h₂ (← compileExprs args) p (← compileStmt k))
       | _, .ok e' => do pure (.bindStmt e' p (← compileStmt k))
       | _, .error u => throw u
-    | .let_ e p k => do
+    | .let_ (α := α) e p k => do
       let k' ← compileStmt k
       match compileExpr e with
       | .ok e' => pure (.letVal e' p k')
-      | .error _ => do pure (.letStmt (← compileStmt e) p k')
+      | .error _ =>
+        -- a `Result` value is bound by `bind`, not `let`
+        if h : α.isResult then throw .effectInExpr
+        else do pure (.letStmt (hα := by simpa using h) (← compileStmt e) p k')
     | .ite c t e => do pure (.ite (← compileCond c) (← compileStmt t) (← compileStmt e))
     | @Expr.match_ _ _ _ _ _ _ _ _ _ T inst targs cargs shape h s brs => do
       pure (@Stmt.switch _ _ _ _ _ _ _ _ _ T inst targs cargs shape h (← compileExpr s)
         (← compileBranches brs))
     | .loop (.lam _ p b) init => do pure (.loop p (← compileExpr init) (← compileStmt b))
     | .loop _ _ => throw .loopBody
-    | .ok e =>
+    | .ok (τ := τ) e =>
       match compileExpr e with
       | .ok e' => pure (.ret e')
-      | .error _ => do pure (.letStmt (← compileStmt e) .var (.ret (.var .zero)))
+      | .error _ =>
+        if h : τ.isResult then throw .effectInExpr
+        else do pure (.letStmt (hα := by simpa using h) (← compileStmt e) .var (.ret (.var .zero)))
     | .fail τ err => pure (.fail τ err)
     | .assert c => do pure (.assert (← compileCond c))
     | .scalarBinop op ty a b => do

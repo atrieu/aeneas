@@ -1291,13 +1291,13 @@ instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.List) 0 :=
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.List) 1 :=
   ⟨fun _ => List.Nil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.List) :=
-  ⟨fun _ => fun x alts => List.casesOn x alts.1 alts.2.1⟩
+  { elim := fun _ => fun x alts => List.casesOn x alts.1 alts.2.1 }
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 0 :=
   ⟨fun _ => fun a0 a1 a2 => AList.Cons a0 a1 a2⟩
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 1 :=
   ⟨fun _ => AList.Nil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.AList) :=
-  ⟨fun _ => fun x alts => AList.casesOn x alts.1 alts.2.1⟩
+  { elim := fun _ => fun x alts => AList.casesOn x alts.1 alts.2.1 }
 
 /-- The functions of the crate -/
 inductive FunName where

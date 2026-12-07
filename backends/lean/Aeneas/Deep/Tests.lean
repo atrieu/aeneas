@@ -2,11 +2,13 @@ module
 public import Aeneas.Deep.Basic
 public import Aeneas.Deep.Tactic
 public import Aeneas.Deep.IR
+public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Compile
 public import Aeneas.Deep.Tests.Shallow
 public meta import Aeneas.Std
 public meta import Aeneas.Deep.Basic
 public meta import Aeneas.Deep.IR
+public meta import Aeneas.Deep.Unchecked
 public meta import Aeneas.Deep.Compile
 public meta import Aeneas.Deep.Tests.Shallow
 public section
@@ -39,12 +41,13 @@ instance : TypeNames TypeName where
 
 instance : CtorFn TypeName (.crate .CList) 0 := ⟨fun _ => fun x tl => CList.CCons x tl⟩
 instance : CtorFn TypeName (.crate .CList) 1 := ⟨fun _ => CList.CNil⟩
-instance : ElimFn TypeName (.crate .CList) := ⟨fun _ => fun l alts => CList.casesOn l alts.1 alts.2.1⟩
+instance : ElimFn TypeName (.crate .CList) :=
+  { elim := fun _ => fun l alts => CList.casesOn l alts.1 alts.2.1 }
 
 instance : CtorFn TypeName (.crate .Pair) 0 := ⟨fun _ => fun x y => Pair.mk x y⟩
 instance : ProjFn TypeName (.crate .Pair) 0 := ⟨fun _ => fun p => p.x⟩
 instance : ProjFn TypeName (.crate .Pair) 1 := ⟨fun _ => fun p => p.y⟩
-instance : ElimFn TypeName (.crate .Pair) := ⟨fun _ => fun p alts => Pair.casesOn p alts.1⟩
+instance : ElimFn TypeName (.crate .Pair) := { elim := fun _ => fun p alts => Pair.casesOn p alts.1 }
 
 local notation "U32T" => Ty.scalar (ScalarTy.u UScalarTy.U32)
 local notation "I32T" => Ty.scalar (ScalarTy.i IScalarTy.I32)
@@ -567,6 +570,29 @@ example : (execOn arr_lit.deep (1#u32 ::ₑ 2#u32 ::ₑ .nil)).map (·.val) = so
 /-- The calls of a compiled body -/
 example : (Compile.compile sum.deep).toOption.map (fun s => s.calls.map (·.f)) =
     some [.crate .sum_loop] := by decide
+
+/-! ## The unchecked semantics
+
+`Stmt.execU` is the semantics the C printer renders: the checks removed, `+ - *` wrapping.
+On the runs where the model returns a value it agrees with `exec` (`Stmt.execU_of_exec`);
+where the model overflows, it wraps. -/
+
+open Compile in
+/-- The unchecked execution of the compiled body of `e` on `env` -/
+def execUOn {Γ : List (Ty TypeName)} {τ : Ty TypeName} (e : DeepExpr ⟨[], []⟩ Γ τ)
+    (env : Env TypeName ⟨[], []⟩ Γ) : Option (τ.value.denote ⟨[], []⟩) :=
+  (compile e).toOption.bind (fun s => s.execU env)
+
+example : execUOn mul2_add1.deep (3#u32 ::ₑ .nil) = some 7#u32 := by decide +kernel
+example : execUOn opt_or.deep (none ::ₑ 5#u32 ::ₑ .nil) = some 5#u32 := by decide +kernel
+example : (execUOn arr_incr.deep (Array.repeat 4#usize 0#u32 ::ₑ 1#usize ::ₑ .nil)).map (·.val) =
+    some [0#u32, 1#u32, 0#u32, 0#u32] := by native_decide
+/-- A loop: `loopU` is a partial fixpoint, evaluated by the compiled code -/
+example : execUOn sum.deep (4#u32 ::ₑ .nil) = some 12#u32 := by native_decide
+/-- `2 · 2³¹ + 1` overflows in the model (`reducesOn` is false); the unchecked execution
+wraps, as the C does -/
+example : ¬ reducesOn mul2_add1.deep (0x80000000#u32 ::ₑ .nil) 1#u32 := by native_decide
+example : execUOn mul2_add1.deep (0x80000000#u32 ::ₑ .nil) = some 1#u32 := by decide +kernel
 
 /-! ## Deep terms are inspectable: a trivial structural function -/
 

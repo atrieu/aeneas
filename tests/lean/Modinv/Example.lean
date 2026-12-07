@@ -58,6 +58,16 @@ theorem pow_mod_ir_correct {s} (h : Compile.compile pow_mod.deep = .ok s) (base 
     s.exec (base ::ₑ exp ::ₑ .nil) = pow_mod base exp := by
   rw [Compile.compile_correct pow_mod.deep s h, pow_mod.deep_eq]
 
+/-! The C printer renders the *unchecked* semantics of the IR (`Stmt.execU`: no overflow
+checks, no error codes). Its contract covers the runs on which the model returns a value,
+and `compile_execU` says that on such a run the unchecked execution returns that value: if
+`inv_mod a = ok v` (which a specification of `inv_mod` proves under its precondition), the
+C function `inv_mod` returns `v`. -/
+
+theorem inv_mod_c_correct {s} (h : Compile.compile inv_mod.deep = .ok s) (a v : U64)
+    (hv : inv_mod a = .ok v) : s.execU (a ::ₑ .nil) = some v :=
+  Compile.compile_execU inv_mod.deep s h _ v (by rw [← inv_mod.deep_eq]; exact hv)
+
 /-! ## 4. Sample values, by evaluation
 
 `3⁻¹ = 1431655764` modulo `P = 4294967291` (and `3 · 1431655764 ≡ 1`). The translated

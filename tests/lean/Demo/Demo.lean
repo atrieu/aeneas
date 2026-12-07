@@ -213,7 +213,7 @@ instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 0 :=
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.CList) 1 :=
   ⟨fun _ => CList.CNil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.CList) :=
-  ⟨fun _ => fun x alts => CList.casesOn x alts.1 alts.2.1⟩
+  { elim := fun _ => fun x alts => CList.casesOn x alts.1 alts.2.1 }
 
 /-- The functions of the crate -/
 inductive FunName where

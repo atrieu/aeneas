@@ -140,13 +140,13 @@ instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 1 :=
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Enum) 2 :=
   ⟨fun _ => Enum.V2⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Enum) :=
-  ⟨fun _ => fun x alts => Enum.casesOn x alts.1 alts.2.1 alts.2.2.1⟩
+  { elim := fun _ => fun x alts => Enum.casesOn x alts.1 alts.2.1 alts.2.2.1 }
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.SharedBool) 0 :=
   ⟨fun _ => fun a0 => SharedBool.mk a0⟩
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.SharedBool) 0 :=
   ⟨fun _ => fun x => x.value⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.SharedBool) :=
-  ⟨fun _ => fun x alts => SharedBool.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => SharedBool.casesOn x alts.1 }
 
 /-- The functions of the crate -/
 inductive FunName where

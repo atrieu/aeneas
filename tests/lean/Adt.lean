@@ -65,7 +65,7 @@ instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Struct) 0 :=
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Struct) 0 :=
   ⟨fun _ => fun x => x.len⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Struct) :=
-  ⟨fun _ => fun x alts => Struct.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => Struct.casesOn x alts.1 }
 
 /-- The functions of the crate -/
 inductive FunName where

@@ -201,8 +201,10 @@ mutual
         (e : IExpr N F G σ Γ α) (p : Pat N α Δ) (k : Stmt N F G σ (Δ ++ Γ) τ) :
         Stmt N F G σ Γ τ
     /-- `let p := s; k`, where `s` is a statement computing a value (an `if` or a
-    `switch` whose branches return) -/
-    | letStmt {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)}
+    `switch` whose branches return). The value is not a `Result` (`hα`): a statement of
+    `Result` type is sequenced by `bindStmt`, and the unchecked semantics of the IR
+    (`Stmt.execU`) relies on it. -/
+    | letStmt {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)} {hα : α.isResult = false}
         (s : Stmt N F G σ Γ α) (p : Pat N α Δ) (k : Stmt N F G σ (Δ ++ Γ) τ) :
         Stmt N F G σ Γ τ
     /-- `let p ← s; k`: the monadic bind of a fallible statement (a call, a checked

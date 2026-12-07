@@ -48,7 +48,7 @@ instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 0 :=
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.AList) 1 :=
   ⟨fun _ => AList.Nil⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.AList) :=
-  ⟨fun _ => fun x alts => AList.casesOn x alts.1 alts.2.1⟩
+  { elim := fun _ => fun x alts => AList.casesOn x alts.1 alts.2.1 }
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.Fraction) 0 :=
   ⟨fun _ => fun a0 a1 => Fraction.mk a0 a1⟩
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Fraction) 0 :=
@@ -56,7 +56,7 @@ instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Fraction) 0 :=
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.Fraction) 1 :=
   ⟨fun _ => fun x => x.divisor⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.Fraction) :=
-  ⟨fun _ => fun x alts => Fraction.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => Fraction.casesOn x alts.1 }
 instance : Aeneas.Deep.CtorFn TypeName (.crate TypeName.HashMap) 0 :=
   ⟨fun _ => fun a0 a1 a2 a3 a4 => HashMap.mk a0 a1 a2 a3 a4⟩
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 0 :=
@@ -70,7 +70,7 @@ instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 3 :=
 instance : Aeneas.Deep.ProjFn TypeName (.crate TypeName.HashMap) 4 :=
   ⟨fun _ => fun x => x.slots⟩
 instance : Aeneas.Deep.ElimFn TypeName (.crate TypeName.HashMap) :=
-  ⟨fun _ => fun x alts => HashMap.casesOn x alts.1⟩
+  { elim := fun _ => fun x alts => HashMap.casesOn x alts.1 }
 
 /-- The functions of the crate -/
 inductive FunName where

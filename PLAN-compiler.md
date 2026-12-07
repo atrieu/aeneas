@@ -198,28 +198,49 @@ Phase P can start as soon as phase B exists, before the proofs.
 
 ## 7. Phase P: the trusted C printer
 
-A small function from the IR to C text. What it decides, and therefore what is trusted:
+A small function from the IR to C text. Since P.4 it renders the *unchecked* semantics of
+the IR, `Stmt.execU` (`Aeneas/Deep/Unchecked.lean`), clause for clause. Its contract: on
+an environment where `s.execU env = some v`, the C function returns `v`. The checks of the
+model are not rendered: `execU` is `none` where the model fails (an overflow of the
+checked arithmetic wraps, an access out of bounds, an assertion and a failure are
+undefined), and the C computes anything there. Two verified theorems carry the contract
+back to the model: `Stmt.execU_of_exec` (a run of `exec` which is `ok v` is a run of
+`execU` which is `some v`) and `Compile.compile_execU` (with `compile_correct`: a run of
+the deep term, hence of the Rust model, which returns `v` is a run of the IR whose
+unchecked execution returns `v`). The specifications users prove about the model are of
+the shape "under the precondition, the model returns `v` and `v` satisfies the
+specification", so under the precondition the C returns that `v`. A panic of the Rust
+source is therefore a bug the proof excludes, never a way to validate an input: an input
+validation returns a value (`Option`, `Result`), which compiles as an ordinary ADT.
+
+What it decides, and therefore what is trusted:
 
 - **Types.** Scalars to `uint*_t`/`int*_t`/`size_t`, `Bool` to `bool`, generated ADTs to
   tagged unions (structs with a tag and a union of field structs), flattened tuples to
   separate variables or a struct, `Array α n` to a fixed C array inside a struct, `Vec α`
   and slices to a length plus a heap buffer. One C program per Aeneas target configuration
   (`x86_64` / `i686`), since `usize` and the translation itself differ.
-- **Calling convention.** `Result T` functions return an error code and write their value
-  to an out-parameter; `fail` returns the code; `assert` checks and returns it. Calls
-  propagate the code.
-- **Primitives.** A table from `PrimName` to C: `__builtin_add_overflow` and friends for
-  the checked operations, plain operators for wrapping and bit operations, explicit casts,
-  range checks for shifts and division.
+- **Calling convention.** A function returns its value (`Ty.value` of its type): a
+  `Result τ` function returns a `τ`, a `Result Unit` function a `unit_t`. Globals are
+  nullary functions.
+- **Primitives.** A table from `PrimName` to C, one rule per clause of `execU`: the
+  checked `+ - *` are computed in the unsigned type of the width and converted back (they
+  wrap, as `ScalarBinop.denoteU` says, and no signed overflow occurs in the C); `/ % << >>`,
+  the negation and the casts are C's (undefined exactly where the model fails); the
+  accesses read and write with no bounds check; `assert` is not rendered; `fail` is
+  `abort()`.
 - **Memory.** Value semantics by default: assignments of arrays and structs copy. The
   borrow-idiom lowering of phase C emits an explicit in-place update instruction whose IR
   semantics is still the functional update; the printer renders it in place, which is
   sound when the old value is dead afterwards, something Rust's ownership guarantees but
-  the IR does not record, so the printer applies a conservative liveness check and copies
-  otherwise.
-- **Differential testing.** For functions with test vectors (the RFC 7748 X25519 vectors
-  in the dalek fork, for instance), compile and run the C, and compare with the Lean
-  models evaluated on the same inputs. This is the check on the trusted part.
+  the IR does not record (a conservative liveness check, or a verified pass recording
+  ownership, is future work).
+- **Differential testing.** The harnesses run the C on inputs where the model returns a
+  value and compare with the Lean models evaluated on the same inputs (the failures of the
+  model are outside the contract, and asserted on the Lean side where wanted). For
+  functions with test vectors (the RFC 7748 X25519 vectors in the dalek fork, for
+  instance), the same, once their serialisation code compiles. This is the check on the
+  trusted part.
 
 ## 8. Phase A log
 
@@ -826,3 +847,59 @@ contracts), not in the library, so they need either a table of user-provided pri
 (as `externals` provides types) or a model in the library. Then `Clone for [T; N]` at
 concrete element types (17), `LookupTable::select` (functions with trait clauses, 34).
 
+### P.4 The unchecked printer and the unchecked semantics of the IR (2026-12-07)
+
+The printer no longer renders the checks of the model: no overflow checks, no bounds
+checks, no error codes, no out-parameters. The reasoning: the contract of the printer only
+needs to cover the runs on which the model returns a value (the specifications users
+prove are of that shape), the checks and the error plumbing were a third of the primitive
+table and most of the calling convention, and a second printer mode would have doubled
+the trusted surface instead of shrinking it. So there is one printer, unchecked, and the
+reasoning that dropping the checks is sound lives in Lean:
+
+- `Aeneas/Deep/Unchecked.lean`: `Ty.value` (the value type of a statement, `τ` for
+  `Result τ`), `Ty.toValue`/`Ty.ofValue`, `ScalarBinop.denoteU` (`+ - *` wrap, the others
+  through `Option.ofResult`; `denoteU_of_denote` from the library's `*_equiv` lemmas and
+  the bit-vector field), `loopU` (a `partial_fixpoint` in `Option`), `Stmt.execU` (the
+  clauses of `exec` with the checks removed, into `Option`) and the theorem
+  `Stmt.execU_of_exec : Ty.toValue (s.exec env) = some v → s.execU env = some v`, by the
+  same strong induction on `sizeOf` as `compile_correct`. The loop case is
+  `loopU_of_loop`, a fixpoint induction on `Std.loop` (`Std.loop.fixpoint_induct`) whose
+  admissibility comes from the chain lemma `ITree.csup_ret_mem` (wrapped as
+  `Result.csup_ok_mem` in `Primitives.lean`, where `Result` is transparent) and needs
+  `import all Init.Internal.Order.Basic` (`admissible` is not exposed). The `switch` case
+  needs a law about the eliminators: `ElimFn.elim_map` (naturality in the result type,
+  `elim x (Alts.map f alts) = f (elim x alts)`), a new field of the class with the default
+  proof `cases x <;> rfl`, which every generated instance gets (the OCaml now prints the
+  instances as structure instances, `{ elim := … }`, since the anonymous constructor does
+  not fill defaults; the eight test crates with eliminators and the dalek fork were
+  regenerated). Naturality alone gives the pointwise relation of the alternatives under
+  the two semantics by instantiating the result type at `Prop` (`elim_rel`).
+- `Compile.compile_execU` (in `CompileCorrect.lean`): `compile e = ok s → e.denote env =
+  ok v → s.execU env = some v`.
+- `IR.lean`: `letStmt` carries `hα : α.isResult = false` (the compiler supplies it; a
+  `let` of a `Result` value computed by a statement is `effectInExpr`), so that `execU`
+  binds plain values; `Ty.isResult` moved to `Basic.lean`.
+- `CPrint.lean`: `Dest` is `ret | declare | assign | discard` (a declaration settled to an
+  assignment before `if`/`switch`/`loop`); functions return their value (`cType τ.value`);
+  calls and globals are expressions; `scalarBinop` prints `uncheckedOp` (`(T)((U)a + (U)b)`,
+  the arithmetic done in the unsigned type of the width so that the C has no signed
+  overflow, which is undefined behaviour); `neg` is `(T)(-(U)a)`; `assert` prints nothing;
+  `fail` prints `abort()`; the accesses have no bounds check; `realloc` failure aborts;
+  the error enum and `errCode` are gone. The header of the file states the contract.
+- The harnesses check the runs on which the model returns a value only (the error-code
+  checks were dropped; `Tests.lean` asserts the model's overflow and the wrapping of
+  `execU` on the Lean side).
+
+**Numbers.** Hand-written harness: 35 checks pass. Loops harness: 9. Modinv: 8 (plus the
+end-to-end theorem `inv_mod_c_correct` in `Modinv/Example.lean`). Dalek (fork regenerated with the new instances, rebuilt in 3.5 min): the compiler covers
+1,347 of the 1,912 deep terms as before, the printer prints the same 1,291 instances, and
+the C shrinks from 41,000 to 22,500 lines (no error plumbing); clang compiles it with
+`-Wall` without a warning.
+The proof side: `Unchecked.lean` is about 400 lines; `CPrint.lean` lost 80 lines.
+
+**Design rule for Rust authors.** A panic is a bug the proof excludes; input validation
+returns a value (`Option`, `Result`), which compiles as an ordinary ADT.
+
+**Next.** A liveness or ownership argument for the in-place updates (the one remaining
+informal step of the printer), the `subtle` primitives, Rust's `Result` as a builtin type.

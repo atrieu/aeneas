@@ -602,7 +602,7 @@ let type_decl_variants_fields (decl : type_decl) : field list list =
       instance : Aeneas.Deep.CtorFn TypeName TypeName.Foo 0 := ⟨fun _ => fun a0 a1 => Foo.Cons a0 a1⟩
       ...
       instance : Aeneas.Deep.ElimFn TypeName TypeName.Foo :=
-        ⟨fun _ => fun x alts => Foo.casesOn x alts.1 alts.2.1⟩
+        { elim := fun _ => fun x alts => Foo.casesOn x alts.1 alts.2.1 }
     ]}
     The closed world contains all the type declarations (local, builtin and
     opaque) except the tuple structs (which are tuples) and the types with trait
@@ -794,14 +794,20 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
         let span = info.decl.item_meta.span in
         let name = ctx_get_type (Some span) (TAdtId id) ctx in
         let variants = type_decl_variants_fields info.decl in
-        let print_instance (cls : string) (args : string) (body : string) =
+        (* [ElimFn] has a law with a default proof: the instance must be a
+           structure instance for the default to apply *)
+        let print_instance ?(field : string option) (cls : string)
+            (args : string) (body : string) =
           F.pp_print_break fmt 0 0;
           F.pp_open_hovbox fmt ctx.indent_incr;
           F.pp_print_string fmt
             ("instance : " ^ deep_prefix ^ cls ^ " " ^ type_name_enum ^ " "
            ^ info.ref ^ args ^ " :=");
           F.pp_print_space fmt ();
-          F.pp_print_string fmt ("⟨fun _ => " ^ body ^ "⟩");
+          (match field with
+          | None -> F.pp_print_string fmt ("⟨fun _ => " ^ body ^ "⟩")
+          | Some f ->
+              F.pp_print_string fmt ("{ " ^ f ^ " := fun _ => " ^ body ^ " }"));
           F.pp_close_box fmt ()
         in
         (* Constructors *)
@@ -842,7 +848,7 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
               "alts" ^ String.concat "" (List.init i (fun _ -> ".2")) ^ ".1")
             variants
         in
-        print_instance "ElimFn" ""
+        print_instance ~field:"elim" "ElimFn" ""
           ("fun x alts => " ^ name ^ ".casesOn x " ^ String.concat " " alts)))
     infos;
   F.pp_print_break fmt 0 0;
