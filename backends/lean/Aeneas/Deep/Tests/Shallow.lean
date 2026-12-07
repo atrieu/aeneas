@@ -200,6 +200,15 @@ def slice_iter_next (it : core.slice.iter.Iter Std.U32) :
     Result (Option Std.U32 × core.slice.iter.Iter Std.U32) :=
   core.slice.iter.IteratorSliceIter.next it
 
+/-- `Ord::cmp` on `i8` -/
+def cmp_i8 (a b : Std.I8) : Ordering := core.cmp.impls.OrdI8.cmp a b
+
+/-- The mutable slice of an array: `a.as_mut_slice()[0] = x` -/
+def arr_slice_set (a : Array Std.U32 4#usize) (x : Std.U32) : Result (Array Std.U32 4#usize) := do
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut a)
+  let s1 ← Slice.update s 0#usize x
+  ok (to_slice_mut_back s1)
+
 /-- A borrow whose backward function escapes: not in the fragment of the compiler -/
 def arr_borrow (a : Array Std.U32 4#usize) (i : Std.Usize) :
     Result (Std.U32 × (Std.U32 → Array Std.U32 4#usize)) :=

@@ -36,6 +36,9 @@ int main(void) {
         "arr_incr: element 1 incremented, original untouched");
   rc = arr_incr(a, 4, &b);            CHECK(rc == AENEAS_ARRAY_OUT_OF_BOUNDS, "arr_incr out of bounds");
   rc = arr_get(b, 1, &u);             CHECK(rc == 0 && u == 1, "arr_get");
+  rc = arr_slice_set(a, 9, &b);
+  CHECK(rc == 0 && b.data[0] == 9 && b.data[1] == 0 && a.data[0] == 0, "arr_slice_set: element 0 set through the mutable slice, original untouched");
+  CHECK(cmp_i8(-3, 2).tag == 0 && cmp_i8(5, 5).tag == 1 && cmp_i8(7, -1).tag == 2, "cmp_i8: lt, eq, gt");
   uint32_t buf[3] = { 1, 2, 3 };
   vec__u32 v = { buf, 3, 3 }, w;
   rc = vec_set(v, 2, 9, &w);          CHECK(rc == 0 && w.ptr[2] == 9 && w.len == 3, "vec_set in place");

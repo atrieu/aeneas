@@ -203,6 +203,7 @@ let prim_table : (string * string) list =
     ( "SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter",
       ".arrayIntoIter" );
     ("core.slice.iter.IteratorSliceIter.next", ".sliceIterNext");
+    ("core.cmp.impls.OrdI8.cmp", ".cmpI8");
   ]
 
 (** A primitive modelled at fixed trait instances ([Vec::index] at a [usize]
@@ -327,6 +328,16 @@ type closed_fun_info = {
     information (see {!regular_fun_id}), computed by {!extract_closed_world} *)
 let fun_world : (int * (int * bool) option, closed_fun_info) Hashtbl.t =
   Hashtbl.create 64
+
+(** Is this function the builtin with this extraction name? *)
+let is_builtin_fun (ctx : extraction_ctx) (fid : FunDeclId.id) (name : string) :
+    bool =
+  match FunDeclId.Map.find_opt fid ctx.trans_funs with
+  | Some tr -> (
+      match tr.f.builtin_info with
+      | Some bi -> bi.extract_name = name
+      | None -> false)
+  | None -> false
 
 (** Is a call at the trait instances its primitive requires (if any)? *)
 let prim_impl_matches (span : Meta.span) (ctx : extraction_ctx)
@@ -2171,6 +2182,34 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
             extract_deep_call span ctx tenv fresh env fmt info.fun_ref targs
               generics.const_generics isig.inputs isig.output args
       | _ -> eta_leaf q)
+  | ( Qualif { id = FunOrOp (Fun (Pure ToResult)); _ },
+      [
+        {
+          e =
+            App
+              ( {
+                  e =
+                    Qualif
+                      {
+                        id = FunOrOp (Fun (FromLlbc (FunId fid, None)));
+                        generics = { types = [ t ]; const_generics = [ n ]; _ };
+                      };
+                  _;
+                },
+                a );
+          _;
+        };
+      ] )
+    when is_builtin_fun ctx fid "Array.to_slice_mut" ->
+      (* [lift (Array.to_slice_mut a)] ([as_mut_slice], a pure pair lifted into
+         [Result]): a single primitive, so that the compiler recognises the
+         borrow idiom *)
+      let container = mk_array_or_slice_ty Array t [ n ] in
+      let slice = mk_array_or_slice_ty Slice t [] in
+      extract_deep_call span ctx tenv fresh env fmt "(.prim .arrayToSliceMut)"
+        [ t ] [ n ] [ container ]
+        (mk_result_ty (mk_simpl_tuple_ty [ slice; mk_arrow slice container ]))
+        [ a ]
   | ( Qualif
         { id = FunOrOp (Fun (Pure ToResult)); generics = { types = [ t ]; _ } },
       [ _ ] ) ->
