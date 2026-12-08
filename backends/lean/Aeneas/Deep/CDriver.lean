@@ -129,8 +129,24 @@ meta def packageDeepTerms (terms : Array (Name × String)) : TermElabM Packaged 
   let args ← deepTypeArgs terms[0]!.1
   unless args.size == 9 do throwError "unexpected type of {terms[0]!.1}"
   let (N, F, G, instN) := (args[0]!, args[1]!, args[2]!, args[3]!)
-  let dF ← mkAppOptM ``CPrint.dummyFunNames #[F, N, instN]
-  let dG ← mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
+  -- the function and global tables of the crate: the crate's instances when they are
+  -- computable (the L compiler reads the signatures of the callees from them), the dummy
+  -- instances otherwise (a crate with axiomatized externals; the C printer reads the
+  -- signatures from the call nodes)
+  let realInst (cls : Name) (a b : Lean.Expr) : TermElabM (Option Lean.Expr) := do
+    try
+      let inst ← synthInstance (← mkAppOptM cls #[a, b, instN])
+      let inst ← instantiateMVars inst
+      let some c := inst.getAppFn.constName? | return none
+      if isNoncomputable (← getEnv) c then return none
+      return some inst
+    catch _ => return none
+  let dF ← match ← realInst ``Aeneas.Deep.FunNames F N with
+    | some i => pure i
+    | none => mkAppOptM ``CPrint.dummyFunNames #[F, N, instN]
+  let dG ← match ← realInst ``Aeneas.Deep.GlobalNames G N with
+    | some i => pure i
+    | none => mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
   let anyTy := mkAppN (Lean.mkConst ``CPrint.AnyDeep) #[N, F, G, instN, dF, dG]
   let mut elems := #[]
   let mut skipped := #[]
