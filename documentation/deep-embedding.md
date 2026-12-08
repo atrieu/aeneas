@@ -477,8 +477,11 @@ pointer to a local) and containers of containers. A refused body is reported as
 A complete example, from the Rust source to the C run against Lean's values, is the test
 crate `Modinv` (`tests/src/modinv.rs`, a modular inversion by Fermat's little theorem):
 `tests/lean/Modinv/Example.lean` walks through the deep terms, the compilation, the
-end-to-end theorem and the sample values, `Modinv/GenC.lean` prints the C and
-`Modinv/C/run.sh` runs it against the harness.
+end-to-end theorems (`inv_mod_c_correct` for the IR and the C, `inv_mod_l_correct` for
+the L function, by `fn_correct`) and the sample values, `Modinv/GenC.lean` prints the C
+and `Modinv/C/run.sh` runs it against the harness; `Modinv/GenL.lean` prints the L
+program (`build/examples/modinv.l`, all six functions, which the vendored interpreter
+runs).
 
 The printer is checked by differential testing: `Aeneas/Deep/Tests/C/run.sh` generates
 the C of the hand-written terms of `Tests.lean`, compiles it with `harness.c` and runs the

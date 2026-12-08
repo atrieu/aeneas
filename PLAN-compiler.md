@@ -1535,8 +1535,17 @@ the crate: on dalek the crate tables are noncomputable, the driver casts the ter
 dummy `FunNames`/`GlobalNames` instances (see P.2), and `checkSig` compares the call
 nodes' descriptors with the dummy signatures (`unit`). The C printer reads the
 signatures from the call nodes; the L compiler cannot (the theorem needs the callee's
-own layouts), so these are an artifact of the trial's setup, not refusals of the
-compiler: a crate with computable tables (the test crates) checks them.
+own layouts). The driver (`CDriver.packageDeepTerms`) now uses the crate's own
+`FunNames`/`GlobalNames` instances when they are computable and the dummies otherwise,
+so a crate with computable tables goes through: the modular inversion example
+(`tests/lean/Modinv/GenL.lean`, `build/examples/modinv.l`) compiles 6/6 functions to L
+(`inv_mod`, `mul_mod`, `pow_mod`, the loop and its body, the constant `P`), and the
+vendored interpreter on `inv_mod` of 3, 5, 7, 123456789 and 4294967290 returns the
+values of the Lean model. `Modinv/Example.lean` (section 5) instantiates `fn_correct` on
+`inv_mod` (`inv_mod_l_correct`): under `DivOK`, `std` and `callees`, if `inv_mod a = ok v`
+then some fuel runs the L function `inv_mod` on the word of `a` to the word of `v`, memory
+unchanged; the layouts are discharged by `rfl`. Dalek's tables stay noncomputable, so its
+48 remain.
 
 **Next.** L.4: the arena with value semantics (arrays and slices, dalek's field
 arithmetic); prove `DivOK` for `udiv`/`urem` (long division loops); automate `hcal`
