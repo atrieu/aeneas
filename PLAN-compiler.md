@@ -1427,3 +1427,118 @@ is not executable: a definition bounded by it is `noncomputable`.
 **Next.** L.3: the statement theorem (locals, `letVal`/`letStmt`, `ite`, `switch` with
 the pointwise relation, loops by `loopU.partial_correctness`, the calls with the callee
 hypotheses) and the crate theorem; look at the 48 descriptor refusals on dalek.
+
+### L.3 The statement theorem and the crate theorem (2026-12-08)
+
+The expression theorem generalised to the expressions which hoist statements, the
+statement theorem (locals, bindings, conditionals, `switch`, loops, calls, the checked
+scalar operations), the function theorem through `L.run` and the crate theorem over a
+dependency order, in five new modules (≈ 4,800 lines, no `sorry`):
+`Aeneas/Deep/CompileLRun.lean` (runs of the compiled statements), `CompileLExpr.lean`
+(the expression theorem, moved out of `CompileLCorrect.lean`, which keeps the
+representation and its lemmas), `CompileLOps.lean` (the words of the checked
+operations), `CompileLStmt.lean` (the statement theorem), `CompileLCrate.lean` (the
+function and crate theorems).
+
+**Runs (`CompileLRun.lean`).** `RunsTo p ss s₀ sig s₁ := ∃ n, (exec p n (seqOf ss)).run s₀
+= .ok (sig, s₁)` (fuel is existential; the composition lemmas `RunsTo.cons/append/
+cons_exit/append_exit` combine fuels through con-agua's `exec_le`); `Frame n s₀ s₁` (the
+memory unchanged, the locals below `n` unchanged); `readsIn ctx lo hi e` (an expression
+reads only the locals of the context or the fresh range `[lo, hi)`, so that a hoisted
+value survives the statements hoisted after it, `pval_frame`); the statements the
+compiler emits (`exec_set/ret/ite/abort/call`, `RunsTo.sets`: distinct locals set to pure
+values which do not read them). `callFn_of/ok`, `lookupFn_of/ok`, `invoke_of_run` connect
+`L.run` (a callee specification stated on `run`) to the caller's state.
+
+**The expression theorem, general (`CompileLExpr.lean`).** `IExpr.simple` is gone:
+`ExprRes W₀ R C prog st ctx v ws` states that the state grew (`StOK`), the values are pure
+and read the context or the fresh locals, and from any state related to the environment
+(`CtxRel`, the type binder now explicit) the hoisted statements run (`Frame st.next`) and
+the values evaluate to `ws env`. The induction is over all states (the hypotheses
+`st.resolve = subst R C`, `st.resolveC = substCArg C`, `CtxBelow ctx st.next` inside the
+statement); the L.2 cases port through four combinators (`ExprRes.pure/congr/map/seq2`,
+`CondRes.of1/of2/map`), and the new cases are `ite` (`ExprRes.ite`: the branch taken
+stores its value in fresh locals, `RunsTo.ite_true/false`), `call` of a crate function
+and `global` (`ExprRes.call`: the callee by its specification `CalleeOK`, then
+`setLocs`). The callees are a predicate on the IR, `IExpr.callees W₀ R C prog`: at every
+pure call site the program's function named `instName R C base targs cargs` computes, on
+the words of any arguments, the words of the model `callImpl` (the implementation of
+the instance on the cast arguments, `IExpr.denote_call`); `IExpr.std` now descends into
+`ite` and the calls.
+
+**The statement theorem (`CompileLStmt.lean`).** The destinations: `DestRes prog st d ss s₀
+ws` (returned with `.ret ws`; stored in the locals of `d`, the others below the state
+unchanged; or discarded with a frame), `DestOK ctx st l d` (the locals of a destination
+are distinct, as many as the layout's slots, below the state and outside the context),
+`yield_ok`, `DestRes.after/mono/ite_true/ite_false`. `StmtRes st ctx d ss st' l val`:
+whenever the unchecked semantics returns (`val env = some v`), the statements run to the
+destination with `words W l τ.value v`. The theorem `stmt_correct` (strong induction on
+the size, `StmtP`/`BranchesP`) for `s.std`, `s.callees W₀ R C prog` (a fallible call:
+`CalleeOKR` on the runs of the model which return, `callImplR`; a global: `globalImplR`)
+and `DivOK prog` (the division routines compute `a / b` and `a % b` on a non-zero
+divisor, assumed in L.3). The cases: `pure` (the compiler now refuses a pure expression
+in `Result`, which has no layout), `ret`, `letVal` (the compiler now computes the layout
+of the bound value: its variables are related to their locals, `bindPat_ctx`, by the
+mutual recursor of `Pat`/`Pats`, with `CtxRel_cons/append/fields`), `letStmt`/`bindStmt`
+(the inner statement to fresh locals), `call` (`.crate` through `ExprRes.callR`; `lift`
+passes its argument through: the abstract `lift_model` eliminates the casts by `subst`),
+`global`, `scalarBinop` (the checked operations: `scalarWord_sub/mul/shl/shr_u/shr_i/
+div/rem`, the compiler now checks the width of the shift amount's type too) and `neg`
+(`scalarWord_neg`: `IScalar.neg` had to be `@[expose]`d), `assert`, `ite`, `switch`
+(the layout is computed before the scrutinee; `checkShape` now also bounds the number
+of variants by `2^64`, the tags being words; the dispatch is a chain of `ite` on the tag,
+`BranchesP`: the `k`-th branch runs when the tag is `i + k` and its field locals hold the
+fields; the relation of the words of the scrutinee to the branch taken is the naturality
+of the eliminator, `elim_rel` with `alts_rel_gen`: a generic lemma over lists of types,
+where `subst` eliminates the cast of the shape, and `Alts.get`/`get_getV`/`apply_heq` to
+reach `getV_alts`), `loop` (`loop_run` by `loopU.partial_correctness` with a motive over
+L states: the loop locals hold the words of the state, one iteration is the body, the
+tag test, the update `sets` or the exit `yield … ++ [brk]`, `DestRes.while_cont_iter/
+while_done` on con-agua's `while` through `exec_while_cont/brk/ret`; the compiler now
+computes the layouts of the state and of the result before the initial expression, and
+the update is a `sets`). Parameters of unrepresentable types are fine: `CtxRel` is
+conditional on the layout, and every use of a variable requires it.
+
+**The function and crate theorems (`CompileLCrate.lean`).** `compileFn` builds the
+context of the parameters as slices of the first locals (`paramCtx` with `fieldLocals`,
+the same lists as before): `fn_correct` composes `compile_correct` (the checked
+semantics of the IR is the denotation of the term), `Stmt.execU_of_exec_ok`,
+`stmt_correct` with the frame `Locals.init` holding the words of the arguments
+(`CtxRel_fields`, `range_map_init`) and `callFn_of`/`lookupFn_of` into `CalleeOKR W₀ R C
+prog name (fun xs => e.denote xs)`. `crate_correct`: for instances (`Inst`: name,
+arguments, signature, term at `W₀.instW R C`) listed in an order where the callees of
+each precede it and compiled into the program (`InstOK`), every instance is correct,
+provided the callees of each follow from the theorems of the earlier ones (`hcal`, which
+the user discharges with the denotation theorems of the crate: the model of a call site
+is the denotation of the instance called).
+
+**Lessons.** A section variable `(R C)` makes `StOK.res R C h hres`: declare such
+helpers with their own implicits. `cases h` on `ok (a, st₂) = ok (ss, st')` substitutes
+`st₂` away: refer to `st'` after. `obtain ⟨rfl, _⟩ := he` with `he : tagged = decide …`
+eliminates the name: keep the equation. `words` on `.cf` yields `(0 :: ws) ++ zeros`
+(`List.cons_append` before `List.cons.injEq`). `omega` does not see through a lambda
+application `(fun env => …) env` nor an unreduced projection: `beta_reduce`/`show`
+first. `bv_decide` needs the shift bound as `t.ult (ofNat w) = true`, not `t.toNat < w`;
+unsigned division is too heavy for it at 32 bits (`toNat` reasoning instead). A
+`▸` whose expected type reduces (`Alts (l :: L) B` to a product) fails: state the lemma
+over variables and `subst`. The `induction` of a subst-ed variable renames the
+generalised hypotheses in context order.
+
+**Validation.** `lake build Aeneas.Deep` (3,439 jobs, the 13 guards of `Tests/L.lean`
+pass); `tests/lean` builds; dalek (`pipeline-L2.sh`, unchanged results): C
+1,381/1,949 terms compile and 1,282/1,582 instances print (22,351 lines, clang-clean,
+9 ownership refusals); L 19/1,582 closed functions (1,090 need arrays, 127 unrepresentable
+ADTs, 48 descriptor refusals: 26 "the descriptors differ" on the `Result` output of a
+`Stmt.call` and 22 on the number of descriptors). The 48 are the 26 `Default::default`
+instances and the field constants of both backends, whose bodies call functions of
+the crate: on dalek the crate tables are noncomputable, the driver casts the terms to
+dummy `FunNames`/`GlobalNames` instances (see P.2), and `checkSig` compares the call
+nodes' descriptors with the dummy signatures (`unit`). The C printer reads the
+signatures from the call nodes; the L compiler cannot (the theorem needs the callee's
+own layouts), so these are an artifact of the trial's setup, not refusals of the
+compiler: a crate with computable tables (the test crates) checks them.
+
+**Next.** L.4: the arena with value semantics (arrays and slices, dalek's field
+arithmetic); prove `DivOK` for `udiv`/`urem` (long division loops); automate `hcal`
+(the call sites' models from the denotation theorems and the resolved instance names);
+recursion (L.5).

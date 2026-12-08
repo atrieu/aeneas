@@ -523,20 +523,41 @@ function otherwise.
 (by recursion on the layout `l`; an ADT goes through the eliminator table of its type,
 `TypeNames.elim?`; `W : WEnv` is a type environment with the words of its type
 parameters, instantiated along the type arguments of an instance as the compiler
-substitutes them), and proves the lemmas it needs: the words at an instance are the
+substitutes them), and proves the lemmas on it: the words at an instance are the
 words of the substituted descriptor at the base (`words_subst`), the words have the size
-of the layout (`words_length`), and the expression theorem `expr_correct`: for a simple
-expression (no conditional, call, global, closure or array, whose comparisons are at
-scalars, booleans or characters with the standard instances), the L expressions the
-compiler produces are pure, hoist no statement, leave the state unchanged and evaluate,
-in locals holding the words of the environment, to the words of the value of the
-expression. `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the
-value of a load-free expression as a function of the locals) and the scalar lemmas: the
-word of a scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of
-the IR on scalars are the operations of L on the words followed by the compiler's
-normalisation (mask or sign extension), decided by `bv_decide` at the widths 8, 16, 32 and
-64 (`usize` on a 64-bit platform, the hypothesis `System.Platform.numBits = 64` of the
-theorems). The statements, the loops and the calls are phase L.3.
+of the layout (`words_length`), the cases of the expression theorem on the nodes of the
+IR. `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of
+a load-free expression as a function of the locals) and the scalar lemmas: the word of a
+scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of the IR
+on scalars are the operations of L on the words followed by the compiler's normalisation
+(mask or sign extension), decided by `bv_decide` at the widths 8, 16, 32 and 64 (`usize`
+on a 64-bit platform, the hypothesis `System.Platform.numBits = 64` of the theorems);
+`CompileLOps.lean` adds the checked operations (the wrapping arithmetic, the shifts, the
+unsigned divisions as calls of the division routines, the negation).
+
+The theorems are about runs of L with some fuel (`CompileLRun.lean`: `RunsTo`, the
+frame of a run, the locals an expression reads, the statements the compiler emits). The
+expression theorem (`CompileLExpr.lean`, `expr_correct`): the statements and expressions
+compiled from an expression of the IR run, from a state whose locals hold the words of
+the environment (`CtxRel`), to a state whose locals below the compiler's state are
+unchanged, in which the expressions evaluate to the words of the value; the callees of
+the pure calls and the globals are assumed correct (`IExpr.callees`), the comparisons are
+at scalars, booleans or characters with the standard instances (`IExpr.std`). The
+statement theorem (`CompileLStmt.lean`, `stmt_correct`): the statements compiled from a
+statement of the IR run to their destination (returned, stored in locals, or discarded)
+with the words of the value whenever the unchecked semantics `Stmt.execU` returns one;
+the callees of the fallible calls and the globals are assumed correct (`Stmt.callees`),
+as are the division routines (`DivOK`); loops go through `loopU.partial_correctness`,
+a `switch` through the naturality of the eliminator of the scrutinee's type. The
+function theorem (`CompileLCrate.lean`, `fn_correct`): a function of the program
+compiled from the deep term of an instance computes, on the words of its arguments, the
+words of the result of the term whenever it returns, leaving the memory as it is
+(`CalleeOKR`); and the crate theorem (`crate_correct`): the instances of a program in an
+order where the callees of each precede it are all correct, provided the callees of
+each follow from the theorems of the earlier ones, which the user discharges with the
+denotation theorems of the crate (the model of a call site is the denotation of the
+instance called). Arrays, slices, recursion and the division routines' proofs are
+later phases.
 
 ## Performance
 
