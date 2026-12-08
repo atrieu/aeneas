@@ -11,6 +11,11 @@ public import Aeneas.Deep.CPrint
 public import Aeneas.Deep.LPrint
 public import Aeneas.Deep.CompileLScalars
 public import Aeneas.Deep.CompileLCorrect
+public import Aeneas.Deep.CompileLRun
+public import Aeneas.Deep.CompileLExpr
+public import Aeneas.Deep.CompileLOps
+public import Aeneas.Deep.CompileLStmt
+public import Aeneas.Deep.CompileLCrate
 public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics
 public import Aeneas.Deep.L.Ser

@@ -98,9 +98,11 @@ together with the IR (`IR.lean`), the verified compiler to it (`Compile.lean`,
 (`Unchecked.lean`, `Stmt.execU` and `Stmt.execU_of_exec`), the ownership discipline of
 the views the printer enforces (`Own.lean`), the compiler to con-agua's L
 (`CompileL.lean`, its text form `LPrint.lean`, `#deep_l`, the vendored L in `L/`) with its
-correctness proof (`CompileLScalars.lean`: the pure fragment of L and the scalar lemmas by
-`bv_decide`; `CompileLCorrect.lean`: the word representation `words`, its lemmas and the
-expression theorem `expr_correct`), the coverage report
+correctness proof (`CompileLScalars.lean`/`CompileLOps.lean`: the pure fragment of L
+and the scalar lemmas by `bv_decide`; `CompileLCorrect.lean`: the word representation
+`words` and its lemmas; `CompileLRun.lean`: runs of L; `CompileLExpr.lean`,
+`CompileLStmt.lean`, `CompileLCrate.lean`: the expression, statement, function and crate
+theorems), the coverage report
 (`Report.lean`, `#deep_report`) and the trusted C printer (`CPrint.lean`, `#deep_c` in
 `CDriver.lean`, differential test `Tests/C/run.sh`): a new AST node needs a case in the
 compiler and in its proof (one tactic macro per node), and a new IR statement a clause in

@@ -325,7 +325,8 @@ def checkSig (st : St N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg
 /-- The shape of a `switch` agrees with the variants of the type -/
 def checkShape (st : St N) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) :
     List (List (Ty N)) → Nat → E Unit
-  | [], v => if v == (TypeRef.variants T).length then pure () else throw "the shape differs"
+  | [], v =>
+    if v == (TypeRef.variants T).length ∧ v < 2 ^ 64 then pure () else throw "the shape differs"
   | Δ :: shape, v => do
     let (targs', cargs') := resolveArgs st targs cargs
     checkTys st Δ (fieldsOf T targs' cargs' v)
@@ -466,7 +467,9 @@ mutual
       pure { stmts := ss, vals := vars ls, st }
     | .call f targs cargs inputs output _ _ args => do
       checkSig st f targs cargs inputs output
-      call (← exprs st ctx args) f targs cargs output
+      match f with
+      | .crate _ => call (← exprs st ctx args) f targs cargs output
+      | .prim _ => throw "a primitive as a pure call"
     | .continue_ _ β e => do
       let v ← expr st ctx e
       pure { v with vals := word 0 :: v.vals ++ List.replicate (← slots st.resolve β) (word 0) }
@@ -569,15 +572,28 @@ mutual
   termination_by structural ps => ps
 end
 
+/-- The fields of a variant, as slices of the locals `ls` of the scrutinee: the first at
+`off`, each of the `sizes` -/
+def fieldLocals (ls : List Nat) (off : Nat) : List Nat → List (List Nat)
+  | [] => []
+  | n :: sizes => (ls.drop off).take n :: fieldLocals ls (off + n) sizes
+
 mutual
   /-- The statements of a statement of the IR, its value going to `d` -/
   def stmt {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (d : Dest) :
       Stmt N F G σ Γ τ → E (List L.Stmt × St N)
-    | .pure e | .ret e => do
+    | .pure (τ := τ) e => do
+      -- a `Result`-typed pure expression would be a value without a layout
+      if τ.isResult then throw "a pure expression in Result"
+      let v ← expr st ctx e
+      pure (v.stmts ++ yield d v.vals, v.st)
+    | .ret e => do
       let v ← expr st ctx e
       pure (v.stmts ++ yield d v.vals, v.st)
     | .fail _ _ => pure ([.abort (word 0)], st)
-    | .letVal e p k => do
+    | .letVal (α := α) e p k => do
+      -- the bound value has a layout (its variables are related to their locals)
+      let _ ← slots st.resolve α
       let v ← expr st ctx e
       let (ss, ls, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p ls
@@ -602,6 +618,7 @@ mutual
       pure (ss ++ yield d (vars ls), st)
     | .scalarBinop op ty a b => do
       check64 ty
+      check64 (op.rhsTy ty)
       let va ← expr st ctx a
       let vb ← expr va.st ctx b
       let (a, b, st, ss) ← two va vb
@@ -623,20 +640,20 @@ mutual
       pure (ss ++ [.ite c (seqOf st') (seqOf se)], st)
     | .switch T (inst := _) targs cargs shape _ scrut brs => do
       checkShape st T targs cargs shape 0
+      let (tagged, vs) ← adtLayout st.resolve T targs cargs
       let v ← expr st ctx scrut
       let (ss, ls, st) := materialize v.st v.vals
-      let (tagged, vs) ← adtLayout st.resolve T targs cargs
       let (sb, st) ← branches st ctx d tagged vs ls 0 brs
       pure (v.stmts ++ ss ++ sb, st)
     | .loop (α := α) (β := β) p init body => do
+      let na ← slots st.resolve α
+      let nb ← slots st.resolve β
       let v ← expr st ctx init
       let (ss, stl, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p stl
-      let na ← slots st.resolve α
-      let nb ← slots st.resolve β
       let (cf, st) := fresh st (1 + na + nb)
       let (sb, st) ← stmt st (vs ++ ctx) (.locals cf) body
-      let update := (stl.zip ((cf.drop 1).take na)).map fun (l, c) => L.Stmt.set l (.var c)
+      let update := sets stl (vars ((cf.drop 1).take na))
       let done := yield d (vars (cf.drop (1 + na))) ++ [.brk]
       let w : L.Stmt := .while (.cmp .eq (word 0) (word 0))
         (seqOf (sb ++ [.ite (.cmp .eq (.var cf.head!) (word 0)) (seqOf update) (seqOf done)]))
@@ -652,13 +669,7 @@ mutual
     | .nil => pure ([], st)
     | .cons b bs => do
       let (off, sizes) := variantOffset tagged vs i
-      -- the fields of the variant, as locals of the scrutinee
-      let mut fs : List (List Nat) := []
-      let mut pos := off
-      for n in sizes do
-        fs := fs ++ [(ls.drop pos).take n]
-        pos := pos + n
-      let (sb, st) ← stmt st (fs ++ ctx) d b
+      let (sb, st) ← stmt st (fieldLocals ls off sizes ++ ctx) d b
       if tagged then
         let (rest, st) ← branches st ctx d tagged vs ls (i + 1) bs
         pure ([.ite (.cmp .eq (.var ls.head!) (word i)) (seqOf sb) (seqOf rest)], st)
@@ -666,15 +677,16 @@ mutual
   termination_by structural brs => brs
 end
 
+/-- The context of the parameters of a function: the first locals, the slots of each
+parameter in order; and their number -/
+def paramCtx (resolve : Ty N → Ty N) (Γ : List (Ty N)) : E (Ctx × Nat) := do
+  let ls ← mapE (layout resolve) Γ
+  pure (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size), Layout.sizes ls)
+
 /-- The L function of a compiled body, and the instances it calls -/
 def compileFn (resolve : Ty N → Ty N) (resolveC : CArg → CArg) {Γ : List (Ty N)} {τ : Ty N}
     (s : Stmt N F G σ Γ τ) : E (L.FunDecl × List (String × List (Ty N) × List CArg)) := do
-  let mut ctx : Ctx := []
-  let mut np := 0
-  for t in Γ do
-    let n ← slots resolve t
-    ctx := ctx ++ [(List.range n).map (· + np)]
-    np := np + n
+  let (ctx, np) ← paramCtx resolve Γ
   let (body, st) ← stmt { next := np, resolve, resolveC } ctx .ret s
   pure ({ nparams := np, nlocals := st.next, body := seqOf body }, st.insts)
 
