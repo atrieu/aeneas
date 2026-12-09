@@ -493,17 +493,23 @@ fact about the model, checked on the Lean side.
 
 ### The L printer (the con-agua pilot)
 
-`#deep_l "file.l" crate` compiles the scalar fragment of the IR (scalars, booleans,
-tuples, ADTs without containers, loops, calls, generic instances) to L, the language of
+`#deep_l "file.l" crate` compiles a fragment of the IR (scalars, booleans, tuples,
+ADTs, arrays, slices, vectors, the borrows of their elements, the range iterators,
+loops, calls, generic instances) to L, the language of
 con-agua (https://github.com/leanprover/con-agua), with `Aeneas/Deep/CompileL.lean`, a
 pure compiler to the syntax of L which is the object of the correctness theorem of phase L
 (`PLAN-compiler.md`, §7d), and writes the program in the text format con-agua's `e2e-l`
 tool interprets (`e2e-l run`) and compiles to x86-64 with a verified compiler (`e2e-l asm`),
 checking per program that the text parses back to the program (`Aeneas/Deep/LPrint.lean`).
 A value is a list of 64-bit words (one per slot of its type), narrow scalars are masked or
-sign-extended, `/` and `%` call long-division routines emitted with the program; arrays,
-slices and vectors are not covered yet (phase L.4), and the recursive functions are
-compiled but reported as outside the theorem. The definitions of L (`Aeneas/Deep/L/`: the syntax, the semantics
+sign-extended, `/` and `%` call long-division routines emitted with the program, and
+the recursive functions are compiled but reported as outside the theorem. The containers
+live in an **arena** with value semantics: one word array `HEAP` and a global `TOP`, a
+bump allocator `__alloc` emitted with the program (it aborts when the arena is
+exhausted), blocks never freed; an array is the offset of its block, a slice or a vector
+the offset and the length; an update, a push or the application of the backward function
+of a borrow allocates a fresh block, copies the container's (`copy64`) and stores the
+element, so no block below `TOP` is ever written again. The definitions of L (`Aeneas/Deep/L/`: the syntax, the semantics
 `L.run`, the text form of programs) are vendored from con-agua at a pinned commit
 (`Aeneas/Deep/L/VENDORED.md`; `scripts/check-vendored-l.sh` checks the copies against it),
 so that the printed programs can be parsed and run inside Lean (`Aeneas/Deep/Tests/L.lean`)
@@ -515,52 +521,75 @@ The compiler is a total function (no `partial def` on the path of the theorem): 
 computes a **layout** per type (`Layout`: a word for a scalar, a boolean, a unit or a
 character; the components of a tuple; the tag and the fields of every variant of an ADT;
 the tag and both payloads of a `ControlFlow`), with a fuel bounding the nesting of the
-ADTs, and refuses the types it cannot lay out (type variables, `Result`, arrays and slices
-until phase L.4, 128-bit scalars). Where the IR only states that two denotations are equal
+ADTs; a block for an array, its offset and length for a slice or a vector; the
+container and the index for the backward function of `index_mut`), and refuses the types
+it cannot lay out (type variables, `Result`, 128-bit scalars, an array which does not fit
+the arena, the closures which are not the backward functions of the borrows). Where the IR only states that two denotations are equal
 (the fields of a constructor, the field of a projection, the arguments and the result of a
 call, the shape of a `switch`), the layout depends on the descriptor, so the compiler
 checks that the descriptors agree once resolved at the instance (`Ty.beq`) and refuses the
-function otherwise.
+function otherwise. It also checks that the descriptors it relates across environments
+(the type arguments of a call, the bound types, the state of a loop, the fields of an
+ADT) are *plain* (`Ty.plainB`: the containers of the closures are explicit), since a
+closure over a type variable has a representation at the base and none at the instance.
 
-`Aeneas/Deep/CompileLCorrect.lean` defines the word representation of a value, `words W l τ x`
-(by recursion on the layout `l`; an ADT goes through the eliminator table of its type,
-`TypeNames.elim?`; `W : WEnv` is a type environment with the words of its type
-parameters, instantiated along the type arguments of an instance as the compiler
-substitutes them), and proves the lemmas on it: the words at an instance are the
-words of the substituted descriptor at the base (`words_subst`), the words have the size
-of the layout (`words_length`), the cases of the expression theorem on the nodes of the
-IR. `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of
-a load-free expression as a function of the locals) and the scalar lemmas: the word of a
+`Aeneas/Deep/CompileLCorrect.lean` defines the representation of a value, a relation
+`Rep W m l τ x ws` between a value `x` of the descriptor `τ` at the layout `l`, a memory
+`m` and a list of words `ws` (a container's words are its offset, and its elements are
+represented by the words of its block in `m`; an ADT is represented through its
+**canonical form**, the alternative every elimination of the value applies, which a
+constructed value has by the β-law; `W : WEnv` is a type environment with the
+representation of its type parameters, instantiated along the type arguments of an
+instance as the compiler substitutes them), and proves the lemmas on it: the
+representation at an instance is the representation of the substituted descriptor at the
+base (`Rep_subst`, for plain descriptors), it is preserved by an extension of the memory
+(`Rep_mono`, `MemExt`: the same outside the arena, the arena grown, nothing below its old
+top written), the words have the size of the layout (`Rep_length`).
+`Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of a
+load-free expression as a function of the locals) and the scalar lemmas: the word of a
 scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of the IR
 on scalars are the operations of L on the words followed by the compiler's normalisation
 (mask or sign extension), decided by `bv_decide` at the widths 8, 16, 32 and 64 (`usize`
 on a 64-bit platform, the hypothesis `System.Platform.numBits = 64` of the theorems);
 `CompileLOps.lean` adds the checked operations (the wrapping arithmetic, the shifts, the
-unsigned divisions as calls of the division routines, the negation).
+unsigned divisions as calls of the division routines, the negation), `CompileLPrim.lean`
+the primitives of the containers and of the iterators (the representation of the result
+from the representations of the arguments, and the inversions of the models: an index
+which returns was in bounds).
 
-The theorems are about runs of L with some fuel (`CompileLRun.lean`: `RunsTo`, the
-frame of a run, the locals an expression reads, the statements the compiler emits). The
-expression theorem (`CompileLExpr.lean`, `expr_correct`): the statements and expressions
-compiled from an expression of the IR run, from a state whose locals hold the words of
-the environment (`CtxRel`), to a state whose locals below the compiler's state are
-unchanged, in which the expressions evaluate to the words of the value; the callees of
-the pure calls and the globals are assumed correct (`IExpr.callees`), the comparisons are
-at scalars, booleans or characters with the standard instances (`IExpr.std`). The
-statement theorem (`CompileLStmt.lean`, `stmt_correct`): the statements compiled from a
-statement of the IR run to their destination (returned, stored in locals, or discarded)
-with the words of the value whenever the unchecked semantics `Stmt.execU` returns one;
-the callees of the fallible calls and the globals are assumed correct (`Stmt.callees`),
-as are the division routines (`DivOK`); loops go through `loopU.partial_correctness`,
-a `switch` through the naturality of the eliminator of the scrutinee's type. The
-function theorem (`CompileLCrate.lean`, `fn_correct`): a function of the program
-compiled from the deep term of an instance computes, on the words of its arguments, the
-words of the result of the term whenever it returns, leaving the memory as it is
-(`CalleeOKR`); and the crate theorem (`crate_correct`): the instances of a program in an
-order where the callees of each precede it are all correct, provided the callees of
-each follow from the theorems of the earlier ones, which the user discharges with the
-denotation theorems of the crate (the model of a call site is the denotation of the
-instance called). Arrays, slices, recursion and the division routines' proofs are
-later phases.
+The theorems are about runs of L with some fuel (`CompileLRun.lean`: `RunsTo`, the frame
+of a run, the locals an expression reads, the statements the compiler emits, the
+allocation and the block copies), from a state whose arena is well formed (`ArenaOK`) and
+has enough free words: every result quantifies an **arena bound** `Nb` after the
+environment and before the state (the number of words the code allocates, which depends
+on the values, not on where they are), and its runs extend the memory by at most `Nb`
+words. The expression theorem (`CompileLExpr.lean`, `expr_correct`): the statements and
+expressions compiled from an expression of the IR run, from a state whose locals and
+memory represent the environment (`CtxRel`), to a state whose locals below the
+compiler's state are unchanged and whose memory extends the initial one, in which the
+expressions evaluate to words representing the value; the callees of the pure calls and
+the globals are assumed correct (`IExpr.callees`), the comparisons are at scalars,
+booleans or characters with the standard instances (`IExpr.std`). The statement theorem
+(`CompileLStmt.lean`, `stmt_correct`): the statements compiled from a statement of the IR
+run to their destination (returned, stored in locals, or discarded) with words
+representing the value whenever the unchecked semantics `Stmt.execU` returns one; the
+callees of the fallible calls and the globals are assumed correct (`Stmt.callees`), as
+are the division routines (`DivOK`), and the allocation routine is in the program
+(`AllocOK`, its specification is proved); loops go through `loopU.partial_correctness`
+(summing the bounds of the iterations), a `switch` through the canonical form of the
+scrutinee. The function theorem (`CompileLCrate.lean`, `fn_correct`): a function of the
+program compiled from the deep term of an instance computes, on words representing its
+arguments in a well-formed arena with enough free words, words representing the result
+of the term whenever it returns, extending the memory (`CalleeOKR`); and the crate
+theorem (`crate_correct`): the instances of a program in an order where the callees of
+each precede it are all correct, provided the callees of each follow from the theorems
+of the earlier ones, which the user discharges with the denotation theorems of the crate
+(the model of a call site is the denotation of the instance called). Both assume that the
+representation of the base's type parameters is stable under the extension of the memory
+(`WEnv.mono`, true of `WEnv.closed`, the environment of a definition without type
+parameters). Recursion, the
+proofs of the division routines, the in-place stores and `step_by` and the slice
+iterators are later phases.
 
 ## Performance
 

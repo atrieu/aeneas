@@ -8,22 +8,28 @@ public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics
 @[expose] public section
 
-/-! # The correctness of the L compiler (phase L.2: the word representation and the pure
-expressions)
+/-! # The correctness of the L compiler: the representation of the values (phases L.2 and L.4)
 
 The compiler of `Aeneas/Deep/CompileL.lean` represents a value of the IR by a list of
-words, one per slot of the layout of its type. This file defines that representation
-(`words`) and proves the expression theorem: the L expressions the compiler produces for a
-pure expression of the IR evaluate, in a state whose locals hold the words of the
-environment, to the words of its value.
+words, one per slot of the layout of its type, the containers living in the arena of the
+memory. This file defines that representation, a relation `Rep` between a value, a memory
+and its words, and its properties: it is monotone under the extension of the arena
+(`Rep_mono`), the words have as many entries as the layout has slots (`Rep_length`), and
+the representation at the instance of a generic definition is the representation of the
+substituted descriptor at the base (`Rep_subst`).
 
 **The word environment.** The IR of an instance of a generic function is typed at the
 environment `Ty.argEnv σ₀ targs cargs` of its arguments, and the compiler resolves the type
-variables by substitution (`subst targs cargs`). The words of a value of a type variable are
-those of the argument: `WEnv` is a type environment which records, for every level of
-instantiation, the arguments, so that `words` is defined on the descriptors over any
-environment the IR is typed at, and `words_subst` relates the words at the instance to the
-words of the substituted descriptor at the base. -/
+variables by substitution (`subst targs cargs`). The representation of a value of a type
+variable is that of the argument: `WEnv` is a type environment which records, for every
+level of instantiation, the arguments, so that `Rep` is defined on the descriptors over any
+environment the IR is typed at.
+
+**The ADTs.** A value of an ADT is represented through its *canonical form* (`Canon`): a
+variant and its fields, such that every elimination of the value applies the alternative of
+the variant to the fields. A constructed value has one by the β-law of its constructor
+(`CtorFn.elim_ctor`), and a `switch` or a projection of a value in canonical form computes
+with its fields. -/
 
 namespace Aeneas.Deep.CompileLCorrect
 
@@ -34,17 +40,18 @@ variable {N : Type} [TypeNames N]
 
 /-! ## Word environments -/
 
-/-- A type environment with the words of the values of its type parameters -/
+/-- A type environment with the representation of the values of its type parameters: the
+relation between a value, in a memory, and its words at a layout -/
 structure WEnv (N : Type) [TypeNames N] : Type 1 where
   types : List Type
   consts : List Usize
-  words : (i : Nat) → Layout → tyAt types i → List L.Word
+  rep : (i : Nat) → Layout → L.Mem → tyAt types i → List L.Word → Prop
 
 /-- The type environment -/
 abbrev WEnv.env (W : WEnv N) : TyEnv := ⟨W.types, W.consts⟩
 
 /-- The environment of a closed definition -/
-def WEnv.closed : WEnv N := ⟨[], [], fun _ _ _ => []⟩
+def WEnv.closed : WEnv N := ⟨[], [], fun _ _ _ _ _ => False⟩
 
 /-- A value of the `i`-th parameter of an instantiation is a value of the `i`-th argument
 (the same type, by computation of `tyAt`) -/
@@ -60,227 +67,602 @@ theorem conv_heq {σ : TyEnv} : ∀ (targs : List (Ty N)) (i : Nat) (x : tyAt (T
   | _ :: _, 0, _ => HEq.rfl
   | _ :: ts, i + 1, x => conv_heq ts i x
 
-/-- The words of a value of the `i`-th of the arguments `targs`, computed by `f` -/
-def wordsAt {σ : TyEnv} (f : Layout → (t : Ty N) → t.denote σ → List L.Word) :
-    (targs : List (Ty N)) → (i : Nat) → Layout → tyAt (Tys.denote σ targs) i → List L.Word
-  | [], _, l, x => f l .unit x
-  | t :: _, 0, l, x => f l t x
-  | _ :: ts, i + 1, l, x => wordsAt f ts i l x
+/-- The representation of a value of the `i`-th of the arguments `targs`, by `f` -/
+def repAt {σ : TyEnv} (f : Layout → (t : Ty N) → L.Mem → t.denote σ → List L.Word → Prop) :
+    (targs : List (Ty N)) → (i : Nat) → Layout → L.Mem → tyAt (Tys.denote σ targs) i → List L.Word → Prop
+  | [], _, l, m, x, ws => f l .unit m x ws
+  | t :: _, 0, l, m, x, ws => f l t m x ws
+  | _ :: ts, i + 1, l, m, x, ws => repAt f ts i l m x ws
 
-theorem wordsAt_congr {σ : TyEnv} (f g : Layout → (t : Ty N) → t.denote σ → List L.Word)
-    (h : ∀ l t y, f l t y = g l t y) :
-    ∀ (targs : List (Ty N)) (i : Nat) (l : Layout) (x : tyAt (Tys.denote σ targs) i),
-      wordsAt f targs i l x = wordsAt g targs i l x
-  | [], _, l, x => h l .unit x
-  | t :: _, 0, l, x => h l t x
-  | _ :: ts, i + 1, l, x => wordsAt_congr f g h ts i l x
-
-/-- `wordsAt` is `f` at the `i`-th argument -/
-theorem wordsAt_eq {σ : TyEnv} (f : Layout → (t : Ty N) → t.denote σ → List L.Word) (l : Layout) :
+/-- `repAt` is `f` at the `i`-th argument -/
+theorem repAt_eq {σ : TyEnv} (f : Layout → (t : Ty N) → L.Mem → t.denote σ → List L.Word → Prop)
+    (l : Layout) (m : L.Mem) (ws : List L.Word) :
     ∀ (targs : List (Ty N)) (i : Nat) (x : tyAt (Tys.denote σ targs) i),
-      wordsAt f targs i l x = f l (targs.getD i .unit) (conv targs i x)
+      repAt f targs i l m x ws = f l (targs.getD i .unit) m (conv targs i x) ws
   | [], _, _ => rfl
   | _ :: _, 0, _ => rfl
-  | _ :: ts, i + 1, x => wordsAt_eq f l ts i x
+  | _ :: ts, i + 1, x => repAt_eq f l m ws ts i x
 
-/-- The instantiation of an environment at some arguments (`Ty.argEnv`): the words of the
-`i`-th parameter are the words of the `i`-th argument, computed by `f` -/
+/-- The instantiation of an environment at some arguments (`Ty.argEnv`): the representation
+of the `i`-th parameter is that of the `i`-th argument, by `f` -/
 @[reducible] def WEnv.inst (W : WEnv N) (targs : List (Ty N)) (cargs : List CArg)
-    (f : Layout → (t : Ty N) → t.denote W.env → List L.Word) : WEnv N :=
-  ⟨Tys.denote W.env targs, cargs.map (CArg.denote W.consts), wordsAt f targs⟩
+    (f : Layout → (t : Ty N) → L.Mem → t.denote W.env → List L.Word → Prop) : WEnv N :=
+  ⟨Tys.denote W.env targs, cargs.map (CArg.denote W.consts), repAt f targs⟩
 
 @[simp] theorem WEnv.env_inst (W : WEnv N) (targs : List (Ty N)) (cargs : List CArg) f :
     (W.inst targs cargs f).env = Ty.argEnv W.env targs cargs := rfl
 
-/-! ## The words of a value
+/-! ## The arena
 
-The representation is a specification: it is not compiled (its recursion is bounded by
-`sizeOf`, which is not executable). -/
+The containers live in the word array `HEAP` of the memory, below the global `TOP`
+(`CompileL`): the memory of a run *extends* the memory it started from (`MemExt`), the
+blocks below the old `TOP` unchanged, and everything outside the arena too. -/
 
-noncomputable section
+def heap (m : L.Mem) : Array L.Word := m.words (L.TieredArray.t0 HEAP)
+def top (m : L.Mem) : Nat := (m.glob TOP).toNat
+/-- The free words of the arena -/
+def free (m : L.Mem) : Nat := (heap m).size - top m
+
+/-- A well-formed arena: `TOP` within the heap, whose size is a word -/
+def ArenaOK (m : L.Mem) : Prop := top m ≤ (heap m).size ∧ (heap m).size < 2 ^ 64
+
+/-- The `k` words at `off` of the heap (`0` past its end) -/
+def heapWords (m : L.Mem) (off k : Nat) : List L.Word :=
+  (List.range k).map fun j => (heap m)[off + j]?.getD 0
+
+@[simp] theorem heapWords_length (m : L.Mem) (off k : Nat) : (heapWords m off k).length = k := by
+  simp [heapWords]
+
+/-- `m'` extends `m`: the same outside the arena, the arena grown, unchanged below the old
+`TOP`, and well formed -/
+structure MemExt (m m' : L.Mem) : Prop where
+  bytes : m'.bytes = m.bytes
+  words : ∀ a, a ≠ L.TieredArray.t0 HEAP → m'.words a = m.words a
+  glob : ∀ g, g ≠ TOP → m'.glob g = m.glob g
+  size : (heap m').size = (heap m).size
+  le_top : top m ≤ top m'
+  ok : ArenaOK m'
+  below : ∀ i, i < top m → (heap m')[i]? = (heap m)[i]?
+
+theorem MemExt.refl {m : L.Mem} (h : ArenaOK m) : MemExt m m :=
+  ⟨rfl, fun _ _ => rfl, fun _ _ => rfl, rfl, Nat.le_refl _, h, fun _ _ => rfl⟩
+
+theorem MemExt.trans {m₁ m₂ m₃ : L.Mem} (h₁ : MemExt m₁ m₂) (h₂ : MemExt m₂ m₃) : MemExt m₁ m₃ :=
+  ⟨h₂.bytes.trans h₁.bytes, fun a ha => (h₂.words a ha).trans (h₁.words a ha),
+   fun g hg => (h₂.glob g hg).trans (h₁.glob g hg), h₂.size.trans h₁.size, Nat.le_trans h₁.le_top h₂.le_top, h₂.ok,
+   fun i hi => (h₂.below i (Nat.lt_of_lt_of_le hi h₁.le_top)).trans (h₁.below i hi)⟩
+
+/-- The words below the old `TOP` are unchanged -/
+theorem heapWords_ext {m m' : L.Mem} (h : MemExt m m') {off k : Nat} (hk : off + k ≤ top m) :
+    heapWords m' off k = heapWords m off k := by
+  simp only [heapWords]
+  apply List.map_congr_left
+  intro j hj
+  simp only [List.mem_range] at hj
+  rw [h.below (off + j) (by omega)]
+
+/-! ## The representation of a value -/
 
 def zeros (n : Nat) : List L.Word := List.replicate n 0
 
-/-- The words of an ADT through its eliminator (`[]` without one) -/
-def elimWords (T : TypeRef N) (ρ : TyEnv) (x : TypeRef.denote T ρ)
-    (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) (List L.Word)) : List L.Word :=
-  match h : (TypeRef.elim? T ρ).isSome with
-  | false => []
-  | true => (TypeRef.elim? T ρ).get h x A
+/-- The canonical form of a value of an ADT: of variant `v`, with the fields `fs`; every
+elimination applies the alternative of `v` to `fs` -/
+def Canon (T : TypeRef N) (ρ : TyEnv) (x : TypeRef.denote T ρ) (v : Nat)
+    (hv : v < (TypeRef.variants T).length)
+    (fs : HList (Tys.denote ρ ((TypeRef.variants T).getD v []))) : Prop :=
+  ∃ h : (TypeRef.elim? T ρ).isSome = true,
+    ∀ {τ : Type} (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ),
+      (TypeRef.elim? T ρ).get h x A = Fn.apply (Alts.getV ρ (TypeRef.variants T) v hv A) fs
+
+/-- The layouts of a variant are no larger than the layouts of the variants -/
+theorem sizeOf_getD_le : ∀ (vs : List (List Layout)) (v : Nat), sizeOf (vs[v]?.getD []) ≤ sizeOf vs
+  | [], _ => Nat.le_refl _
+  | l :: vs, 0 => by simp; omega
+  | l :: vs, v + 1 => by
+    have := sizeOf_getD_le vs v
+    simp only [List.getElem?_cons_succ, List.cons.sizeOf_spec]
+    omega
 
 mutual
-  /-- The words of a value, at the layout of its type (`[]` when the layout does not fit
-  the type, which the compiler rules out). The environment of the fields of an ADT computes
-  the words of the arguments at the layouts below the layouts of the variants (every layout
-  of a field is), which is what makes the recursion well-founded. -/
-  def words (W : WEnv N) : (l : Layout) → (τ : Ty N) → τ.denote W.env → List L.Word
-    | l, .var i, x => W.words i l x
-    | .word, .scalar ty, x => [scalarWord ty x]
-    | .word, .bool, b => [boolWord b]
-    | .word, .unit, _ => [0]
-    | .word, .char, c => [charWord c]
-    | .tuple ls, .tuple tys, x => wordsTuple W ls tys x
-    | .cf la lb, .controlFlow α _, .cont a => 0 :: words W la α a ++ zeros lb.size
-    | .cf la lb, .controlFlow _ β, .done b => 1 :: zeros la.size ++ words W lb β b
-    | .adt tagged vs, .adt T targs cargs, x =>
-      elimWords T (Ty.argEnv W.env targs cargs) x
-        (alts (W.inst targs cargs (fun l' t y =>
-          if _ : sizeOf l' < sizeOf vs then words W l' t y else []))
-          tagged 0 0 (TypeRef.variants T) vs)
-    | _, _, _ => []
-  termination_by l τ _ => (sizeOf l, sizeOf τ)
+  /-- A value `x` of the type `τ`, at the layout `l`, is represented in the memory `m` by
+  the words `ws`. A scalar, a boolean, a unit, a character is its word; a tuple the
+  concatenation; a `ControlFlow` a tag then both payloads (the other zero); an ADT in
+  canonical form its tag (when tagged), zeros for the variants before, the words of its
+  fields, zeros for the variants after, the fields at the instance of the environment at
+  the arguments of the type (whose representation is `Rep` at the layouts below those of
+  the variants, which is what makes the recursion well-founded); an array the offset of
+  its block in the arena, below `TOP`, which holds the words of its elements; a slice or a
+  vector the offset and the length; the backward function of a mutable borrow (the setter
+  at an index, within the container: the borrow read it; `HEq` as the descriptor of its
+  argument may differ from the element's, the compiler checks that they agree when it lays
+  the closure out) the words of the container then the index, and that of the borrow of an
+  array as a slice (`Array.from_slice`) the words of the array. -/
+  def Rep (W : WEnv N) (m : L.Mem) : (l : Layout) → (τ : Ty N) → τ.denote W.env → List L.Word → Prop
+    | l, .var i, x, ws => W.rep i l m x ws
+    | .word, .scalar ty, x, ws => ws = [scalarWord ty x]
+    | .word, .bool, b, ws => ws = [boolWord b]
+    | .word, .unit, _, ws => ws = [0]
+    | .word, .char, c, ws => ws = [charWord c]
+    | .tuple ls, .tuple tys, x, ws => RepTuple W m ls tys x ws
+    | .cf la lb, .controlFlow α _, .cont a, ws => ∃ wa, Rep W m la α a wa ∧ ws = 0 :: wa ++ zeros lb.size
+    | .cf la lb, .controlFlow _ β, .done b, ws => ∃ wb, Rep W m lb β b wb ∧ ws = 1 :: zeros la.size ++ wb
+    | .adt tagged vs, .adt T targs cargs, x, ws =>
+      ∃ (v : Nat) (hv : v < (TypeRef.variants T).length)
+        (fs : HList (Tys.denote (Ty.argEnv W.env targs cargs) ((TypeRef.variants T).getD v [])))
+        (wf : List L.Word),
+        Canon T (Ty.argEnv W.env targs cargs) x v hv fs ∧
+        RepFields (W.inst targs cargs (fun l' t m' y ws' =>
+            if _ : sizeOf l' < sizeOf vs then Rep W m' l' t y ws' else False))
+          m (vs.getD v []) ((TypeRef.variants T).getD v []) fs wf ∧
+        ws = (if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v)) ++ wf ++
+          zeros (Layout.sizess (vs.drop (v + 1)))
+    | .block le n, .array τ k, a, ws =>
+      ∃ off : Nat, ws = [UInt64.ofNat off] ∧ (Std.Array.val a).length = n ∧ off + n * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (Std.Array.val a).length),
+          Rep W m le τ (Std.Array.val a)[i] (heapWords m (off + i * le.size) le.size)
+    | .slice le, .slice τ, s, ws =>
+      ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val s).length] ∧
+        off + (Slice.val s).length * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (Slice.val s).length),
+          Rep W m le τ (Slice.val s)[i] (heapWords m (off + i * le.size) le.size)
+    | .slice le, .adt (.builtin .vec) [τ] [], v, ws =>
+      ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val v).length] ∧
+        off + (alloc.vec.Vec.val v).length * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (alloc.vec.Vec.val v).length),
+          Rep W m le τ (alloc.vec.Vec.val v)[i] (heapWords m (off + i * le.size) le.size)
+    | .setter lc, .arrow _ (.array τ k), f, ws =>
+      ∃ (v : Std.Array (τ.denote W.env) (k.denote W.consts)) (i : Usize) (wv : List L.Word),
+        HEq f (Std.Array.set v i) ∧ i.val < (Std.Array.val v).length ∧ Rep W m lc (.array τ k) v wv ∧
+        ws = wv ++ [UInt64.ofNat i.val]
+    | .setter lc, .arrow _ (.slice τ), f, ws =>
+      ∃ (v : Slice (τ.denote W.env)) (i : Usize) (wv : List L.Word),
+        HEq f (Slice.set v i) ∧ i.val < (Slice.val v).length ∧ Rep W m lc (.slice τ) v wv ∧
+        ws = wv ++ [UInt64.ofNat i.val]
+    | .setter lc, .arrow _ (.adt (.builtin .vec) [τ] []), f, ws =>
+      ∃ (v : alloc.vec.Vec (τ.denote W.env)) (i : Usize) (wv : List L.Word),
+        HEq f (alloc.vec.Vec.set v i) ∧ i.val < (alloc.vec.Vec.val v).length ∧
+        Rep W m lc (.adt (.builtin .vec) [τ] []) v wv ∧ ws = wv ++ [UInt64.ofNat i.val]
+    | .back lb, .arrow _ (.array τ k), f, ws =>
+      ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)),
+        HEq f (Std.Array.from_slice a) ∧ Rep W m lb (.array τ k) a ws
+    | _, _, _, _ => False
+  termination_by l τ _ _ => (sizeOf l, sizeOf τ)
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; (try apply Prod.Lex.left); have := sizeOf_getD_le vs v; omega)
 
-  /-- The words of the components of a tuple -/
-  def wordsTuple (W : WEnv N) : (ls : List Layout) → (tys : List (Ty N)) →
-      Tys.denoteTuple W.env tys → List L.Word
-    | l :: _, [τ], x => words W l τ x
-    | l :: ls, τ :: τ' :: tys, x => words W l τ x.1 ++ wordsTuple W ls (τ' :: tys) x.2
-    | _, _, _ => []
-  termination_by ls tys _ => (sizeOf ls, sizeOf tys)
+  /-- The components of a tuple -/
+  def RepTuple (W : WEnv N) (m : L.Mem) : (ls : List Layout) → (tys : List (Ty N)) →
+      Tys.denoteTuple W.env tys → List L.Word → Prop
+    | [], [], _, ws => ws = []
+    | [l], [τ], x, ws => Rep W m l τ x ws
+    | l :: ls, τ :: τ' :: tys, x, ws =>
+      ∃ w₁ w₂, Rep W m l τ x.1 w₁ ∧ RepTuple W m ls (τ' :: tys) x.2 w₂ ∧ ws = w₁ ++ w₂
+    | _, _, _, _ => False
+  termination_by ls tys _ _ => (sizeOf ls, sizeOf tys)
 
-  /-- The words of the fields of a variant -/
-  def wordsFields (W : WEnv N) : (ls : List Layout) → (Δ : List (Ty N)) →
-      HList (Tys.denote W.env Δ) → List L.Word
-    | l :: ls, τ :: Δ, .cons x xs => words W l τ x ++ wordsFields W ls Δ xs
-    | _, _, _ => []
-  termination_by ls Δ _ => (sizeOf ls, sizeOf Δ)
-
-  /-- The alternatives of the eliminator computing the words of an ADT: the alternative of
-  variant `v` (whose fields have the layouts `l`, the variants before it having `pre` slots)
-  returns the tag, zeros for the variants before, the words of the fields, zeros for the
-  variants after -/
-  def alts (W : WEnv N) (tagged : Bool) (v pre : Nat) : (shape : List (List (Ty N))) →
-      (vs : List (List Layout)) → Alts (shape.map (Tys.denote W.env)) (List L.Word)
-    | [], _ => ()
-    | Δ :: shape, [] =>
-      (HList.curry (Tys.denote W.env Δ) (fun _ => []), alts W tagged (v + 1) pre shape [])
-    | Δ :: shape, l :: vs =>
-      (HList.curry (Tys.denote W.env Δ) (fun fields =>
-        (if tagged then [UInt64.ofNat v] else []) ++ zeros pre ++ wordsFields W l Δ fields ++
-          zeros (Layout.sizess vs)),
-       alts W tagged (v + 1) (pre + Layout.sizes l) shape vs)
-  termination_by shape vs => (sizeOf vs, sizeOf shape)
+  /-- The fields of a variant -/
+  def RepFields (W : WEnv N) (m : L.Mem) : (ls : List Layout) → (Δ : List (Ty N)) →
+      HList (Tys.denote W.env Δ) → List L.Word → Prop
+    | [], [], _, ws => ws = []
+    | l :: ls, τ :: Δ, .cons x xs, ws => ∃ w₁ w₂, Rep W m l τ x w₁ ∧ RepFields W m ls Δ xs w₂ ∧ ws = w₁ ++ w₂
+    | _, _, _, _ => False
+  termination_by ls Δ _ _ => (sizeOf ls, sizeOf Δ)
 end
 
+/-- Unfold `Rep` (the goal may close on the way) -/
+syntax "unfold_rep" : tactic
+macro_rules
+  | `(tactic| unfold_rep) => `(tactic| (try simp only [subst, substs, Rep]))
+
+syntax "unfold_repTuple" : tactic
+macro_rules
+  | `(tactic| unfold_repTuple) => `(tactic| (try simp only [subst, substs, RepTuple]))
+
+syntax "unfold_repFields" : tactic
+macro_rules
+  | `(tactic| unfold_repFields) => `(tactic| (try simp only [subst, substs, RepFields]))
+
+/-! ### The clauses of the representation
+
+`Rep` is defined by well-founded recursion: these are its equations, one per clause, to
+rewrite with (`simp only [Rep]` would unfold the inner occurrences as well). -/
+
+section
+variable (W : WEnv N) (m : L.Mem) (ws : List L.Word)
+
+theorem Rep_var (l : Layout) (i : Nat) (x : (Ty.var i).denote W.env) :
+    Rep W m l (.var i) x ws = W.rep i l m x ws := by rw [Rep]
+theorem Rep_scalar (ty : ScalarTy) (x : ty.denote) : Rep W m .word (.scalar ty) x ws = (ws = [scalarWord ty x]) := by
+  rw [Rep]
+theorem Rep_bool (b : Bool) : Rep W m .word .bool b ws = (ws = [boolWord b]) := by rw [Rep]
+theorem Rep_unit (u : Unit) : Rep W m .word .unit u ws = (ws = [0]) := by rw [Rep]
+theorem Rep_char (c : Char) : Rep W m .word .char c ws = (ws = [charWord c]) := by rw [Rep]
+theorem Rep_tuple (ls : List Layout) (tys : List (Ty N)) (x : Tys.denoteTuple W.env tys) :
+    Rep W m (.tuple ls) (.tuple tys) x ws = RepTuple W m ls tys x ws := by rw [Rep]
+theorem Rep_cont (la lb : Layout) (α β : Ty N) (a : α.denote W.env) :
+    Rep W m (.cf la lb) (.controlFlow α β) (.cont a) ws =
+      ∃ wa, Rep W m la α a wa ∧ ws = 0 :: wa ++ zeros lb.size := by rw [Rep]
+theorem Rep_done (la lb : Layout) (α β : Ty N) (b : β.denote W.env) :
+    Rep W m (.cf la lb) (.controlFlow α β) (.done b) ws =
+      ∃ wb, Rep W m lb β b wb ∧ ws = 1 :: zeros la.size ++ wb := by rw [Rep]
+theorem Rep_adt (tagged : Bool) (vs : List (List Layout)) (T : TypeRef N) (targs : List (Ty N))
+    (cargs : List CArg) (x : (Ty.adt T targs cargs).denote W.env) :
+    Rep W m (.adt tagged vs) (.adt T targs cargs) x ws =
+      ∃ (v : Nat) (hv : v < (TypeRef.variants T).length)
+        (fs : HList (Tys.denote (Ty.argEnv W.env targs cargs) ((TypeRef.variants T).getD v [])))
+        (wf : List L.Word),
+        Canon T (Ty.argEnv W.env targs cargs) x v hv fs ∧
+        RepFields (W.inst targs cargs (fun l' t m' y ws' =>
+            if _ : sizeOf l' < sizeOf vs then Rep W m' l' t y ws' else False))
+          m (vs.getD v []) ((TypeRef.variants T).getD v []) fs wf ∧
+        ws = (if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v)) ++ wf ++
+          zeros (Layout.sizess (vs.drop (v + 1))) := by rw [Rep]
+theorem Rep_block (le : Layout) (n : Nat) (τ : Ty N) (k : CArg) (a : (Ty.array τ k).denote W.env) :
+    Rep W m (.block le n) (.array τ k) a ws =
+      ∃ off : Nat, ws = [UInt64.ofNat off] ∧ (Std.Array.val a).length = n ∧ off + n * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (Std.Array.val a).length),
+          Rep W m le τ (Std.Array.val a)[i] (heapWords m (off + i * le.size) le.size) := by rw [Rep]
+theorem Rep_slice (le : Layout) (τ : Ty N) (s : (Ty.slice τ).denote W.env) :
+    Rep W m (.slice le) (.slice τ) s ws =
+      ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val s).length] ∧
+        off + (Slice.val s).length * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (Slice.val s).length),
+          Rep W m le τ (Slice.val s)[i] (heapWords m (off + i * le.size) le.size) := by rw [Rep]
+theorem Rep_vec (le : Layout) (τ : Ty N) (v : (Ty.adt (.builtin .vec) [τ] []).denote W.env) :
+    Rep W m (.slice le) (.adt (.builtin .vec) [τ] []) v ws =
+      ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val v).length] ∧
+        off + (alloc.vec.Vec.val v).length * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (alloc.vec.Vec.val v).length),
+          Rep W m le τ (alloc.vec.Vec.val v)[i] (heapWords m (off + i * le.size) le.size) := by rw [Rep]
+theorem Rep_setter_array (lc : Layout) (α τ : Ty N) (k : CArg) (f : (Ty.arrow α (.array τ k)).denote W.env) :
+    Rep W m (.setter lc) (.arrow α (.array τ k)) f ws =
+      ∃ (v : Std.Array (τ.denote W.env) (k.denote W.consts)) (i : Usize) (wv : List L.Word),
+        HEq f (Std.Array.set v i) ∧ i.val < (Std.Array.val v).length ∧ Rep W m lc (.array τ k) v wv ∧
+        ws = wv ++ [UInt64.ofNat i.val] := by
+  rw [Rep]
+theorem Rep_setter_slice (lc : Layout) (α τ : Ty N) (f : (Ty.arrow α (.slice τ)).denote W.env) :
+    Rep W m (.setter lc) (.arrow α (.slice τ)) f ws =
+      ∃ (v : Slice (τ.denote W.env)) (i : Usize) (wv : List L.Word),
+        HEq f (Slice.set v i) ∧ i.val < (Slice.val v).length ∧ Rep W m lc (.slice τ) v wv ∧
+        ws = wv ++ [UInt64.ofNat i.val] := by rw [Rep]
+theorem Rep_setter_vec (lc : Layout) (α τ : Ty N) (f : (Ty.arrow α (.adt (.builtin .vec) [τ] [])).denote W.env) :
+    Rep W m (.setter lc) (.arrow α (.adt (.builtin .vec) [τ] [])) f ws =
+      ∃ (v : alloc.vec.Vec (τ.denote W.env)) (i : Usize) (wv : List L.Word),
+        HEq f (alloc.vec.Vec.set v i) ∧ i.val < (alloc.vec.Vec.val v).length ∧
+        Rep W m lc (.adt (.builtin .vec) [τ] []) v wv ∧ ws = wv ++ [UInt64.ofNat i.val] := by rw [Rep]
+theorem Rep_back (lb : Layout) (α τ : Ty N) (k : CArg) (f : (Ty.arrow α (.array τ k)).denote W.env) :
+    Rep W m (.back lb) (.arrow α (.array τ k)) f ws =
+      ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)),
+        HEq f (Std.Array.from_slice a) ∧ Rep W m lb (.array τ k) a ws := by rw [Rep]
+/-- The shapes of the descriptors the nested clauses accept -/
+theorem Rep_slice_adt_shape {le : Layout} {T : TypeRef N} {ts : List (Ty N)} {cs : List CArg}
+    {x : (Ty.adt T ts cs).denote W.env} (h : Rep W m (.slice le) (.adt T ts cs) x ws) :
+    T = .builtin .vec ∧ ts.length = 1 ∧ cs = [] := by
+  cases T with
+  | crate _ => simp only [Rep] at h
+  | builtin b =>
+    cases b <;> (try (simp only [Rep] at h; done))
+    cases ts with
+    | nil => simp only [Rep] at h
+    | cons τ ts =>
+      cases ts with
+      | cons _ _ => simp only [Rep] at h
+      | nil =>
+        cases cs with
+        | cons _ _ => simp only [Rep] at h
+        | nil => exact ⟨rfl, rfl, rfl⟩
+
+theorem Rep_setter_arrow_shape {lc : Layout} {α β : Ty N} {f : (Ty.arrow α β).denote W.env}
+    (h : Rep W m (.setter lc) (.arrow α β) f ws) :
+    (∃ τ k, β = .array τ k) ∨ (∃ τ, β = .slice τ) ∨ (∃ τ, β = .adt (.builtin .vec) [τ] []) := by
+  cases β <;> (try (simp only [Rep] at h; done))
+  · rename_i T ts cs
+    cases T with
+    | crate _ => simp only [Rep] at h
+    | builtin b =>
+      cases b <;> (try (simp only [Rep] at h; done))
+      cases ts with
+      | nil => simp only [Rep] at h
+      | cons τ ts =>
+        cases ts with
+        | cons _ _ => simp only [Rep] at h
+        | nil =>
+          cases cs with
+          | cons _ _ => simp only [Rep] at h
+          | nil => exact Or.inr (Or.inr ⟨τ, rfl⟩)
+  · exact Or.inl ⟨_, _, rfl⟩
+  · exact Or.inr (Or.inl ⟨_, rfl⟩)
+
+theorem Rep_back_arrow_shape {lb : Layout} {α β : Ty N} {f : (Ty.arrow α β).denote W.env}
+    (h : Rep W m (.back lb) (.arrow α β) f ws) : ∃ τ k, β = .array τ k := by
+  cases β <;> (try (simp only [Rep] at h; done))
+  exact ⟨_, _, rfl⟩
+
+/-- Plain descriptors (`Ty.plainB`): the containers of the closures are explicit -/
+abbrev _root_.Aeneas.Deep.Ty.plain [DecidableEq N] (τ : Ty N) : Prop := τ.plainB = true
+
+theorem plain_tuple [DecidableEq N] (tys : List (Ty N)) (h : (Ty.tuple tys).plain) : Tys.plainB tys = true := h
+theorem plain_adt [DecidableEq N] (T : TypeRef N) (ts : List (Ty N)) (cs : List CArg) (h : (Ty.adt T ts cs).plain) :
+    Tys.plainB ts = true := h
+theorem plain_array [DecidableEq N] (τ : Ty N) (k : CArg) (h : (Ty.array τ k).plain) : τ.plain := h
+theorem plain_slice [DecidableEq N] (τ : Ty N) (h : (Ty.slice τ).plain) : τ.plain := h
+theorem plain_cf [DecidableEq N] (a b : Ty N) (h : (Ty.controlFlow a b).plain) : a.plain ∧ b.plain := by
+  simp only [Ty.plain, Ty.plainB, Bool.and_eq_true] at h; exact h
+theorem plain_arrow [DecidableEq N] (α β : Ty N) (h : (Ty.arrow α β).plain) :
+    α.plain ∧ ((∃ τ k, β = .array τ k ∧ τ.plain) ∨ (∃ τ, β = .slice τ ∧ τ.plain) ∨
+      (∃ τ, β = .adt (.builtin .vec) [τ] [] ∧ τ.plain)) := by
+  cases β <;> (try (simp [Ty.plain, Ty.plainB] at h; done))
+  case adt T ts cs =>
+    cases T with
+    | crate _ => simp [Ty.plain, Ty.plainB] at h
+    | builtin b =>
+      cases b <;> (try (simp [Ty.plain, Ty.plainB] at h; done))
+      cases ts with
+      | nil => simp [Ty.plain, Ty.plainB] at h
+      | cons τ ts =>
+        cases ts with
+        | cons _ _ => simp [Ty.plain, Ty.plainB] at h
+        | nil =>
+          cases cs with
+          | cons _ _ => simp [Ty.plain, Ty.plainB] at h
+          | nil =>
+            simp only [Ty.plain, Ty.plainB, Bool.and_eq_true] at h
+            exact ⟨h.1, Or.inr (Or.inr ⟨τ, rfl, h.2⟩)⟩
+  case array τ k =>
+    simp only [Ty.plain, Ty.plainB, Bool.and_eq_true] at h
+    exact ⟨h.1, Or.inl ⟨_, _, rfl, h.2⟩⟩
+  case slice τ =>
+    simp only [Ty.plain, Ty.plainB, Bool.and_eq_true] at h
+    exact ⟨h.1, Or.inr (Or.inl ⟨_, rfl, h.2⟩)⟩
+theorem plains_cons [DecidableEq N] (τ : Ty N) (tys : List (Ty N)) (h : Tys.plainB (τ :: tys) = true) :
+    τ.plain ∧ Tys.plainB tys = true := by
+  simp only [Tys.plainB, Bool.and_eq_true] at h; exact h
+
+theorem RepTuple_nil (x : Tys.denoteTuple W.env []) : RepTuple W m [] [] x ws = (ws = []) := by rw [RepTuple]
+theorem RepTuple_one (l : Layout) (τ : Ty N) (x : Tys.denoteTuple W.env [τ]) :
+    RepTuple W m [l] [τ] x ws = Rep W m l τ x ws := by rw [RepTuple]
+theorem RepTuple_cons (l : Layout) (ls : List Layout) (τ τ' : Ty N) (tys : List (Ty N))
+    (x : Tys.denoteTuple W.env (τ :: τ' :: tys)) :
+    RepTuple W m (l :: ls) (τ :: τ' :: tys) x ws =
+      ∃ w₁ w₂, Rep W m l τ x.1 w₁ ∧ RepTuple W m ls (τ' :: tys) x.2 w₂ ∧ ws = w₁ ++ w₂ := by rw [RepTuple]
+theorem RepFields_nil (xs : HList (Tys.denote W.env [])) : RepFields W m [] [] xs ws = (ws = []) := by rw [RepFields]
+theorem RepFields_cons (l : Layout) (ls : List Layout) (τ : Ty N) (Δ : List (Ty N)) (x : τ.denote W.env)
+    (xs : HList (Tys.denote W.env Δ)) :
+    RepFields W m (l :: ls) (τ :: Δ) (.cons x xs) ws =
+      ∃ w₁ w₂, Rep W m l τ x w₁ ∧ RepFields W m ls Δ xs w₂ ∧ ws = w₁ ++ w₂ := by rw [RepFields]
+
 end
 
-/-! ## The words at two environments
+/-! ## Monotonicity under the extension of the memory
 
-`words` reads its environment through the type environment (the types of the values) and
-the words of the type parameters at the layouts of the values: two environments with the
-same type environment which agree on the latter agree on every value. The proofs mirror the
-recursion of the definition. -/
+A value represented in a memory is represented in every extension: the blocks of the
+containers lie below the old `TOP`, where the extension changes nothing. -/
 
-/-- Unfold `words` (the goal may close on the way) -/
-syntax "unfold_words" : tactic
-macro_rules
-  | `(tactic| unfold_words) => `(tactic| (try simp only [subst, substs, words]))
+/-- The representation of the type parameters is monotone -/
+abbrev WEnv.mono (W : WEnv N) : Prop :=
+  ∀ (i : Nat) (l : Layout) (m m' : L.Mem) (x : tyAt W.types i) (ws : List L.Word),
+    MemExt m m' → W.rep i l m x ws → W.rep i l m' x ws
 
-syntax "unfold_wordsTuple" : tactic
-macro_rules
-  | `(tactic| unfold_wordsTuple) => `(tactic| (try simp only [subst, substs, wordsTuple]))
+/-- `f` is monotone -/
+abbrev FMono {σ : TyEnv} (f : Layout → (t : Ty N) → L.Mem → t.denote σ → List L.Word → Prop) : Prop :=
+  ∀ (l : Layout) (t : Ty N) (m m' : L.Mem) (y : t.denote σ) (ws : List L.Word),
+    MemExt m m' → f l t m y ws → f l t m' y ws
 
-syntax "unfold_wordsFields" : tactic
-macro_rules
-  | `(tactic| unfold_wordsFields) => `(tactic| (try simp only [subst, substs, wordsFields]))
+/-- Close a goal whose hypothesis `h` is a representation which reduces to `False` (the
+layout and the descriptor are concrete and no clause of `Rep` matches) -/
+macro "rep_absurd" h:ident : tactic =>
+  `(tactic| first
+    | (simp only [Rep] at $h:ident; done)
+    | (unfold RepTuple at $h:ident; simp only at $h:ident; done)
+    | (unfold RepFields at $h:ident; simp only at $h:ident; done)
+    | (simp only [RepTuple] at $h:ident; done)
+    | (simp only [RepFields] at $h:ident; done)
+    | exact ($h:ident).elim)
 
-syntax "unfold_alts" : tactic
-macro_rules
-  | `(tactic| unfold_alts) => `(tactic| (try simp only [subst, substs, alts]))
+/-- The cases of `Rep` on a value of a type variable or of a word type: the representation
+does not involve the memory -/
+macro "rep_trivial" hW:ident hm:ident hr:ident : tactic =>
+  `(tactic| first
+    | (rw [Rep_var] at $hr:ident ⊢; exact $hW:ident _ _ _ _ _ _ $hm:ident $hr:ident)
+    | (rw [Rep_scalar] at $hr:ident ⊢; exact $hr:ident)
+    | (rw [Rep_bool] at $hr:ident ⊢; exact $hr:ident)
+    | (rw [Rep_unit] at $hr:ident ⊢; exact $hr:ident)
+    | (rw [Rep_char] at $hr:ident ⊢; exact $hr:ident))
 
-/-- The words functions of two environments agree -/
-abbrev WsAgree (T : List Type) (ws₁ ws₂ : (i : Nat) → Layout → tyAt T i → List L.Word) : Prop :=
-  ∀ (i : Nat) (l : Layout) (x : tyAt T i), ws₁ i l x = ws₂ i l x
+theorem repAt_mono {σ : TyEnv} (f : Layout → (t : Ty N) → L.Mem → t.denote σ → List L.Word → Prop)
+    (hf : FMono f) : ∀ (targs : List (Ty N)) (i : Nat) (l : Layout) (m m' : L.Mem)
+      (x : tyAt (Tys.denote σ targs) i) (ws : List L.Word),
+      MemExt m m' → repAt f targs i l m x ws → repAt f targs i l m' x ws
+  | [], _, l, m, m', x, ws, h, hr => hf l .unit m m' x ws h hr
+  | t :: _, 0, l, m, m', x, ws, h, hr => hf l t m m' x ws h hr
+  | _ :: ts, i + 1, l, m, m', x, ws, h, hr => repAt_mono f hf ts i l m m' x ws h hr
 
-mutual
-  theorem words_agree (T : List Type) (C : List Usize)
-      (ws₁ ws₂ : (i : Nat) → Layout → tyAt T i → List L.Word) (hws : WsAgree T ws₁ ws₂) :
-      ∀ (l : Layout) (τ : Ty N) (x : τ.denote (WEnv.env ⟨T, C, ws₁⟩)),
-      words ⟨T, C, ws₁⟩ l τ x = words ⟨T, C, ws₂⟩ l τ x
-    | .word, τ, x => by
-      cases τ <;> unfold_words
-      · exact hws _ _ _
-    | .tuple ls, τ, x => by
-      cases τ <;> unfold_words
-      · exact hws _ _ _
-      · exact wordsTuple_agree T C ws₁ ws₂ hws ls _ x
-    | .adt tagged vs, τ, x => by
-      cases τ <;> unfold_words
-      · exact hws _ _ _
-      · rename_i T' targs cargs
-        congr 1
-        exact alts_agree' T C ws₁ ws₂ hws tagged vs T' targs cargs
-    | .cf la lb, τ, x => by
-      cases τ <;> unfold_words
-      · exact hws _ _ _
-      · cases x with
-        | cont a => unfold_words; rw [words_agree T C ws₁ ws₂ hws la _ a]
-        | done b => unfold_words; rw [words_agree T C ws₁ ws₂ hws lb _ b]
-  termination_by l τ _ => (sizeOf l, sizeOf τ)
+theorem WEnv.inst_mono (W : WEnv N) (targs : List (Ty N)) (cargs : List CArg)
+    (f : Layout → (t : Ty N) → L.Mem → t.denote W.env → List L.Word → Prop) (hf : FMono f) :
+    (W.inst targs cargs f).mono :=
+  fun i l m m' x ws h hr => repAt_mono f hf targs i l m m' x ws h hr
 
-  /-- The environments of the fields of an ADT agree -/
-  theorem alts_agree' (T : List Type) (C : List Usize)
-      (ws₁ ws₂ : (i : Nat) → Layout → tyAt T i → List L.Word) (hws : WsAgree T ws₁ ws₂)
-      (tagged : Bool) (vs : List (List Layout)) (T' : TypeRef N)
-      (targs : List (Ty N)) (cargs : List CArg) :
-      alts (WEnv.inst ⟨T, C, ws₁⟩ targs cargs (fun l' t y =>
-          if _ : sizeOf l' < sizeOf vs then words ⟨T, C, ws₁⟩ l' t y else []))
-        tagged 0 0 (TypeRef.variants T') vs =
-      alts (WEnv.inst ⟨T, C, ws₂⟩ targs cargs (fun l' t y =>
-          if _ : sizeOf l' < sizeOf vs then words ⟨T, C, ws₂⟩ l' t y else []))
-        tagged 0 0 (TypeRef.variants T') vs := by
-    apply alts_agree
-    intro i l x
-    apply wordsAt_congr
-    intro l t y
-    split
-    · exact words_agree T C ws₁ ws₂ hws l _ _
-    · rfl
-  termination_by (sizeOf vs, sizeOf (TypeRef.variants T') + 1)
+/-- The elements of a block, in an extension -/
+theorem elems_mono {W : WEnv N} {le : Layout} {τ : Ty N} {m m' : L.Mem} (hm : MemExt m m')
+    (ih : ∀ (x : τ.denote W.env) (ws : List L.Word), Rep W m le τ x ws → Rep W m' le τ x ws)
+    (xs : List (τ.denote W.env)) (off : Nat) (hoff : off + xs.length * le.size ≤ top m)
+    (h : ∀ (i : Nat) (hi : i < xs.length), Rep W m le τ xs[i] (heapWords m (off + i * le.size) le.size)) :
+    ∀ (i : Nat) (hi : i < xs.length), Rep W m' le τ xs[i] (heapWords m' (off + i * le.size) le.size) := by
+  intro i hi
+  rw [heapWords_ext hm (by
+    have : (i + 1) * le.size ≤ xs.length * le.size := Nat.mul_le_mul_right _ hi
+    rw [Nat.succ_mul] at this
+    omega)]
+  exact ih _ _ (h i hi)
 
-  theorem alts_agree (T : List Type) (C : List Usize)
-      (ws₁ ws₂ : (i : Nat) → Layout → tyAt T i → List L.Word) (hws : WsAgree T ws₁ ws₂)
-      (tagged : Bool) (v pre : Nat) :
-      ∀ (shape : List (List (Ty N))) (vs : List (List Layout)),
-      alts ⟨T, C, ws₁⟩ tagged v pre shape vs = alts ⟨T, C, ws₂⟩ tagged v pre shape vs
-    | [], _ => rfl
-    | Δ :: shape, [] => by
-      unfold_alts
-      rw [alts_agree T C ws₁ ws₂ hws tagged (v + 1) pre shape []]
-    | Δ :: shape, l :: vs => by
-      unfold_alts
-      rw [alts_agree T C ws₁ ws₂ hws tagged (v + 1) (pre + Layout.sizes l) shape vs]
-      congr 1
-      congr 1
-      funext fields
-      rw [wordsFields_agree T C ws₁ ws₂ hws l Δ fields]
-  termination_by shape vs => (sizeOf vs, sizeOf shape)
+theorem mono_aux : ∀ (n : Nat),
+    (∀ (W : WEnv N), W.mono → ∀ (l : Layout), sizeOf l ≤ n → ∀ (τ : Ty N) (x : τ.denote W.env)
+      (ws : List L.Word) (m m' : L.Mem), MemExt m m' → Rep W m l τ x ws → Rep W m' l τ x ws) ∧
+    (∀ (W : WEnv N), W.mono → ∀ (ls : List Layout), sizeOf ls ≤ n → ∀ (tys : List (Ty N))
+      (x : Tys.denoteTuple W.env tys) (ws : List L.Word) (m m' : L.Mem), MemExt m m' →
+      RepTuple W m ls tys x ws → RepTuple W m' ls tys x ws) ∧
+    (∀ (W : WEnv N), W.mono → ∀ (ls : List Layout), sizeOf ls ≤ n → ∀ (Δ : List (Ty N))
+      (xs : HList (Tys.denote W.env Δ)) (ws : List L.Word) (m m' : L.Mem), MemExt m m' →
+      RepFields W m ls Δ xs ws → RepFields W m' ls Δ xs ws)
+  | 0 => by
+    refine ⟨?_, ?_, ?_⟩
+    · intro _ _ l hl; cases l <;> simp at hl
+    · intro _ _ ls hl; cases ls <;> simp at hl
+    · intro _ _ ls hl; cases ls <;> simp at hl
+  | n + 1 => by
+    obtain ⟨ihR, ihT, ihF⟩ := mono_aux n
+    refine ⟨?_, ?_, ?_⟩
+    · intro W hW l hl τ x ws m m' hm hr
+      cases l <;> cases τ <;> (try rep_trivial hW hm hr) <;> (try rep_absurd hr)
+      -- a tuple
+      · rename_i ls tys
+        rw [Rep_tuple] at hr ⊢
+        exact ihT W hW ls (by have := Layout.tuple.sizeOf_spec ls; omega) tys x ws m m' hm hr
+      -- an ADT: the fields at the environment of the arguments, itself monotone
+      · rename_i tagged vs T targs cargs
+        rw [Rep_adt] at hr ⊢
+        obtain ⟨v, hv, fs, wf, hc, hf, rfl⟩ := hr
+        refine ⟨v, hv, fs, wf, hc, ?_, rfl⟩
+        have hmono : (W.inst targs cargs (fun l' t m' y ws' =>
+            if _ : sizeOf l' < sizeOf vs then Rep W m' l' t y ws' else False)).mono := by
+          apply WEnv.inst_mono
+          intro l' t m₁ m₂ y ws' h₁₂ h
+          split at h
+          · rename_i hlt
+            split
+            · exact ihR W hW l' (by have := Layout.adt.sizeOf_spec tagged vs; omega) t y ws' m₁ m₂ h₁₂ h
+            · contradiction
+          · exact h.elim
+        exact ihF _ hmono (vs.getD v [])
+          (by have := sizeOf_getD_le vs v; have := Layout.adt.sizeOf_spec tagged vs; simp only [List.getD_eq_getElem?_getD] at *; omega)
+          _ fs wf m m' hm hf
+      -- a `ControlFlow`
+      · rename_i la lb α β
+        cases x with
+        | cont a =>
+          rw [Rep_cont] at hr ⊢
+          obtain ⟨wa, ha, rfl⟩ := hr
+          exact ⟨wa, ihR W hW la (by have := Layout.cf.sizeOf_spec la lb; omega) α a wa m m' hm ha, rfl⟩
+        | done b =>
+          rw [Rep_done] at hr ⊢
+          obtain ⟨wb, hb, rfl⟩ := hr
+          exact ⟨wb, ihR W hW lb (by have := Layout.cf.sizeOf_spec la lb; omega) β b wb m m' hm hb, rfl⟩
+      -- an array
+      · rename_i le k τ c
+        rw [Rep_block] at hr ⊢
+        obtain ⟨off, rfl, hlen, hoff, he⟩ := hr
+        refine ⟨off, rfl, hlen, Nat.le_trans hoff hm.le_top, ?_⟩
+        exact elems_mono hm (fun y ws => ihR W hW le (by have := Layout.block.sizeOf_spec le k; omega) τ y ws m m' hm)
+          _ off (by rw [hlen]; exact hoff) he
+      -- a vector
+      · rename_i le T targs cargs
+        cases T with
+        | crate _ => rep_absurd hr
+        | builtin b =>
+          cases b <;> (try rep_absurd hr)
+          cases targs with
+          | nil => rep_absurd hr
+          | cons τ targs =>
+            cases targs with
+            | cons _ _ => rep_absurd hr
+            | nil =>
+              cases cargs with
+              | cons _ _ => rep_absurd hr
+              | nil =>
+                rw [Rep_vec] at hr ⊢
+                obtain ⟨off, rfl, hoff, he⟩ := hr
+                refine ⟨off, rfl, Nat.le_trans hoff hm.le_top, ?_⟩
+                exact elems_mono hm (fun y ws => ihR W hW le (by have := Layout.slice.sizeOf_spec le; omega) τ y ws m m' hm)
+                  _ off hoff he
+      -- a slice
+      · rename_i le τ
+        rw [Rep_slice] at hr ⊢
+        obtain ⟨off, rfl, hoff, he⟩ := hr
+        refine ⟨off, rfl, Nat.le_trans hoff hm.le_top, ?_⟩
+        exact elems_mono hm (fun y ws => ihR W hW le (by have := Layout.slice.sizeOf_spec le; omega) τ y ws m m' hm)
+          _ off hoff he
+      -- a setter
+      · rename_i lc α β
+        have ihc := ihR W hW lc (by have := Layout.setter.sizeOf_spec lc; omega)
+        cases β <;> (try rep_absurd hr)
+        · rename_i T targs cargs
+          cases T with
+          | crate _ => rep_absurd hr
+          | builtin b =>
+            cases b <;> (try rep_absurd hr)
+            cases targs with
+            | nil => rep_absurd hr
+            | cons τ targs =>
+              cases targs with
+              | cons _ _ => rep_absurd hr
+              | nil =>
+                cases cargs with
+                | cons _ _ => rep_absurd hr
+                | nil =>
+                  rw [Rep_setter_vec] at hr ⊢
+                  obtain ⟨v, i, wv, hf, hb, hv, rfl⟩ := hr
+                  refine ⟨v, i, wv, hf, hb, ?_, rfl⟩
+                  exact ihc (.adt (.builtin .vec) [τ] []) v wv m m' hm hv
+        · rename_i τ k
+          rw [Rep_setter_array] at hr ⊢
+          obtain ⟨v, i, wv, hf, hb, hv, rfl⟩ := hr
+          refine ⟨v, i, wv, hf, hb, ?_, rfl⟩
+          exact ihc (.array τ k) v wv m m' hm hv
+        · rename_i τ
+          rw [Rep_setter_slice] at hr ⊢
+          obtain ⟨v, i, wv, hf, hb, hv, rfl⟩ := hr
+          refine ⟨v, i, wv, hf, hb, ?_, rfl⟩
+          exact ihc (.slice τ) v wv m m' hm hv
+      -- the backward function of a borrow as a slice
+      · rename_i lb α β
+        cases β <;> (try rep_absurd hr)
+        rename_i τ k
+        rw [Rep_back] at hr ⊢
+        obtain ⟨a, hf, ha⟩ := hr
+        refine ⟨a, hf, ?_⟩
+        exact ihR W hW lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a ws m m' hm ha
+    · intro W hW ls hls tys x ws m m' hm hr
+      cases ls with
+      | nil => cases tys <;> (try rep_absurd hr); rw [RepTuple_nil] at hr ⊢; exact hr
+      | cons l ls =>
+        have ihl := ihR W hW l (by have := List.cons.sizeOf_spec l ls; omega)
+        cases tys with
+        | nil => rep_absurd hr
+        | cons τ tys =>
+          cases tys with
+          | nil =>
+            cases ls with
+            | nil => rw [RepTuple_one] at hr ⊢; exact ihl τ x ws m m' hm hr
+            | cons _ _ => rep_absurd hr
+          | cons τ' tys =>
+            rw [RepTuple_cons] at hr ⊢
+            obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := hr
+            exact ⟨w₁, w₂, ihl τ x.1 w₁ m m' hm h₁,
+              ihT W hW ls (by have := List.cons.sizeOf_spec l ls; omega) (τ' :: tys) x.2 w₂ m m' hm h₂, rfl⟩
+    · intro W hW ls hls Δ xs ws m m' hm hr
+      cases ls with
+      | nil => cases Δ <;> (try rep_absurd hr); rw [RepFields_nil] at hr ⊢; exact hr
+      | cons l ls =>
+        cases Δ with
+        | nil => rep_absurd hr
+        | cons τ Δ =>
+          cases xs with
+          | cons x xs =>
+            rw [RepFields_cons] at hr ⊢
+            obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := hr
+            exact ⟨w₁, w₂, ihR W hW l (by have := List.cons.sizeOf_spec l ls; omega) τ x w₁ m m' hm h₁,
+              ihF W hW ls (by have := List.cons.sizeOf_spec l ls; omega) Δ xs w₂ m m' hm h₂, rfl⟩
 
-  theorem wordsTuple_agree (T : List Type) (C : List Usize)
-      (ws₁ ws₂ : (i : Nat) → Layout → tyAt T i → List L.Word) (hws : WsAgree T ws₁ ws₂) :
-      ∀ (ls : List Layout) (tys : List (Ty N)) (x : Tys.denoteTuple (WEnv.env ⟨T, C, ws₁⟩) tys),
-      wordsTuple ⟨T, C, ws₁⟩ ls tys x = wordsTuple ⟨T, C, ws₂⟩ ls tys x
-    | [], tys, x => by unfold_wordsTuple
-    | l :: ls, [], x => by unfold_wordsTuple
-    | l :: ls, [τ], x => by
-      unfold_wordsTuple
-      exact words_agree T C ws₁ ws₂ hws l τ x
-    | l :: ls, τ :: τ' :: tys, x => by
-      unfold_wordsTuple
-      rw [words_agree T C ws₁ ws₂ hws l τ x.1, wordsTuple_agree T C ws₁ ws₂ hws ls (τ' :: tys) x.2]
-  termination_by ls tys _ => (sizeOf ls, sizeOf tys)
+/-- A value represented in a memory is represented in its extensions -/
+theorem Rep_mono {W : WEnv N} (hW : W.mono) {m m' : L.Mem} (hm : MemExt m m') {l : Layout} {τ : Ty N}
+    {x : τ.denote W.env} {ws : List L.Word} (h : Rep W m l τ x ws) : Rep W m' l τ x ws :=
+  (mono_aux (sizeOf l)).1 W hW l (Nat.le_refl _) τ x ws m m' hm h
 
-  theorem wordsFields_agree (T : List Type) (C : List Usize)
-      (ws₁ ws₂ : (i : Nat) → Layout → tyAt T i → List L.Word) (hws : WsAgree T ws₁ ws₂) :
-      ∀ (ls : List Layout) (Δ : List (Ty N)) (x : HList (Tys.denote (WEnv.env ⟨T, C, ws₁⟩) Δ)),
-      wordsFields ⟨T, C, ws₁⟩ ls Δ x = wordsFields ⟨T, C, ws₂⟩ ls Δ x
-    | [], Δ, x => by unfold_wordsFields
-    | l :: ls, [], x => by unfold_wordsFields
-    | l :: ls, τ :: Δ, .cons x xs => by
-      unfold_wordsFields
-      rw [words_agree T C ws₁ ws₂ hws l τ x, wordsFields_agree T C ws₁ ws₂ hws ls Δ xs]
-  termination_by ls Δ _ => (sizeOf ls, sizeOf Δ)
-end
+theorem RepFields_mono {W : WEnv N} (hW : W.mono) {m m' : L.Mem} (hm : MemExt m m') {ls : List Layout}
+    {Δ : List (Ty N)} {xs : HList (Tys.denote W.env Δ)} {ws : List L.Word} (h : RepFields W m ls Δ xs ws) :
+    RepFields W m' ls Δ xs ws :=
+  (mono_aux (sizeOf ls)).2.2 W hW ls (Nat.le_refl _) Δ xs ws m m' hm h
 
 /-! ## The words at an instance
 
@@ -374,16 +756,187 @@ theorem argEnv_subst (σ : TyEnv) (targs : List (Ty N)) (cargs : List CArg) (ts 
   simp only [Ty.argEnv, TyEnv.mk.injEq]
   exact ⟨denotes_subst σ targs cargs ts, consts_subst σ.consts cargs cs⟩
 
+
+/-! ## The representation at two environments
+
+`Rep` reads its environment through the type environment (the types of the values) and
+the representation of the type parameters: two environments with the same type
+environment whose representations agree agree on every value. -/
+
+/-- The representations of the type parameters of two environments agree -/
+abbrev RepsAgree (T : List Type) (r₁ r₂ : (i : Nat) → Layout → L.Mem → tyAt T i → List L.Word → Prop) : Prop :=
+  ∀ (i : Nat) (l : Layout) (m : L.Mem) (x : tyAt T i) (ws : List L.Word), r₁ i l m x ws ↔ r₂ i l m x ws
+
+theorem repAt_iff {σ : TyEnv} (f g : Layout → (t : Ty N) → L.Mem → t.denote σ → List L.Word → Prop)
+    (h : ∀ l t m y ws, f l t m y ws ↔ g l t m y ws) :
+    ∀ (targs : List (Ty N)) (i : Nat) (l : Layout) (m : L.Mem) (x : tyAt (Tys.denote σ targs) i)
+      (ws : List L.Word), repAt f targs i l m x ws ↔ repAt g targs i l m x ws
+  | [], _, l, m, x, ws => h l .unit m x ws
+  | t :: _, 0, l, m, x, ws => h l t m x ws
+  | _ :: ts, i + 1, l, m, x, ws => repAt_iff f g h ts i l m x ws
+
+theorem agree_aux : ∀ (n : Nat),
+    (∀ (T : List Type) (C : List Usize) (r₁ r₂ : (i : Nat) → Layout → L.Mem → tyAt T i → List L.Word → Prop),
+      RepsAgree T r₁ r₂ → ∀ (l : Layout), sizeOf l ≤ n → ∀ (τ : Ty N) (x : τ.denote (WEnv.env ⟨T, C, r₁⟩))
+      (ws : List L.Word) (m : L.Mem), Rep ⟨T, C, r₁⟩ m l τ x ws ↔ Rep ⟨T, C, r₂⟩ m l τ x ws) ∧
+    (∀ (T : List Type) (C : List Usize) (r₁ r₂ : (i : Nat) → Layout → L.Mem → tyAt T i → List L.Word → Prop),
+      RepsAgree T r₁ r₂ → ∀ (ls : List Layout), sizeOf ls ≤ n → ∀ (tys : List (Ty N))
+      (x : Tys.denoteTuple (WEnv.env ⟨T, C, r₁⟩) tys) (ws : List L.Word) (m : L.Mem),
+      RepTuple ⟨T, C, r₁⟩ m ls tys x ws ↔ RepTuple ⟨T, C, r₂⟩ m ls tys x ws) ∧
+    (∀ (T : List Type) (C : List Usize) (r₁ r₂ : (i : Nat) → Layout → L.Mem → tyAt T i → List L.Word → Prop),
+      RepsAgree T r₁ r₂ → ∀ (ls : List Layout), sizeOf ls ≤ n → ∀ (Δ : List (Ty N))
+      (xs : HList (Tys.denote (WEnv.env ⟨T, C, r₁⟩) Δ)) (ws : List L.Word) (m : L.Mem),
+      RepFields ⟨T, C, r₁⟩ m ls Δ xs ws ↔ RepFields ⟨T, C, r₂⟩ m ls Δ xs ws)
+  | 0 => by
+    refine ⟨?_, ?_, ?_⟩
+    · intro _ _ _ _ _ l hl; cases l <;> simp at hl
+    · intro _ _ _ _ _ ls hl; cases ls <;> simp at hl
+    · intro _ _ _ _ _ ls hl; cases ls <;> simp at hl
+  | n + 1 => by
+    obtain ⟨ihR, ihT, ihF⟩ := agree_aux n
+    refine ⟨?_, ?_, ?_⟩
+    · intro T C r₁ r₂ hr l hl τ x ws m
+      cases l <;> cases τ <;>
+        (try (rw [Rep_var, Rep_var]; exact hr _ _ _ _ _)) <;>
+        (try (rw [Rep_scalar, Rep_scalar])) <;> (try (rw [Rep_bool, Rep_bool])) <;>
+        (try (rw [Rep_unit, Rep_unit])) <;> (try (rw [Rep_char, Rep_char])) <;>
+        (try (simp only [Rep]; done))
+      · rename_i ls tys
+        rw [Rep_tuple, Rep_tuple]
+        exact ihT T C r₁ r₂ hr ls (by have := Layout.tuple.sizeOf_spec ls; omega) tys x ws m
+      · rename_i tagged vs T' targs cargs
+        rw [Rep_adt, Rep_adt]
+        refine exists_congr fun v => exists_congr fun hv => exists_congr fun fs => exists_congr fun wf =>
+          and_congr_right fun _ => and_congr_left fun _ => ?_
+        apply ihF _ _ _ _ _ (vs.getD v [])
+          (by have := sizeOf_getD_le vs v; have := Layout.adt.sizeOf_spec tagged vs
+              simp only [List.getD_eq_getElem?_getD] at *; omega)
+        apply repAt_iff
+        intro l' t m' y ws'
+        split
+        · exact ihR T C r₁ r₂ hr l' (by have := Layout.adt.sizeOf_spec tagged vs; omega) t y ws' m'
+        · exact Iff.rfl
+      · rename_i la lb α β
+        cases x with
+        | cont a =>
+          rw [Rep_cont, Rep_cont]
+          exact exists_congr fun wa => and_congr_left fun _ =>
+            ihR T C r₁ r₂ hr la (by have := Layout.cf.sizeOf_spec la lb; omega) α a wa m
+        | done b =>
+          rw [Rep_done, Rep_done]
+          exact exists_congr fun wb => and_congr_left fun _ =>
+            ihR T C r₁ r₂ hr lb (by have := Layout.cf.sizeOf_spec la lb; omega) β b wb m
+      · rename_i le k τ c
+        rw [Rep_block, Rep_block]
+        exact exists_congr fun off => and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun _ =>
+          forall_congr' fun i => forall_congr' fun hi =>
+            ihR T C r₁ r₂ hr le (by have := Layout.block.sizeOf_spec le k; omega) τ _ _ m
+      · rename_i le T' targs cargs
+        cases T' with
+        | crate _ => simp only [Rep]
+        | builtin b =>
+          cases b <;> (try (simp only [Rep]; done))
+          cases targs with
+          | nil => simp only [Rep]
+          | cons τ targs =>
+            cases targs with
+            | cons _ _ => simp only [Rep]
+            | nil =>
+              cases cargs with
+              | cons _ _ => simp only [Rep]
+              | nil =>
+                rw [Rep_vec, Rep_vec]
+                exact exists_congr fun off => and_congr_right fun _ => and_congr_right fun _ =>
+                  forall_congr' fun i => forall_congr' fun hi =>
+                    ihR T C r₁ r₂ hr le (by have := Layout.slice.sizeOf_spec le; omega) τ _ _ m
+      · rename_i le τ
+        rw [Rep_slice, Rep_slice]
+        exact exists_congr fun off => and_congr_right fun _ => and_congr_right fun _ =>
+          forall_congr' fun i => forall_congr' fun hi =>
+            ihR T C r₁ r₂ hr le (by have := Layout.slice.sizeOf_spec le; omega) τ _ _ m
+      · rename_i lc α β
+        have ihc := ihR T C r₁ r₂ hr lc (by have := Layout.setter.sizeOf_spec lc; omega)
+        cases β <;> (try (simp only [Rep]; done))
+        · rename_i T' targs cargs
+          cases T' with
+          | crate _ => simp only [Rep]
+          | builtin b =>
+            cases b <;> (try (simp only [Rep]; done))
+            cases targs with
+            | nil => simp only [Rep]
+            | cons τ targs =>
+              cases targs with
+              | cons _ _ => simp only [Rep]
+              | nil =>
+                cases cargs with
+                | cons _ _ => simp only [Rep]
+                | nil =>
+                  rw [Rep_setter_vec, Rep_setter_vec]
+                  exact exists_congr fun v => exists_congr fun i => exists_congr fun wv =>
+                    and_congr_right fun _ => and_congr_right fun _ => and_congr_left fun _ =>
+                      ihc (.adt (.builtin .vec) [τ] []) v wv m
+        · rename_i τ k
+          rw [Rep_setter_array, Rep_setter_array]
+          exact exists_congr fun v => exists_congr fun i => exists_congr fun wv =>
+            and_congr_right fun _ => and_congr_right fun _ => and_congr_left fun _ => ihc (.array τ k) v wv m
+        · rename_i τ
+          rw [Rep_setter_slice, Rep_setter_slice]
+          exact exists_congr fun v => exists_congr fun i => exists_congr fun wv =>
+            and_congr_right fun _ => and_congr_right fun _ => and_congr_left fun _ => ihc (.slice τ) v wv m
+      · rename_i lb α β
+        cases β <;> (try (simp only [Rep]; done))
+        rename_i τ k
+        rw [Rep_back, Rep_back]
+        exact exists_congr fun a => and_congr_right fun _ =>
+          ihR T C r₁ r₂ hr lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a ws m
+    · intro T C r₁ r₂ hr ls hls tys x ws m
+      cases ls with
+      | nil => cases tys <;> (try (simp only [RepTuple]; done)) <;> simp only [RepTuple_nil]
+      | cons l ls =>
+        have ihl := ihR T C r₁ r₂ hr l (by have := List.cons.sizeOf_spec l ls; omega)
+        cases tys with
+        | nil => simp only [RepTuple]
+        | cons τ tys =>
+          cases tys with
+          | nil =>
+            cases ls with
+            | nil => rw [RepTuple_one, RepTuple_one]; exact ihl τ x ws m
+            | cons _ _ => simp only [RepTuple]
+          | cons τ' tys =>
+            rw [RepTuple_cons, RepTuple_cons]
+            exact exists_congr fun w₁ => exists_congr fun w₂ => and_congr (ihl τ x.1 w₁ m)
+              (and_congr_left fun _ => ihT T C r₁ r₂ hr ls (by have := List.cons.sizeOf_spec l ls; omega) (τ' :: tys) x.2 w₂ m)
+    · intro T C r₁ r₂ hr ls hls Δ xs ws m
+      cases ls with
+      | nil => cases Δ <;> (try (simp only [RepFields]; done)) <;> simp only [RepFields_nil]
+      | cons l ls =>
+        cases Δ with
+        | nil => simp only [RepFields]
+        | cons τ Δ =>
+          cases xs with
+          | cons x xs =>
+            rw [RepFields_cons, RepFields_cons]
+            exact exists_congr fun w₁ => exists_congr fun w₂ =>
+              and_congr (ihR T C r₁ r₂ hr l (by have := List.cons.sizeOf_spec l ls; omega) τ x w₁ m)
+                (and_congr_left fun _ => ihF T C r₁ r₂ hr ls (by have := List.cons.sizeOf_spec l ls; omega) Δ xs w₂ m)
+
+theorem Rep_agree (T : List Type) (C : List Usize) (r₁ r₂ : (i : Nat) → Layout → L.Mem → tyAt T i → List L.Word → Prop)
+    (hr : RepsAgree T r₁ r₂) (l : Layout) (τ : Ty N) (x : τ.denote (WEnv.env ⟨T, C, r₁⟩)) (ws : List L.Word)
+    (m : L.Mem) : Rep ⟨T, C, r₁⟩ m l τ x ws ↔ Rep ⟨T, C, r₂⟩ m l τ x ws :=
+  (agree_aux (sizeOf l)).1 T C r₁ r₂ hr l (Nat.le_refl _) τ x ws m
+
+theorem RepFields_agree (T : List Type) (C : List Usize) (r₁ r₂ : (i : Nat) → Layout → L.Mem → tyAt T i → List L.Word → Prop)
+    (hr : RepsAgree T r₁ r₂) (ls : List Layout) (Δ : List (Ty N)) (xs : HList (Tys.denote (WEnv.env ⟨T, C, r₁⟩) Δ))
+    (ws : List L.Word) (m : L.Mem) : RepFields ⟨T, C, r₁⟩ m ls Δ xs ws ↔ RepFields ⟨T, C, r₂⟩ m ls Δ xs ws :=
+  (agree_aux (sizeOf ls)).2.2 T C r₁ r₂ hr ls (Nat.le_refl _) Δ xs ws m
+
 /-! ### Heterogeneous equalities between values at equal types -/
 
-theorem heq_ofResult {A A' : Type} (h : A = A') {r : Result A} {r' : Result A'} (hr : HEq r r') :
-    HEq (Option.ofResult r) (Option.ofResult r') := by subst h; cases hr; rfl
-
 theorem heq_fst {A A' B B' : Type} (hA : A = A') (hB : B = B') {p : A × B} {p' : A' × B'}
-    (hp : HEq p p') : HEq p.1 p'.1 := by subst hA; subst hB; cases hp; rfl
+    (h : HEq p p') : HEq p.1 p'.1 := by subst hA; subst hB; cases h; rfl
 
 theorem heq_snd {A A' B B' : Type} (hA : A = A') (hB : B = B') {p : A × B} {p' : A' × B'}
-    (hp : HEq p p') : HEq p.2 p'.2 := by subst hA; subst hB; cases hp; rfl
+    (h : HEq p p') : HEq p.2 p'.2 := by subst hA; subst hB; cases h; rfl
 
 theorem heq_cont {A A' B B' : Type} (hA : A = A') (hB : B = B') {a : A} {x' : ControlFlow A' B'}
     (h : HEq (ControlFlow.cont a : ControlFlow A B) x') : ∃ a', x' = .cont a' ∧ HEq a a' := by
@@ -393,72 +946,228 @@ theorem heq_done {A A' B B' : Type} (hA : A = A') (hB : B = B') {b : B} {x' : Co
     (h : HEq (ControlFlow.done b : ControlFlow A B) x') : ∃ b', x' = .done b' ∧ HEq b b' := by
   subst hA; subst hB; cases h; exact ⟨b, rfl, HEq.rfl⟩
 
-theorem heq_option {A A' : Type} (h : A = A') {o : Option A} {o' : Option A'} (ho : HEq o o') :
-    (o = none ∧ o' = none) ∨ ∃ v v', o = some v ∧ o' = some v' ∧ HEq v v' := by
-  subst h; cases ho
-  cases o with
-  | none => exact Or.inl ⟨rfl, rfl⟩
-  | some v => exact Or.inr ⟨v, v, rfl, rfl, HEq.rfl⟩
+/-- The elements of two lists which are heterogeneously equal (at equal types) -/
+theorem heq_elems {A A' : Type} (hA : A = A') {xs : List A} {xs' : List A'} (h : HEq xs xs') :
+    xs.length = xs'.length ∧ ∀ (i : Nat) (hi : i < xs.length) (hi' : i < xs'.length), HEq xs[i] xs'[i] := by
+  subst hA; cases h; exact ⟨rfl, fun _ _ _ => HEq.rfl⟩
 
-theorem elimWords_congr (T : TypeRef N) {ρ₁ ρ₂ : TyEnv} (h : ρ₁ = ρ₂)
-    {x₁ : TypeRef.denote T ρ₁} {x₂ : TypeRef.denote T ρ₂} (hx : HEq x₁ x₂)
-    {A₁ : Alts ((TypeRef.variants T).map (Tys.denote ρ₁)) (List L.Word)}
-    {A₂ : Alts ((TypeRef.variants T).map (Tys.denote ρ₂)) (List L.Word)} (hA : HEq A₁ A₂) :
-    elimWords T ρ₁ x₁ A₁ = elimWords T ρ₂ x₂ A₂ := by
-  subst h; cases hx; cases hA; rfl
+theorem heq_array {A A' : Type} (hA : A = A') {n n' : Usize} (hn : n = n') {a : Std.Array A n}
+    {a' : Std.Array A' n'} (h : HEq a a') : HEq (Std.Array.val a) (Std.Array.val a') := by
+  subst hA; subst hn; cases h; rfl
 
-/-- The alternatives at two environments with equal types and agreeing words -/
-theorem alts_heq {T₁ T₂ : List Type} (hT : T₁ = T₂) {C₁ C₂ : List Usize} (hC : C₁ = C₂)
-    {ws₁ : (i : Nat) → Layout → tyAt T₁ i → List L.Word}
-    {ws₂ : (i : Nat) → Layout → tyAt T₂ i → List L.Word}
-    (hws : ∀ (i : Nat) (l : Layout) (x₁ : tyAt T₁ i) (x₂ : tyAt T₂ i), HEq x₁ x₂ →
-      ws₁ i l x₁ = ws₂ i l x₂)
-    (tagged : Bool) (v pre : Nat) (shape : List (List (Ty N))) (vs : List (List Layout)) :
-    HEq (alts ⟨T₁, C₁, ws₁⟩ tagged v pre shape vs) (alts ⟨T₂, C₂, ws₂⟩ tagged v pre shape vs) := by
-  subst hT; subst hC
-  exact heq_of_eq (alts_agree T₁ C₁ ws₁ ws₂ (fun i l x => hws i l x x HEq.rfl) tagged v pre shape vs)
+theorem heq_slice {A A' : Type} (hA : A = A') {s : Slice A} {s' : Slice A'} (h : HEq s s') :
+    HEq (Slice.val s) (Slice.val s') := by subst hA; cases h; rfl
 
-/-! ### The substitution lemma -/
+theorem heq_vec {A A' : Type} (hA : A = A') {v : alloc.vec.Vec A} {v' : alloc.vec.Vec A'} (h : HEq v v') :
+    HEq (alloc.vec.Vec.val v) (alloc.vec.Vec.val v') := by subst hA; cases h; rfl
+
+theorem heq_array_set {A A' : Type} (hA : A = A') {n n' : Usize} (hn : n = n') {a : Std.Array A n}
+    {a' : Std.Array A' n'} (h : HEq a a') (i : Usize) : HEq (Std.Array.set a i) (Std.Array.set a' i) := by
+  subst hA; subst hn; cases h; rfl
+
+theorem heq_slice_set {A A' : Type} (hA : A = A') {s : Slice A} {s' : Slice A'} (h : HEq s s') (i : Usize) :
+    HEq (Slice.set s i) (Slice.set s' i) := by subst hA; cases h; rfl
+
+theorem heq_vec_set {A A' : Type} (hA : A = A') {v : alloc.vec.Vec A} {v' : alloc.vec.Vec A'} (h : HEq v v')
+    (i : Usize) : HEq (alloc.vec.Vec.set v i) (alloc.vec.Vec.set v' i) := by subst hA; cases h; rfl
+
+theorem heq_from_slice {A A' : Type} (hA : A = A') {n n' : Usize} (hn : n = n') {a : Std.Array A n}
+    {a' : Std.Array A' n'} (h : HEq a a') : HEq (Std.Array.from_slice a) (Std.Array.from_slice a') := by
+  subst hA; subst hn; cases h; rfl
+
+/-- Two bounded quantifications over the elements of two lists, pointwise equivalent -/
+theorem forall_elems_congr {A A' : Type} (P : Nat → A → Prop) (P' : Nat → A' → Prop)
+    (xs : List A) (xs' : List A') (hlen : xs.length = xs'.length)
+    (h : ∀ (i : Nat) (hi : i < xs.length) (hi' : i < xs'.length), P i xs[i] ↔ P' i xs'[i]) :
+    (∀ (i : Nat) (hi : i < xs.length), P i xs[i]) ↔ (∀ (i : Nat) (hi : i < xs'.length), P' i xs'[i]) :=
+  ⟨fun hp i hi' => (h i (hlen ▸ hi') hi').mp (hp i _), fun hp i hi => (h i hi (hlen ▸ hi)).mpr (hp i _)⟩
+
+/-- The representation of an ADT at two equal type environments and agreeing
+representations of the parameters -/
+theorem adt_congr (T : TypeRef N) (tagged : Bool) (vs : List (List Layout)) (m : L.Mem) (ws : List L.Word)
+    {ρ₁ ρ₂ : TyEnv} (hρ : ρ₁ = ρ₂) {x₁ : TypeRef.denote T ρ₁} {x₂ : TypeRef.denote T ρ₂} (hx : HEq x₁ x₂)
+    (r₁ : (i : Nat) → Layout → L.Mem → tyAt ρ₁.types i → List L.Word → Prop)
+    (r₂ : (i : Nat) → Layout → L.Mem → tyAt ρ₂.types i → List L.Word → Prop)
+    (hr : ∀ (i : Nat) (l : Layout) (m : L.Mem) (y₁ : tyAt ρ₁.types i) (y₂ : tyAt ρ₂.types i) (ws : List L.Word),
+      HEq y₁ y₂ → (r₁ i l m y₁ ws ↔ r₂ i l m y₂ ws)) :
+    (∃ (v : Nat) (hv : v < (TypeRef.variants T).length)
+        (fs : HList (Tys.denote ρ₁ ((TypeRef.variants T).getD v []))) (wf : List L.Word),
+        Canon T ρ₁ x₁ v hv fs ∧ RepFields ⟨ρ₁.types, ρ₁.consts, r₁⟩ m (vs.getD v []) ((TypeRef.variants T).getD v []) fs wf ∧
+        ws = (if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v)) ++ wf ++
+          zeros (Layout.sizess (vs.drop (v + 1)))) ↔
+    (∃ (v : Nat) (hv : v < (TypeRef.variants T).length)
+        (fs : HList (Tys.denote ρ₂ ((TypeRef.variants T).getD v []))) (wf : List L.Word),
+        Canon T ρ₂ x₂ v hv fs ∧ RepFields ⟨ρ₂.types, ρ₂.consts, r₂⟩ m (vs.getD v []) ((TypeRef.variants T).getD v []) fs wf ∧
+        ws = (if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v)) ++ wf ++
+          zeros (Layout.sizess (vs.drop (v + 1)))) := by
+  subst hρ
+  cases hx
+  exact exists_congr fun v => exists_congr fun hv => exists_congr fun fs => exists_congr fun wf =>
+    and_congr_right fun _ => and_congr_left fun _ =>
+      RepFields_agree ρ₁.types ρ₁.consts r₁ r₂ (fun i l m y ws => hr i l m y y ws HEq.rfl) _ _ fs wf m
+
+/-! ## The representation at an instance
+
+The compiler resolves the type variables of an instance by substitution (`subst`); the
+representation of a value at the instantiated environment is that of the substituted
+descriptor at the base environment (the value is the same, its types at the two
+environments being equal, `denote_subst`). -/
 
 section
-variable (W : WEnv N) (targs : List (Ty N)) (cargs : List CArg)
-  (f : Layout → (t : Ty N) → t.denote W.env → List L.Word)
+variable [DecidableEq N] (W : WEnv N) (targs : List (Ty N)) (cargs : List CArg)
+  (f : Layout → (t : Ty N) → L.Mem → t.denote W.env → List L.Word → Prop)
 
-/-- `f` is `words W` at the layouts of size at most `n` -/
+/-- `f` is `Rep W` at the layouts of size at most `n` -/
 abbrev FBelow (n : Nat) : Prop :=
-  ∀ (l : Layout) (t : Ty N) (y : t.denote W.env), sizeOf l ≤ n → f l t y = words W l t y
+  ∀ (l : Layout) (t : Ty N) (m : L.Mem) (y : t.denote W.env) (ws : List L.Word), sizeOf l ≤ n →
+    (f l t m y ws ↔ Rep W m l t y ws)
 
 /-- The case of a type variable (at any layout) -/
 theorem var_subst (l : Layout) (i : Nat) (x : (Ty.var i).denote (W.inst targs cargs f).env)
-    (x' : (targs.getD i .unit).denote W.env) (hx : HEq x x') (hf : FBelow W f (sizeOf l)) :
-    words (W.inst targs cargs f) l (.var i) x = words W l (targs.getD i .unit) x' := by
-  unfold_words
-  show wordsAt f targs i l x = _
-  rw [show wordsAt f targs i l x = f l (targs.getD i .unit) (conv targs i x) from wordsAt_eq f l targs i x,
-    hf l _ _ (Nat.le_refl _), show conv targs i x = x' from eq_of_heq ((conv_heq targs i x).trans hx)]
+    (x' : (targs.getD i .unit).denote W.env) (hx : HEq x x') (hf : FBelow W f (sizeOf l)) (m : L.Mem)
+    (ws : List L.Word) : Rep (W.inst targs cargs f) m l (.var i) x ws ↔ Rep W m l (targs.getD i .unit) x' ws := by
+  rw [Rep_var]
+  show repAt f targs i l m x ws ↔ _
+  rw [repAt_eq, hf l _ m _ ws (Nat.le_refl _),
+    show conv targs i x = x' from eq_of_heq ((conv_heq targs i x).trans hx)]
 
 /-- The statement for a value (with the substituted descriptor as a variable, so that the
-cases of the descriptor rewrite it) -/
+cases of the descriptor rewrite it); the descriptor is plain (`Ty.plainB`) -/
 def SubstP (l : Layout) (φ : Ty N) : Prop :=
-  ∀ (φ' : Ty N), subst targs cargs φ = φ' →
+  φ.plain → ∀ (φ' : Ty N), subst targs cargs φ = φ' →
     ∀ (x : φ.denote (W.inst targs cargs f).env) (x' : φ'.denote W.env), HEq x x' →
-    FBelow W f (sizeOf l) → words (W.inst targs cargs f) l φ x = words W l φ' x'
+    FBelow W f (sizeOf l) → ∀ (m : L.Mem) (ws : List L.Word),
+    (Rep (W.inst targs cargs f) m l φ x ws ↔ Rep W m l φ' x' ws)
 
 /-- The statement for a tuple -/
 def SubstT (ls : List Layout) (tys : List (Ty N)) : Prop :=
-  ∀ (tys' : List (Ty N)), substs targs cargs tys = tys' →
+  Tys.plainB tys = true → ∀ (tys' : List (Ty N)), substs targs cargs tys = tys' →
     ∀ (x : Tys.denoteTuple (W.inst targs cargs f).env tys) (x' : Tys.denoteTuple W.env tys'),
-    HEq x x' → FBelow W f (sizeOf ls) →
-    wordsTuple (W.inst targs cargs f) ls tys x = wordsTuple W ls tys' x'
+    HEq x x' → FBelow W f (sizeOf ls) → ∀ (m : L.Mem) (ws : List L.Word),
+    (RepTuple (W.inst targs cargs f) m ls tys x ws ↔ RepTuple W m ls tys' x' ws)
 
 /-- The statement for the arguments of an ADT, at the two environments of its fields -/
 def SubstA (vs : List (List Layout)) (ts : List (Ty N)) : Prop :=
-  FBelow W f (sizeOf vs) → ∀ (ts' : List (Ty N)), substs targs cargs ts = ts' →
-    ∀ (i : Nat) (l : Layout) (y₁ : tyAt (Tys.denote (W.inst targs cargs f).env ts) i)
-      (y₂ : tyAt (Tys.denote W.env ts') i), HEq y₁ y₂ →
-      wordsAt (fun l' t y => if _ : sizeOf l' < sizeOf vs then words (W.inst targs cargs f) l' t y else [])
-          ts i l y₁ =
-        wordsAt (fun l' t y => if _ : sizeOf l' < sizeOf vs then words W l' t y else []) ts' i l y₂
+  Tys.plainB ts = true → FBelow W f (sizeOf vs) → ∀ (ts' : List (Ty N)), substs targs cargs ts = ts' →
+    ∀ (i : Nat) (l : Layout) (m : L.Mem) (y₁ : tyAt (Tys.denote (W.inst targs cargs f).env ts) i)
+      (y₂ : tyAt (Tys.denote W.env ts') i) (ws : List L.Word), HEq y₁ y₂ →
+      (repAt (fun l' t m' y ws' => if _ : sizeOf l' < sizeOf vs then Rep (W.inst targs cargs f) m' l' t y ws' else False)
+          ts i l m y₁ ws ↔
+        repAt (fun l' t m' y ws' => if _ : sizeOf l' < sizeOf vs then Rep W m' l' t y ws' else False) ts' i l m y₂ ws)
+
+/-- The elements of a container, at the two environments -/
+theorem elems_subst (le : Layout) (τ : Ty N) (hτ : τ.plain) (hf : FBelow W f (sizeOf le))
+    (ih : SubstP W targs cargs f le τ) (xs : List (τ.denote (W.inst targs cargs f).env))
+    (xs' : List ((subst targs cargs τ).denote W.env)) (hx : HEq xs xs') (m : L.Mem) :
+    xs.length = xs'.length ∧ ∀ (off : Nat),
+    ((∀ (i : Nat) (hi : i < xs.length), Rep (W.inst targs cargs f) m le τ xs[i] (heapWords m (off + i * le.size) le.size)) ↔
+      (∀ (i : Nat) (hi : i < xs'.length), Rep W m le (subst targs cargs τ) xs'[i] (heapWords m (off + i * le.size) le.size))) := by
+  obtain ⟨hlen, he⟩ := heq_elems (denote_subst W.env targs cargs τ).symm hx
+  exact ⟨hlen, fun off => forall_elems_congr
+    (fun i y => Rep (W.inst targs cargs f) m le τ y (heapWords m (off + i * le.size) le.size))
+    (fun i y => Rep W m le (subst targs cargs τ) y (heapWords m (off + i * le.size) le.size))
+    xs xs' hlen fun i hi hi' => ih hτ _ rfl _ _ (he i hi hi') hf m _⟩
+
+/-- The nested shapes (a vector, the closures): stated with the concrete descriptors, so
+that the substituted descriptor computes -/
+theorem vec_subst (le : Layout) (τ : Ty N) (hf : FBelow W f (sizeOf le)) (ih : SubstP W targs cargs f le τ) :
+    SubstP W targs cargs f (.slice le) (.adt (.builtin .vec) [τ] []) := by
+  intro hp φ' hφ x x' hx _ m ws
+  have hτ : τ.plain := (plains_cons τ [] hp).1
+  simp only [subst, substs, List.map] at hφ; subst hφ
+  rw [Rep_vec, Rep_vec]
+  obtain ⟨hlen, he⟩ := elems_subst W targs cargs f le τ hτ hf ih _ _
+    (heq_vec (denote_subst W.env targs cargs τ).symm hx) m
+  exact exists_congr fun off => and_congr (by rw [hlen]) (and_congr (by rw [hlen]) (he off))
+
+theorem setter_array_subst (lc : Layout) (α τ : Ty N) (k : CArg) (hτ : τ.plain) (hf : FBelow W f (sizeOf lc))
+    (ih : SubstP W targs cargs f lc (.array τ k)) :
+    SubstP W targs cargs f (.setter lc) (.arrow α (.array τ k)) := by
+  intro _ φ' hφ x x' hx _ m ws
+  simp only [subst] at hφ; subst hφ
+  rw [Rep_setter_array, Rep_setter_array]
+  have hA := (denote_subst W.env targs cargs τ).symm
+  have hn : CArg.denote (W.inst targs cargs f).consts k = CArg.denote W.consts (substCArg cargs k) := by
+    show CArg.denote _ k = CArg.denote _ (substCArg cargs k); rw [CArg.denote_substCArg]
+  constructor
+  · rintro ⟨v, i, wv, hfv, hb, hv, rfl⟩
+    refine ⟨cast (by rw [hA, hn]) v, i, wv, ?_, ?_, ?_, rfl⟩
+    · exact (hx.symm.trans hfv).trans (heq_array_set hA hn (cast_heq _ _).symm i)
+    · rw [← (heq_elems hA (heq_array hA hn (cast_heq _ _).symm)).1]; exact hb
+    · exact (ih hτ _ rfl v _ (cast_heq _ _).symm hf m wv).mp hv
+  · rintro ⟨v', i, wv, hfv, hb, hv, rfl⟩
+    refine ⟨cast (by rw [hA, hn]) v', i, wv, ?_, ?_, ?_, rfl⟩
+    · exact (hx.trans hfv).trans (heq_array_set hA.symm hn.symm (cast_heq _ _).symm i)
+    · rw [← (heq_elems hA.symm (heq_array hA.symm hn.symm (cast_heq _ _).symm)).1]; exact hb
+    · exact (ih hτ _ rfl _ v' (cast_heq _ _) hf m wv).mpr hv
+
+theorem setter_slice_subst (lc : Layout) (α τ : Ty N) (hτ : τ.plain) (hf : FBelow W f (sizeOf lc))
+    (ih : SubstP W targs cargs f lc (.slice τ)) :
+    SubstP W targs cargs f (.setter lc) (.arrow α (.slice τ)) := by
+  intro _ φ' hφ x x' hx _ m ws
+  simp only [subst] at hφ; subst hφ
+  rw [Rep_setter_slice, Rep_setter_slice]
+  have hA := (denote_subst W.env targs cargs τ).symm
+  constructor
+  · rintro ⟨v, i, wv, hfv, hb, hv, rfl⟩
+    refine ⟨cast (congrArg Slice hA) v, i, wv, ?_, ?_, ?_, rfl⟩
+    · exact (hx.symm.trans hfv).trans (heq_slice_set hA (cast_heq _ _).symm i)
+    · rw [← (heq_elems hA (heq_slice hA (cast_heq _ _).symm)).1]; exact hb
+    · exact (ih hτ _ rfl v _ (cast_heq _ _).symm hf m wv).mp hv
+  · rintro ⟨v', i, wv, hfv, hb, hv, rfl⟩
+    refine ⟨cast (congrArg Slice hA).symm v', i, wv, ?_, ?_, ?_, rfl⟩
+    · exact (hx.trans hfv).trans (heq_slice_set hA.symm (cast_heq _ _).symm i)
+    · rw [← (heq_elems hA.symm (heq_slice hA.symm (cast_heq _ _).symm)).1]; exact hb
+    · exact (ih hτ _ rfl _ v' (cast_heq _ _) hf m wv).mpr hv
+
+theorem setter_vec_subst (lc : Layout) (α τ : Ty N) (hτ : τ.plain) (hf : FBelow W f (sizeOf lc))
+    (ih : SubstP W targs cargs f lc (.adt (.builtin .vec) [τ] [])) :
+    SubstP W targs cargs f (.setter lc) (.arrow α (.adt (.builtin .vec) [τ] [])) := by
+  intro _ φ' hφ x x' hx _ m ws
+  simp only [subst, substs, List.map] at hφ; subst hφ
+  rw [Rep_setter_vec, Rep_setter_vec]
+  have hA := (denote_subst W.env targs cargs τ).symm
+  have hp : (Ty.adt (.builtin .vec) [τ] []).plain := by
+    simp only [Ty.plain, Ty.plainB, Tys.plainB, Bool.and_true]; exact hτ
+  constructor
+  · rintro ⟨v, i, wv, hfv, hb, hv, rfl⟩
+    refine ⟨cast (congrArg alloc.vec.Vec hA) v, i, wv, ?_, ?_, ?_, rfl⟩
+    · exact (hx.symm.trans hfv).trans (heq_vec_set hA (cast_heq _ _).symm i)
+    · rw [← (heq_elems hA (heq_vec hA (cast_heq _ _).symm)).1]; exact hb
+    · exact (ih hp _ rfl v _ (cast_heq _ _).symm hf m wv).mp hv
+  · rintro ⟨v', i, wv, hfv, hb, hv, rfl⟩
+    refine ⟨cast (congrArg alloc.vec.Vec hA).symm v', i, wv, ?_, ?_, ?_, rfl⟩
+    · exact (hx.trans hfv).trans (heq_vec_set hA.symm (cast_heq _ _).symm i)
+    · rw [← (heq_elems hA.symm (heq_vec hA.symm (cast_heq _ _).symm)).1]; exact hb
+    · exact (ih hp _ rfl _ v' (cast_heq _ _) hf m wv).mpr hv
+
+theorem back_subst (lb : Layout) (α τ : Ty N) (k : CArg) (hτ : τ.plain) (hf : FBelow W f (sizeOf lb))
+    (ih : SubstP W targs cargs f lb (.array τ k)) :
+    SubstP W targs cargs f (.back lb) (.arrow α (.array τ k)) := by
+  intro _ φ' hφ x x' hx _ m ws
+  simp only [subst] at hφ; subst hφ
+  rw [Rep_back, Rep_back]
+  have hA := (denote_subst W.env targs cargs τ).symm
+  have hn : CArg.denote (W.inst targs cargs f).consts k = CArg.denote W.consts (substCArg cargs k) := by
+    show CArg.denote _ k = CArg.denote _ (substCArg cargs k); rw [CArg.denote_substCArg]
+  constructor
+  · rintro ⟨a, hfa, ha⟩
+    refine ⟨cast (by rw [hA, hn]) a, ?_, ?_⟩
+    · exact (hx.symm.trans hfa).trans (heq_from_slice hA hn (cast_heq _ _).symm)
+    · exact (ih hτ _ rfl a _ (cast_heq _ _).symm hf m ws).mp ha
+  · rintro ⟨a', hfa, ha⟩
+    refine ⟨cast (by rw [hA, hn]) a', ?_, ?_⟩
+    · exact (hx.trans hfa).trans (heq_from_slice hA.symm hn.symm (cast_heq _ _).symm)
+    · exact (ih hτ _ rfl _ a' (cast_heq _ _) hf m ws).mpr ha
+
+/-- Close a goal whose hypothesis `h` is a representation at a descriptor of the wrong
+shape (possibly with the substitution of the instance applied) -/
+macro "shape_absurd" h:ident : tactic =>
+  `(tactic| first
+    | (simp only [subst, substs, List.map, Rep] at $h:ident; done)
+    | (have hh := Rep_slice_adt_shape _ _ _ $h:ident; simp [substs] at hh; done)
+    | (have hh := Rep_setter_arrow_shape _ _ _ $h:ident; simp [subst, substs] at hh; done)
+    | (have hh := Rep_back_arrow_shape _ _ _ $h:ident; simp [subst, substs] at hh; done))
 
 /-- The substitution lemma, by induction on the size of the layouts -/
 theorem subst_aux : ∀ (n : Nat),
@@ -473,93 +1182,164 @@ theorem subst_aux : ∀ (n : Nat),
   | n + 1 => by
     obtain ⟨ihw', iht, iha⟩ := subst_aux n
     refine ⟨?_, ?_, ?_⟩
-    · intro l hl φ φ' hφ x x' hx hf
-      cases l <;> cases φ <;> simp only [subst] at hφ <;> subst hφ
-      all_goals first
-        | exact var_subst W targs cargs f _ _ x x' hx hf
-        | (unfold_words; have e : x = x' := eq_of_heq hx; subst e; rfl)
-        | (rename_i ls tys
-           unfold_words
-           exact iht ls (by have := Layout.tuple.sizeOf_spec ls; omega) tys _ rfl x x' hx
-             (fun l' t y h => hf l' t y (by have := Layout.tuple.sizeOf_spec ls; omega)))
-        | (rename_i tagged vs T ts cs
-           unfold_words
-           apply elimWords_congr T (argEnv_subst W.env targs cargs ts cs).symm hx
-           apply alts_heq (denotes_subst W.env targs cargs ts).symm (consts_subst W.consts cargs cs).symm
-           intro i l y₁ y₂ hy
-           exact iha vs (by have := Layout.adt.sizeOf_spec tagged vs; omega) ts
-             (fun l' t y h => hf l' t y (by have := Layout.adt.sizeOf_spec tagged vs; omega))
-             _ rfl i l y₁ y₂ hy)
-        | (rename_i la lb α β
-           cases x with
-           | cont a =>
-             obtain ⟨a', rfl, ha⟩ := heq_cont (denote_subst W.env targs cargs α).symm
-               (denote_subst W.env targs cargs β).symm hx
-             unfold_words
-             rw [ihw' la (by have := Layout.cf.sizeOf_spec la lb; omega) α _ rfl a a' ha
-               (fun l' t y h => hf l' t y (by have := Layout.cf.sizeOf_spec la lb; omega))]
-           | done b =>
-             obtain ⟨b', rfl, hb⟩ := heq_done (denote_subst W.env targs cargs α).symm
-               (denote_subst W.env targs cargs β).symm hx
-             unfold_words
-             rw [ihw' lb (by have := Layout.cf.sizeOf_spec la lb; omega) β _ rfl b b' hb
-               (fun l' t y h => hf l' t y (by have := Layout.cf.sizeOf_spec la lb; omega))])
-        | unfold_words
-    · intro ls hls tys tys' htys x x' hx hf
+    · intro l hl φ hplain φ' hφ x x' hx hf m ws
+      cases l <;> cases φ <;> simp only [subst] at hφ <;> subst hφ <;>
+        (try exact var_subst W targs cargs f _ _ x x' hx hf m ws) <;>
+        (try (first
+          | (rw [Rep_scalar, Rep_scalar]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl)
+          | (rw [Rep_bool, Rep_bool]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl)
+          | (rw [Rep_unit, Rep_unit]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl)
+          | (rw [Rep_char, Rep_char]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl))) <;>
+        (try (simp only [Rep]; done))
+      -- a tuple
+      · rename_i ls tys
+        rw [Rep_tuple, Rep_tuple]
+        exact iht ls (by have := Layout.tuple.sizeOf_spec ls; omega) tys (plain_tuple tys hplain) _ rfl x x' hx
+          (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.tuple.sizeOf_spec ls; omega)) m ws
+      -- an ADT: the fields at the environments of the arguments, which agree (`SubstA`)
+      · rename_i tagged vs T ts cs
+        rw [Rep_adt, Rep_adt]
+        refine adt_congr T tagged vs m ws (argEnv_subst W.env targs cargs ts cs).symm hx _ _ ?_
+        intro i l m' y₁ y₂ ws' hy
+        exact iha vs (by have := Layout.adt.sizeOf_spec tagged vs; omega) ts (plain_adt T ts cs hplain)
+          (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.adt.sizeOf_spec tagged vs; omega))
+          _ rfl i l m' y₁ y₂ ws' hy
+      -- a `ControlFlow`
+      · rename_i la lb α β
+        obtain ⟨hα, hβ⟩ := plain_cf α β hplain
+        cases x with
+        | cont a =>
+          obtain ⟨a', rfl, ha⟩ := heq_cont (denote_subst W.env targs cargs α).symm
+            (denote_subst W.env targs cargs β).symm hx
+          rw [Rep_cont, Rep_cont]
+          exact exists_congr fun wa => and_congr_left fun _ =>
+            ihw' la (by have := Layout.cf.sizeOf_spec la lb; omega) α hα _ rfl a a' ha
+              (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.cf.sizeOf_spec la lb; omega)) m wa
+        | done b =>
+          obtain ⟨b', rfl, hb⟩ := heq_done (denote_subst W.env targs cargs α).symm
+            (denote_subst W.env targs cargs β).symm hx
+          rw [Rep_done, Rep_done]
+          exact exists_congr fun wb => and_congr_left fun _ =>
+            ihw' lb (by have := Layout.cf.sizeOf_spec la lb; omega) β hβ _ rfl b b' hb
+              (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.cf.sizeOf_spec la lb; omega)) m wb
+      -- an array
+      · rename_i le k τ c
+        rw [Rep_block, Rep_block]
+        obtain ⟨hlen, he⟩ := elems_subst W targs cargs f le τ (plain_array τ c hplain)
+          (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.block.sizeOf_spec le k; omega))
+          (ihw' le (by have := Layout.block.sizeOf_spec le k; omega) τ) _ _
+          (heq_array (denote_subst W.env targs cargs τ).symm
+            (by show CArg.denote _ c = CArg.denote _ (substCArg cargs c); rw [CArg.denote_substCArg]) hx) m
+        exact exists_congr fun off => and_congr_right fun _ => and_congr (by rw [hlen]) (and_congr_right fun _ => he off)
+      -- a vector
+      · rename_i le T ts cs
+        cases T with
+        | crate _ => constructor <;> intro h <;> shape_absurd h
+        | builtin b =>
+          cases b <;> (try (constructor <;> intro h <;> shape_absurd h; done))
+          cases ts with
+          | nil => constructor <;> intro h <;> shape_absurd h
+          | cons τ ts =>
+            cases ts with
+            | cons _ _ => constructor <;> intro h <;> shape_absurd h
+            | nil =>
+              cases cs with
+              | cons _ _ => constructor <;> intro h <;> shape_absurd h
+              | nil =>
+                exact vec_subst W targs cargs f le τ
+                  (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.slice.sizeOf_spec le; omega))
+                  (ihw' le (by have := Layout.slice.sizeOf_spec le; omega) τ) hplain _ rfl x x' hx hf m ws
+      -- a slice
+      · rename_i le τ
+        rw [Rep_slice, Rep_slice]
+        obtain ⟨hlen, he⟩ := elems_subst W targs cargs f le τ (plain_slice τ hplain)
+          (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.slice.sizeOf_spec le; omega))
+          (ihw' le (by have := Layout.slice.sizeOf_spec le; omega) τ) _ _
+          (heq_slice (denote_subst W.env targs cargs τ).symm hx) m
+        exact exists_congr fun off => and_congr (by rw [hlen]) (and_congr (by rw [hlen]) (he off))
+      -- a setter: the container is explicit (`plain`)
+      · rename_i lc α β
+        have ihc := ihw' lc (by have := Layout.setter.sizeOf_spec lc; omega)
+        have hfc : FBelow W f (sizeOf lc) :=
+          fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.setter.sizeOf_spec lc; omega)
+        obtain ⟨-, hβ⟩ := plain_arrow α β hplain
+        rcases hβ with ⟨τ, k, rfl, hτ⟩ | ⟨τ, rfl, hτ⟩ | ⟨τ, rfl, hτ⟩
+        · exact setter_array_subst W targs cargs f lc α τ k hτ hfc (ihc _) hplain _ rfl x x' hx hf m ws
+        · exact setter_slice_subst W targs cargs f lc α τ hτ hfc (ihc _) hplain _ rfl x x' hx hf m ws
+        · exact setter_vec_subst W targs cargs f lc α τ hτ hfc (ihc _) hplain _ rfl x x' hx hf m ws
+      -- the backward function of a borrow as a slice
+      · rename_i lb α β
+        have ihb := ihw' lb (by have := Layout.back.sizeOf_spec lb; omega)
+        have hfb : FBelow W f (sizeOf lb) :=
+          fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.back.sizeOf_spec lb; omega)
+        obtain ⟨-, hβ⟩ := plain_arrow α β hplain
+        rcases hβ with ⟨τ, k, rfl, hτ⟩ | ⟨τ, rfl, hτ⟩ | ⟨τ, rfl, hτ⟩
+        · exact back_subst W targs cargs f lb α τ k hτ hfb (ihb _) hplain _ rfl x x' hx hf m ws
+        · constructor <;> intro h <;> shape_absurd h
+        · constructor <;> intro h <;> shape_absurd h
+    · intro ls hls tys hplain tys' htys x x' hx hf m ws
       cases ls with
-      | nil => subst htys; unfold_wordsTuple
+      | nil =>
+        cases tys with
+        | nil => simp only [substs] at htys; subst htys; simp only [RepTuple_nil]
+        | cons _ _ => simp only [substs] at htys; subst htys; simp only [RepTuple]
       | cons l ls =>
         cases tys with
-        | nil => simp only [substs] at htys; subst htys; unfold_wordsTuple
+        | nil => simp only [substs] at htys; subst htys; simp only [RepTuple]
         | cons τ tys =>
+          obtain ⟨hτ, htys'⟩ := plains_cons τ tys hplain
           cases tys with
           | nil =>
             simp only [substs] at htys; subst htys
-            unfold_wordsTuple
-            exact ihw' l (by have := List.cons.sizeOf_spec l ls; omega) τ _ rfl x x' hx
-              (fun l' t y h => hf l' t y (by have := List.cons.sizeOf_spec l ls; omega))
+            cases ls with
+            | nil =>
+              rw [RepTuple_one, RepTuple_one]
+              exact ihw' l (by have := List.cons.sizeOf_spec l ([] : List Layout); omega) τ hτ _ rfl x x' hx
+                (fun l' t m' y ws' h => hf l' t m' y ws' (by have := List.cons.sizeOf_spec l ([] : List Layout); omega)) m ws
+            | cons _ _ => simp only [RepTuple]
           | cons τ' tys =>
             simp only [substs] at htys; subst htys
-            unfold_wordsTuple
-            rw [ihw' l (by have := List.cons.sizeOf_spec l ls; omega) τ _ rfl x.1 x'.1
+            rw [RepTuple_cons, RepTuple_cons]
+            exact exists_congr fun w₁ => exists_congr fun w₂ => and_congr
+              (ihw' l (by have := List.cons.sizeOf_spec l ls; omega) τ hτ _ rfl x.1 x'.1
                 (heq_fst (denote_subst W.env targs cargs τ).symm
                   (denoteTuple_subst W.env targs cargs (τ' :: tys)).symm hx)
-                (fun l' t y h => hf l' t y (by have := List.cons.sizeOf_spec l ls; omega)),
-              iht ls (by have := List.cons.sizeOf_spec l ls; omega) (τ' :: tys)
+                (fun l' t m' y ws' h => hf l' t m' y ws' (by have := List.cons.sizeOf_spec l ls; omega)) m w₁)
+              (and_congr_left fun _ => iht ls (by have := List.cons.sizeOf_spec l ls; omega) (τ' :: tys) htys'
                 (subst targs cargs τ' :: substs targs cargs tys) rfl x.2 x'.2
                 (heq_snd (denote_subst W.env targs cargs τ).symm
                   (denoteTuple_subst W.env targs cargs (τ' :: tys)).symm hx)
-                (fun l' t y h => hf l' t y (by have := List.cons.sizeOf_spec l ls; omega))]
-    · intro vs hvs ts hf ts' hts i l y₁ y₂ hy
+                (fun l' t m' y ws' h => hf l' t m' y ws' (by have := List.cons.sizeOf_spec l ls; omega)) m w₂)
+    · intro vs hvs ts hplain hf ts' hts i l m y₁ y₂ ws hy
       induction ts generalizing i ts' with
       | nil =>
         simp only [substs] at hts; subst hts
-        show (if _ : sizeOf l < sizeOf vs then words (W.inst targs cargs f) l .unit y₁ else []) =
-          (if _ : sizeOf l < sizeOf vs then words W l .unit y₂ else [])
+        show (if _ : sizeOf l < sizeOf vs then Rep (W.inst targs cargs f) m l .unit y₁ ws else False) ↔
+          (if _ : sizeOf l < sizeOf vs then Rep W m l .unit y₂ ws else False)
         split
-        · exact ihw' l (by omega) .unit _ rfl y₁ y₂ hy (fun l' t y h => hf l' t y (by omega))
-        · rfl
+        · exact ihw' l (by omega) .unit rfl _ rfl y₁ y₂ hy (fun l' t m' y ws' h => hf l' t m' y ws' (by omega)) m ws
+        · exact Iff.rfl
       | cons t ts ih =>
+        obtain ⟨ht, hts'⟩ := plains_cons t ts hplain
         simp only [substs] at hts; subst hts
         cases i with
         | zero =>
-          show (if _ : sizeOf l < sizeOf vs then words (W.inst targs cargs f) l t y₁ else []) =
-            (if _ : sizeOf l < sizeOf vs then words W l (subst targs cargs t) y₂ else [])
+          show (if _ : sizeOf l < sizeOf vs then Rep (W.inst targs cargs f) m l t y₁ ws else False) ↔
+            (if _ : sizeOf l < sizeOf vs then Rep W m l (subst targs cargs t) y₂ ws else False)
           split
-          · exact ihw' l (by omega) t _ rfl y₁ y₂ hy (fun l' t y h => hf l' t y (by omega))
-          · rfl
+          · exact ihw' l (by omega) t ht _ rfl y₁ y₂ hy (fun l' t m' y ws' h => hf l' t m' y ws' (by omega)) m ws
+          · exact Iff.rfl
         | succ i =>
-          simp only [wordsAt]
-          exact ih _ rfl i y₁ y₂ hy
+          simp only [repAt]
+          exact ih hts' _ rfl i y₁ y₂ hy
 
-/-- The words at the instance are the words of the substituted descriptor at the base -/
-theorem words_subst (l : Layout) (φ : Ty N) (x : φ.denote (W.inst targs cargs f).env)
-    (x' : (subst targs cargs φ).denote W.env) (hx : HEq x x') (hf : FBelow W f (sizeOf l)) :
-    words (W.inst targs cargs f) l φ x = words W l (subst targs cargs φ) x' :=
-  (subst_aux W targs cargs f (sizeOf l)).1 l (Nat.le_refl _) φ _ rfl x x' hx hf
+/-- The representation at the instance is that of the substituted descriptor at the base -/
+theorem Rep_subst (l : Layout) (φ : Ty N) (hφ : φ.plain) (x : φ.denote (W.inst targs cargs f).env)
+    (x' : (subst targs cargs φ).denote W.env) (hx : HEq x x') (hf : FBelow W f (sizeOf l)) (m : L.Mem)
+    (ws : List L.Word) : Rep (W.inst targs cargs f) m l φ x ws ↔ Rep W m l (subst targs cargs φ) x' ws :=
+  (subst_aux W targs cargs f (sizeOf l)).1 l (Nat.le_refl _) φ hφ _ rfl x x' hx hf m ws
 
 end
-
 /-! ## Layouts
 
 The layouts the compiler computes (`layoutF`) are stable under more fuel, and determine
@@ -595,77 +1375,9 @@ theorem mapE_length {α β : Type} (f : α → E β) :
     obtain ⟨y, ys', rfl, _, hys⟩ := mapE_ok_cons f x xs ys h
     simp only [List.length_cons, mapE_length f xs ys' hys]
 
+
 section
-variable [Repr N]
-
-mutual
-  theorem layoutAt_mono (p q : Ty N → E Layout) (hpq : ∀ t l, p t = .ok l → q t = .ok l) :
-      ∀ (t : Ty N) (l : Layout), layoutAt p t = .ok l → layoutAt q t = .ok l
-    | .scalar ty, l, h => by cases ty <;> rename_i t <;> cases t <;> exact h
-    | .bool, l, h => h
-    | .unit, l, h => h
-    | .char, l, h => h
-    | .tuple tys, l, h => by
-      simp only [layoutAt, Bind.bind, Except.bind] at h ⊢
-      split at h
-      · cases h
-      · rw [layoutsAt_mono p q hpq tys _ (by assumption)]; exact h
-    | .controlFlow a b, l, h => by
-      simp only [layoutAt, Bind.bind, Except.bind] at h ⊢
-      split at h
-      · cases h
-      · rename_i la hla
-        split at h
-        · cases h
-        · rename_i lb hlb
-          rw [layoutAt_mono p q hpq a la hla, layoutAt_mono p q hpq b lb hlb]; exact h
-    | .result _, _, h => by cases h
-    | .adt T targs cargs, l, h => by
-      simp only [layoutAt] at h ⊢
-      split at h
-      · cases h
-      · rename_i hrep
-        rw [if_neg hrep]
-        simp only [Bind.bind, Except.bind] at h ⊢
-        split at h
-        · cases h
-        · rename_i vs hvs
-          rw [mapE_mono _ _ (fun fs ls hls => mapE_mono _ _ (fun φ l' => hpq _ l') fs ls hls) _ vs hvs]
-          exact h
-    | .var _, _, h => by cases h
-    | .array _ _, _, h => by cases h
-    | .slice _, _, h => by cases h
-    | .str, _, h => by cases h
-    | .arrow _ _, _, h => by cases h
-  termination_by structural t => t
-
-  theorem layoutsAt_mono (p q : Ty N → E Layout) (hpq : ∀ t l, p t = .ok l → q t = .ok l) :
-      ∀ (tys : List (Ty N)) (ls : List Layout), layoutsAt p tys = .ok ls → layoutsAt q tys = .ok ls
-    | [], ls, h => h
-    | τ :: tys, ls, h => by
-      simp only [layoutsAt, Bind.bind, Except.bind] at h ⊢
-      split at h
-      · cases h
-      · rename_i l hl
-        split at h
-        · cases h
-        · rename_i ls' hls
-          rw [layoutAt_mono p q hpq τ l hl, layoutsAt_mono p q hpq tys ls' hls]; exact h
-  termination_by structural tys => tys
-end
-
-theorem layoutF_mono : ∀ (n : Nat) (t : Ty N) (l : Layout), layoutF n t = .ok l → layoutF (n + 1) t = .ok l
-  | 0, _, _, h => by cases h
-  | n + 1, t, l, h => layoutAt_mono _ _ (layoutF_mono n) t l h
-
-theorem layoutF_le (n m : Nat) (hnm : n ≤ m) (t : Ty N) (l : Layout) (h : layoutF n t = .ok l) :
-    layoutF m t = .ok l := by
-  induction m with
-  | zero => cases Nat.le_zero.mp hnm; exact h
-  | succ m ih =>
-    rcases Nat.lt_or_eq_of_le hnm with hlt | rfl
-    · exact layoutF_mono m t l (ih (Nat.le_of_lt_succ hlt))
-    · exact h
+variable [Repr N] [DecidableEq N]
 
 /-! ### The inversion of the layouts -/
 
@@ -709,21 +1421,176 @@ theorem layoutAt_cf (p : Ty N → E Layout) (a b : Ty N) (l : Layout)
 theorem layoutAt_result (p : Ty N → E Layout) (τ : Ty N) (l : Layout)
     (h : layoutAt p (.result τ) = .ok l) : False := by cases h
 
-theorem layoutAt_adt (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
-    (l : Layout) (h : layoutAt p (.adt T targs cargs) = .ok l) :
-    T.representable = true ∧ ∃ vs, l = .adt ((TypeRef.variants T).length > 1) vs ∧
-      mapE (fun fs => mapE (fun φ => p (subst targs cargs φ)) fs) (TypeRef.variants T) = .ok vs := by
-  simp only [layoutAt] at h
-  split at h
-  · cases h
-  · rename_i hrep
-    simp only [Bind.bind, Except.bind] at h
+theorem layoutAt_var (p : Ty N → E Layout) (i : Nat) (l : Layout) (h : layoutAt p (.var i) = .ok l) :
+    False := by cases h
+
+theorem layoutAt_str (p : Ty N → E Layout) (l : Layout) (h : layoutAt p .str = .ok l) : False := by cases h
+
+theorem layoutAt_array (p : Ty N → E Layout) (τ : Ty N) (k : CArg) (l : Layout)
+    (h : layoutAt p (.array τ k) = .ok l) :
+    ∃ n hn le, k = .lit n hn ∧ layoutAt p τ = .ok le ∧ blockFits n le.size = true ∧ l = .block le n := by
+  cases k with
+  | var _ => cases h
+  | lit n hn =>
+    simp only [layoutAt, Bind.bind, Except.bind] at h
     split at h
     · cases h
-    · rename_i vs hvs
-      simp only [Pure.pure, Except.pure] at h
-      cases h
-      exact ⟨by simpa using hrep, vs, rfl, hvs⟩
+    · rename_i le hle
+      split at h
+      · simp only [Pure.pure, Except.pure] at h; cases h; exact ⟨n, hn, le, rfl, hle, by assumption, rfl⟩
+      · cases h
+
+theorem layoutAt_array_ok (p : Ty N → E Layout) (τ : Ty N) (n : Nat) (hn : n ≤ UScalar.cMax .Usize)
+    (le : Layout) (hle : layoutAt p τ = .ok le) (hfit : blockFits n le.size = true) :
+    layoutAt p (.array τ (.lit n hn)) = .ok (.block le n) := by
+  simp only [layoutAt, Bind.bind, Except.bind, hle, hfit, ↓reduceIte]; rfl
+
+theorem layoutAt_slice (p : Ty N → E Layout) (τ : Ty N) (l : Layout) (h : layoutAt p (.slice τ) = .ok l) :
+    ∃ le, layoutAt p τ = .ok le ∧ l = .slice le := by
+  simp only [layoutAt, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  · rename_i le hle; simp only [Pure.pure, Except.pure] at h; cases h; exact ⟨le, hle, rfl⟩
+
+theorem layoutAt_slice_ok (p : Ty N → E Layout) (τ : Ty N) (le : Layout) (hle : layoutAt p τ = .ok le) :
+    layoutAt p (.slice τ) = .ok (.slice le) := by
+  simp only [layoutAt, Bind.bind, Except.bind, hle]; rfl
+
+/-- The layout of an ADT: a vector (two words), or a representable type with plain fields -/
+theorem layoutAt_adt (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
+    (l : Layout) (h : layoutAt p (.adt T targs cargs) = .ok l) :
+    (∃ τ le, T = .builtin .vec ∧ targs = [τ] ∧ cargs = [] ∧ layoutAt p τ = .ok le ∧ l = .slice le) ∨
+    (T ≠ .builtin .vec ∧ T.representable = true ∧ (TypeRef.variants T).all Tys.plainB = true ∧
+      Tys.plainB targs = true ∧
+      ∃ vs, l = .adt ((TypeRef.variants T).length > 1) vs ∧
+        mapE (fun fs => mapE (fun φ => p (subst targs cargs φ)) fs) (TypeRef.variants T) = .ok vs) := by
+  simp only [layoutAt] at h
+  by_cases hv : T = .builtin .vec
+  · subst hv
+    simp only [↓reduceIte] at h
+    match targs, cargs, h with
+    | [τ], [], h =>
+      simp only [layoutVec, Bind.bind, Except.bind] at h
+      split at h
+      · cases h
+      · rename_i le hle; simp only [Pure.pure, Except.pure] at h; cases h
+        exact Or.inl ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩
+    | [], _, h => simp only [layoutVec] at h; cases h
+    | _ :: _ :: _, _, h => simp only [layoutVec] at h; cases h
+    | [_], _ :: _, h => simp only [layoutVec] at h; cases h
+  · rw [if_neg hv] at h
+    split at h
+    · cases h
+    · rename_i hrep
+      split at h
+      · cases h
+      · rename_i hpl
+        split at h
+        · cases h
+        · rename_i hpt
+          simp only [Bind.bind, Except.bind] at h
+          split at h
+          · cases h
+          · rename_i vs hvs
+            simp only [Pure.pure, Except.pure] at h
+            cases h
+            exact Or.inr ⟨hv, by simpa using hrep, by simpa using hpl, by simpa using hpt, vs, rfl, hvs⟩
+
+theorem layoutAt_vec_ok (p : Ty N → E Layout) (τ : Ty N) (le : Layout) (hle : layoutAt p τ = .ok le) :
+    layoutAt p (.adt (.builtin .vec) [τ] []) = .ok (.slice le) := by
+  simp only [layoutAt, ↓reduceIte, layoutVec, Bind.bind, Except.bind, hle]; rfl
+
+theorem layoutAt_adt_ok (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
+    (hv : T ≠ .builtin .vec) (hrep : T.representable = true) (hpl : (TypeRef.variants T).all Tys.plainB = true)
+    (hpt : Tys.plainB targs = true) (vs : List (List Layout))
+    (hvs : mapE (fun fs => mapE (fun φ => p (subst targs cargs φ)) fs) (TypeRef.variants T) = .ok vs) :
+    layoutAt p (.adt T targs cargs) = .ok (.adt ((TypeRef.variants T).length > 1) vs) := by
+  simp only [layoutAt, hv, ↓reduceIte, hrep, hpl, hpt, Bool.not_true, Bind.bind, Except.bind, hvs]; rfl
+
+/-- The layouts of the closures (`IR.MutIndex`): the setter at an index of an array, a
+slice or a vector, or the array from the slice borrowed from it -/
+theorem layoutAt_arrow (p : Ty N → E Layout) (a b : Ty N) (l : Layout) (h : layoutAt p (.arrow a b) = .ok l) :
+    (∃ τ n hn le, b = .array τ (.lit n hn) ∧ layoutAt p τ = .ok le ∧ blockFits n le.size = true ∧
+      ((Ty.beq a τ = true ∧ l = .setter (.block le n)) ∨
+        (Ty.beq a τ = false ∧ Ty.beq a (.slice τ) = true ∧ l = .back (.block le n)))) ∨
+    (∃ τ le, b = .slice τ ∧ Ty.beq a τ = true ∧ layoutAt p τ = .ok le ∧ l = .setter (.slice le)) ∨
+    (∃ τ le, b = .adt (.builtin .vec) [τ] [] ∧ Ty.beq a τ = true ∧ layoutAt p τ = .ok le ∧
+      l = .setter (.slice le)) := by
+  cases b <;> (try (simp only [layoutAt] at h; cases h; done))
+  · rename_i T ts cs
+    cases T with
+    | crate _ => simp only [layoutAt] at h; cases h
+    | builtin bt =>
+      cases bt <;> (try (simp only [layoutAt] at h; cases h; done))
+      cases ts with
+      | nil => simp only [layoutAt] at h; cases h
+      | cons τ ts =>
+        cases ts with
+        | cons _ _ => simp only [layoutAt] at h; cases h
+        | nil =>
+          cases cs with
+          | cons _ _ => simp only [layoutAt] at h; cases h
+          | nil =>
+            simp only [layoutAt] at h
+            split at h
+            · cases h
+            · rename_i hbeq
+              simp only [Bind.bind, Except.bind] at h
+              split at h
+              · cases h
+              · rename_i le hle; simp only [Pure.pure, Except.pure] at h; cases h
+                exact Or.inr (Or.inr ⟨τ, le, rfl, by simpa using hbeq, hle, rfl⟩)
+  · rename_i τ k
+    cases k with
+    | var _ => simp only [layoutAt] at h; cases h
+    | lit n hn =>
+      simp only [layoutAt, Bind.bind, Except.bind] at h
+      split at h
+      · cases h
+      · rename_i le hle
+        split at h
+        · cases h
+        · rename_i hfit
+          split at h
+          · rename_i hbeq; simp only [Pure.pure, Except.pure] at h; cases h
+            exact Or.inl ⟨τ, n, hn, le, rfl, hle, by simpa using hfit, Or.inl ⟨hbeq, rfl⟩⟩
+          · rename_i hbeq
+            split at h
+            · rename_i hbeq'; simp only [Pure.pure, Except.pure] at h; cases h
+              exact Or.inl ⟨τ, n, hn, le, rfl, hle, by simpa using hfit,
+                Or.inr ⟨by simpa using hbeq, hbeq', rfl⟩⟩
+            · cases h
+  · rename_i τ
+    simp only [layoutAt] at h
+    split at h
+    · cases h
+    · rename_i hbeq
+      simp only [Bind.bind, Except.bind] at h
+      split at h
+      · cases h
+      · rename_i le hle; simp only [Pure.pure, Except.pure] at h; cases h
+        exact Or.inr (Or.inl ⟨τ, le, rfl, by simpa using hbeq, hle, rfl⟩)
+
+theorem layoutAt_setter_array_ok (p : Ty N → E Layout) (a τ : Ty N) (n : Nat) (hn : n ≤ UScalar.cMax .Usize)
+    (le : Layout) (hle : layoutAt p τ = .ok le) (hfit : blockFits n le.size = true) (hbeq : Ty.beq a τ = true) :
+    layoutAt p (.arrow a (.array τ (.lit n hn))) = .ok (.setter (.block le n)) := by
+  simp only [layoutAt, Bind.bind, Except.bind, hle, hfit, hbeq, Bool.not_true, ↓reduceIte]; rfl
+
+theorem layoutAt_back_ok (p : Ty N → E Layout) (a τ : Ty N) (n : Nat) (hn : n ≤ UScalar.cMax .Usize)
+    (le : Layout) (hle : layoutAt p τ = .ok le) (hfit : blockFits n le.size = true) (hbeq : Ty.beq a τ = false)
+    (hbeq' : Ty.beq a (.slice τ) = true) :
+    layoutAt p (.arrow a (.array τ (.lit n hn))) = .ok (.back (.block le n)) := by
+  simp only [layoutAt, Bind.bind, Except.bind, hle, hfit, hbeq, hbeq', Bool.not_true, Bool.false_eq_true,
+    ↓reduceIte]; rfl
+
+theorem layoutAt_setter_slice_ok (p : Ty N → E Layout) (a τ : Ty N) (le : Layout) (hle : layoutAt p τ = .ok le)
+    (hbeq : Ty.beq a τ = true) : layoutAt p (.arrow a (.slice τ)) = .ok (.setter (.slice le)) := by
+  simp only [layoutAt, Bind.bind, Except.bind, hle, hbeq, Bool.not_true, ↓reduceIte]; rfl
+
+theorem layoutAt_setter_vec_ok (p : Ty N → E Layout) (a τ : Ty N) (le : Layout) (hle : layoutAt p τ = .ok le)
+    (hbeq : Ty.beq a τ = true) :
+    layoutAt p (.arrow a (.adt (.builtin .vec) [τ] [])) = .ok (.setter (.slice le)) := by
+  simp only [layoutAt, Bind.bind, Except.bind, hle, hbeq, Bool.not_true, ↓reduceIte]; rfl
 
 theorem layoutsAt_cons (p : Ty N → E Layout) (τ : Ty N) (tys : List (Ty N)) (ls : List Layout)
     (h : layoutsAt p (τ :: tys) = .ok ls) :
@@ -739,8 +1606,66 @@ theorem layoutsAt_cons (p : Ty N → E Layout) (τ : Ty N) (tys : List (Ty N)) (
 theorem layoutsAt_nil (p : Ty N → E Layout) (ls : List Layout) (h : layoutsAt p [] = .ok ls) : ls = [] := by
   simp only [layoutsAt, Pure.pure, Except.pure] at h; cases h; rfl
 
-theorem layoutAt_var (p : Ty N → E Layout) (i : Nat) (l : Layout) (h : layoutAt p (.var i) = .ok l) :
-    False := by cases h
+/-! ### Monotonicity in the fuel -/
+
+mutual
+  theorem layoutAt_mono (p q : Ty N → E Layout) (hpq : ∀ t l, p t = .ok l → q t = .ok l) :
+      ∀ (t : Ty N) (l : Layout), layoutAt p t = .ok l → layoutAt q t = .ok l
+    | .scalar ty, l, h => by cases ty <;> rename_i t <;> cases t <;> exact h
+    | .bool, l, h => h
+    | .unit, l, h => h
+    | .char, l, h => h
+    | .tuple tys, l, h => by
+      obtain ⟨ls, rfl, hls⟩ := layoutAt_tuple p tys l h
+      simp only [layoutAt, Bind.bind, Except.bind, layoutsAt_mono p q hpq tys ls hls]; rfl
+    | .controlFlow a b, l, h => by
+      obtain ⟨la, lb, rfl, ha, hb⟩ := layoutAt_cf p a b l h
+      simp only [layoutAt, Bind.bind, Except.bind, layoutAt_mono p q hpq a la ha, layoutAt_mono p q hpq b lb hb]; rfl
+    | .result _, _, h => by cases h
+    | .adt T targs cargs, l, h => by
+      rcases layoutAt_adt p T targs cargs l h with ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ | ⟨hv, hrep, hpl, hpt, vs, rfl, hvs⟩
+      · exact layoutAt_vec_ok q τ le (layoutAt_mono p q hpq τ le hle)
+      · exact layoutAt_adt_ok q T targs cargs hv hrep hpl hpt vs
+          (mapE_mono _ _ (fun fs ls hls => mapE_mono _ _ (fun φ l' => hpq _ l') fs ls hls) _ vs hvs)
+    | .var _, _, h => by cases h
+    | .array τ k, l, h => by
+      obtain ⟨n, hn, le, rfl, hle, hfit, rfl⟩ := layoutAt_array p τ k l h
+      exact layoutAt_array_ok q τ n hn le (layoutAt_mono p q hpq τ le hle) hfit
+    | .slice τ, l, h => by
+      obtain ⟨le, hle, rfl⟩ := layoutAt_slice p τ l h
+      exact layoutAt_slice_ok q τ le (layoutAt_mono p q hpq τ le hle)
+    | .str, _, h => by cases h
+    | .arrow a b, l, h => by
+      rcases layoutAt_arrow p a b l h with ⟨τ, n, hn, le, rfl, hle, hfit, ⟨hbeq, rfl⟩ | ⟨hbeq, hbeq', rfl⟩⟩ |
+        ⟨τ, le, rfl, hbeq, hle, rfl⟩ | ⟨τ, le, rfl, hbeq, hle, rfl⟩
+      · exact layoutAt_setter_array_ok q a τ n hn le (layoutAt_mono p q hpq τ le hle) hfit hbeq
+      · exact layoutAt_back_ok q a τ n hn le (layoutAt_mono p q hpq τ le hle) hfit hbeq hbeq'
+      · exact layoutAt_setter_slice_ok q a τ le (layoutAt_mono p q hpq τ le hle) hbeq
+      · exact layoutAt_setter_vec_ok q a τ le (layoutAt_mono p q hpq τ le hle) hbeq
+  termination_by t => sizeOf t
+
+  theorem layoutsAt_mono (p q : Ty N → E Layout) (hpq : ∀ t l, p t = .ok l → q t = .ok l) :
+      ∀ (tys : List (Ty N)) (ls : List Layout), layoutsAt p tys = .ok ls → layoutsAt q tys = .ok ls
+    | [], ls, h => h
+    | τ :: tys, ls, h => by
+      obtain ⟨l, ls', rfl, hl, hls⟩ := layoutsAt_cons p τ tys ls h
+      simp only [layoutsAt, Bind.bind, Except.bind, layoutAt_mono p q hpq τ l hl, layoutsAt_mono p q hpq tys ls' hls]
+      rfl
+  termination_by tys => sizeOf tys
+end
+
+theorem layoutF_mono : ∀ (n : Nat) (t : Ty N) (l : Layout), layoutF n t = .ok l → layoutF (n + 1) t = .ok l
+  | 0, _, _, h => by cases h
+  | n + 1, t, l, h => layoutAt_mono _ _ (layoutF_mono n) t l h
+
+theorem layoutF_le (n m : Nat) (hnm : n ≤ m) (t : Ty N) (l : Layout) (h : layoutF n t = .ok l) :
+    layoutF m t = .ok l := by
+  induction m with
+  | zero => cases Nat.le_zero.mp hnm; exact h
+  | succ m ih =>
+    rcases Nat.lt_or_eq_of_le hnm with hlt | rfl
+    · exact layoutF_mono m t l (ih (Nat.le_of_lt_succ hlt))
+    · exact h
 
 /-- `layoutF` at a positive fuel is `layoutAt` -/
 theorem layoutF_succ (n : Nat) (t : Ty N) : layoutF (n + 1) t = layoutAt (layoutF n) t := rfl
@@ -755,151 +1680,157 @@ theorem mapE_ok_getElem {α β : Type} (f : α → E β) :
     | zero => exact hy
     | succ k => exact mapE_ok_getElem f xs ys' hys k (by simpa using hk) (by simpa using hk')
 
+theorem layoutsAt_length (p : Ty N → E Layout) :
+    ∀ (tys : List (Ty N)) (ls : List Layout), layoutsAt p tys = .ok ls → ls.length = tys.length
+  | [], ls, h => by rw [layoutsAt_nil p ls h]; rfl
+  | τ :: tys, ls, h => by
+    obtain ⟨l, ls', rfl, _, hls⟩ := layoutsAt_cons p τ tys ls h
+    simp [layoutsAt_length p tys ls' hls]
+
 end
 
 /-! ## The lengths of the words
 
-The words of a value have as many words as the layout the compiler computed for its type
-has slots. The length of the words of an ADT goes through the naturality of its eliminator
-(`TypeRef.elim_map`): the eliminator applied to alternatives which all return `n` returns
-`n`. -/
-
-theorem elimWords_eq (T : TypeRef N) (ρ : TyEnv) (x : TypeRef.denote T ρ)
-    (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) (List L.Word))
-    (h : (TypeRef.elim? T ρ).isSome = true) : elimWords T ρ x A = (TypeRef.elim? T ρ).get h x A := by
-  unfold elimWords
-  split
-  · rename_i h'; rw [h'] at h; cases h
-  · rfl
-
-theorem Fn.apply_curry {τ : Type} : ∀ (Δ : List Type) (g : HList Δ → τ) (xs : HList Δ),
-    Fn.apply (HList.curry Δ g) xs = g xs
-  | [], _, .nil => rfl
-  | _ :: Δ, g, .cons x xs => Fn.apply_curry Δ _ xs
-
-theorem Fn.apply_map {τ τ' : Type} (f : τ → τ') :
-    ∀ {Δ : List Type} (g : Fn Δ τ) (xs : HList Δ), Fn.apply (Fn.map f g) xs = f (Fn.apply g xs)
-  | [], _, .nil => rfl
-  | _ :: _, g, .cons x xs => Fn.apply_map f (g x) xs
-
-/-- The alternatives computing the words, post-composed with the length, are constant -/
-theorem alts_map_length (W : WEnv N) (tagged : Bool) :
-    ∀ (shape : List (List (Ty N))) (vs : List (List Layout)) (v pre : Nat),
-      shape.length = vs.length →
-      (∀ (k : Nat) (hk : k < vs.length) (fields : HList (Tys.denote W.env (shape.getD k []))),
-        (wordsFields W vs[k] (shape.getD k []) fields).length = Layout.sizes vs[k]) →
-      Alts.map List.length (alts W tagged v pre shape vs) =
-        Alts.map (fun _ => (if tagged then 1 else 0) + pre + Layout.sizess vs) (alts W tagged v pre shape vs)
-  | [], [], _, _, _, _ => rfl
-  | [], _ :: _, _, _, h, _ => by simp at h
-  | _ :: _, [], _, _, h, _ => by simp at h
-  | Δ :: shape, l :: vs, v, pre, hlen, hf => by
-    unfold_alts
-    apply Prod.ext
-    · simp only [Alts.map, Fn.map_curry]
-      congr 1
-      funext fields
-      have this : (wordsFields W l Δ fields).length = Layout.sizes l := hf 0 (by simp) fields
-      simp only [List.length_append, this, zeros, List.length_replicate, Layout.sizess]
-      cases tagged <;> simp <;> omega
-    · simp only [Alts.map]
-      rw [alts_map_length W tagged shape vs (v + 1) (pre + Layout.sizes l) (by simpa using hlen)
-        (fun k hk fields => hf (k + 1) (by simpa using hk) fields)]
-      congr 1
-      funext _
-      simp only [Layout.sizess]
-      omega
+The words of a value have as many entries as the layout the compiler computed for its
+type has slots. -/
 
 section
-variable [Repr N]
+variable [Repr N] [DecidableEq N]
+
+theorem sizess_split : ∀ (vs : List (List Layout)) (v : Nat) (hv : v < vs.length),
+    Layout.sizess (vs.take v) + Layout.sizes vs[v] + Layout.sizess (vs.drop (v + 1)) = Layout.sizess vs
+  | [], _, h => by simp at h
+  | l :: vs, 0, _ => by simp [Layout.sizess]
+  | l :: vs, v + 1, h => by
+    simp only [List.take_succ_cons, List.drop_succ_cons, List.getElem_cons_succ, Layout.sizess]
+    have := sizess_split vs v (by simpa using h)
+    omega
+
+theorem getD_mem_of_lt {α : Type} (xs : List α) (d : α) (i : Nat) (h : i < xs.length) : xs.getD i d ∈ xs := by
+  rw [List.getD_eq_getElem xs d h]; exact List.getElem_mem h
 
 /-- The lengths, by induction on the size of the layout; the fields of an ADT are at the
-instance of the environment, and their words are those of the substituted (closed)
-descriptors at the environment (`words_subst`) -/
-theorem words_length_aux : ∀ (n : Nat),
-    (∀ (W : WEnv N) (l : Layout), sizeOf l ≤ n → ∀ (φ : Ty N) (x : φ.denote W.env) (m : Nat),
-      layoutF m φ = .ok l → (words W l φ x).length = l.size) ∧
+instance of the environment, and their representation is that of the substituted (closed)
+descriptors at the environment (`Rep_subst`, the fields being plain) -/
+theorem length_aux : ∀ (n : Nat),
+    (∀ (W : WEnv N) (l : Layout), sizeOf l ≤ n → ∀ (φ : Ty N) (x : φ.denote W.env) (ws : List L.Word)
+      (m : L.Mem) (k : Nat), layoutF k φ = .ok l → Rep W m l φ x ws → ws.length = l.size) ∧
     (∀ (W : WEnv N) (ls : List Layout), sizeOf ls ≤ n → ∀ (tys : List (Ty N))
-      (x : Tys.denoteTuple W.env tys) (m : Nat), layoutsAt (layoutF m) tys = .ok ls →
-      (wordsTuple W ls tys x).length = Layout.sizes ls) ∧
+      (x : Tys.denoteTuple W.env tys) (ws : List L.Word) (m : L.Mem) (k : Nat),
+      layoutsAt (layoutF k) tys = .ok ls → RepTuple W m ls tys x ws → ws.length = Layout.sizes ls) ∧
     (∀ (W : WEnv N) (targs : List (Ty N)) (cargs : List CArg)
-      (f : Layout → (t : Ty N) → t.denote W.env → List L.Word) (ls : List Layout),
+      (f : Layout → (t : Ty N) → L.Mem → t.denote W.env → List L.Word → Prop) (ls : List Layout),
       sizeOf ls ≤ n → FBelow W f (sizeOf ls) →
-      ∀ (Δ : List (Ty N)) (xs : HList (Tys.denote (W.inst targs cargs f).env Δ)) (m : Nat),
-        mapE (fun φ => layoutF m (subst targs cargs φ)) Δ = .ok ls →
-        (wordsFields (W.inst targs cargs f) ls Δ xs).length = Layout.sizes ls)
+      ∀ (Δ : List (Ty N)), Tys.plainB Δ = true →
+      ∀ (xs : HList (Tys.denote (W.inst targs cargs f).env Δ)) (ws : List L.Word) (m : L.Mem) (k : Nat),
+        mapE (fun φ => layoutF k (subst targs cargs φ)) Δ = .ok ls →
+        RepFields (W.inst targs cargs f) m ls Δ xs ws → ws.length = Layout.sizes ls)
   | 0 => by
     refine ⟨?_, ?_, ?_⟩
     · intro W l hl; cases l <;> simp at hl
     · intro W ls hl; cases ls <;> simp at hl
     · intro W targs cargs f ls hl; cases ls <;> simp at hl
   | n + 1 => by
-    obtain ⟨ihw, iht, ihf⟩ := words_length_aux n
+    obtain ⟨ihw, iht, ihf⟩ := length_aux n
     refine ⟨?_, ?_, ?_⟩
-    · intro W l hl φ x m h
-      cases m with
+    · intro W l hl φ x ws m k h hr
+      cases k with
       | zero => cases h
-      | succ m =>
+      | succ k =>
         rw [layoutF_succ] at h
         cases φ with
         | var i => exact (layoutAt_var _ i l h).elim
         | scalar ty =>
           obtain ⟨rfl, _⟩ := layoutAt_scalar _ ty l h
-          unfold_words; rfl
-        | bool => obtain rfl := layoutAt_bool _ l h; unfold_words; rfl
-        | unit => obtain rfl := layoutAt_unit _ l h; unfold_words; rfl
-        | char => obtain rfl := layoutAt_char _ l h; unfold_words; rfl
+          rw [Rep_scalar] at hr; subst hr; rfl
+        | bool => obtain rfl := layoutAt_bool _ l h; rw [Rep_bool] at hr; subst hr; rfl
+        | unit => obtain rfl := layoutAt_unit _ l h; rw [Rep_unit] at hr; subst hr; rfl
+        | char => obtain rfl := layoutAt_char _ l h; rw [Rep_char] at hr; subst hr; rfl
         | str => cases h
-        | array _ _ => cases h
-        | slice _ => cases h
         | result _ => cases h
-        | arrow _ _ => cases h
         | tuple tys =>
           obtain ⟨ls, rfl, hls⟩ := layoutAt_tuple _ tys l h
-          unfold_words
-          rw [iht W ls (by have := Layout.tuple.sizeOf_spec ls; omega) tys x m hls]
+          rw [Rep_tuple] at hr
+          rw [iht W ls (by have := Layout.tuple.sizeOf_spec ls; omega) tys x ws m k hls hr]
           rfl
         | controlFlow α β =>
           obtain ⟨la, lb, rfl, ha, hb⟩ := layoutAt_cf _ α β l h
           cases x with
           | cont a =>
-            unfold_words
+            rw [Rep_cont] at hr
+            obtain ⟨wa, ha', rfl⟩ := hr
             simp only [List.length_cons, List.length_append, zeros, List.length_replicate,
-              ihw W la (by have := Layout.cf.sizeOf_spec la lb; omega) α a (m + 1) ha, Layout.size]
+              ihw W la (by have := Layout.cf.sizeOf_spec la lb; omega) α a wa m (k + 1) ha ha', Layout.size]
             omega
           | done b =>
-            unfold_words
+            rw [Rep_done] at hr
+            obtain ⟨wb, hb', rfl⟩ := hr
             simp only [List.length_cons, List.length_append, zeros, List.length_replicate,
-              ihw W lb (by have := Layout.cf.sizeOf_spec la lb; omega) β b (m + 1) hb, Layout.size]
+              ihw W lb (by have := Layout.cf.sizeOf_spec la lb; omega) β b wb m (k + 1) hb hb', Layout.size]
             omega
+        | array τ c =>
+          obtain ⟨n', hn, le, rfl, hle, hfit, rfl⟩ := layoutAt_array _ τ c l h
+          rw [Rep_block] at hr
+          obtain ⟨off, rfl, -⟩ := hr
+          rfl
+        | slice τ =>
+          obtain ⟨le, hle, rfl⟩ := layoutAt_slice _ τ l h
+          rw [Rep_slice] at hr
+          obtain ⟨off, rfl, -⟩ := hr
+          rfl
         | adt T targs cargs =>
-          obtain ⟨hrep, vs, rfl, hvs⟩ := layoutAt_adt _ T targs cargs l h
-          unfold_words
-          rw [elimWords_eq T _ x _ (TypeRef.elim_some T _ hrep)]
-          have hnat := TypeRef.elim_map T (Ty.argEnv W.env targs cargs) List.length x
-            (alts (W.inst targs cargs fun l' t y =>
-              if _ : sizeOf l' < sizeOf vs then words W l' t y else []) (decide (T.variants.length > 1)) 0 0
-              T.variants vs) (TypeRef.elim_some T _ hrep)
-          rw [← hnat]
-          rw [alts_map_length _ _ _ _ _ _ (mapE_length _ _ _ hvs).symm (fun k hk fields => by
-            have hk' : k < T.variants.length := by rw [mapE_length _ _ _ hvs] at hk; exact hk
-            have hfk : mapE (fun φ => layoutF m (subst targs cargs φ)) (T.variants.getD k []) = .ok vs[k] := by
-              rw [List.getD_eq_getElem _ _ hk']; exact mapE_ok_getElem _ _ _ hvs k hk' hk
-            exact ihf W targs cargs _ vs[k]
-              (by have := Layout.adt.sizeOf_spec (decide (T.variants.length > 1)) vs
-                  have := List.sizeOf_lt_of_mem (List.getElem_mem hk); omega)
-              (fun l' t y hl' => by
-                have hlt : sizeOf l' < sizeOf vs := by
-                  have := List.sizeOf_lt_of_mem (List.getElem_mem hk); omega
+          rcases layoutAt_adt _ T targs cargs l h with ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ | ⟨hv, hrep, hpl, hpt, vs, rfl, hvs⟩
+          · rw [Rep_vec] at hr
+            obtain ⟨off, rfl, -⟩ := hr
+            rfl
+          · rw [Rep_adt] at hr
+            obtain ⟨v, hv', fs, wf, -, hf, rfl⟩ := hr
+            have hlen : vs.length = (TypeRef.variants T).length := mapE_length _ _ _ hvs
+            have hvv : v < vs.length := by omega
+            have hfk : mapE (fun φ => layoutF k (subst targs cargs φ)) ((TypeRef.variants T).getD v []) = .ok (vs.getD v []) := by
+              rw [List.getD_eq_getElem _ _ hv', List.getD_eq_getElem _ _ hvv]
+              exact mapE_ok_getElem _ _ _ hvs v hv' hvv
+            have hpl' : Tys.plainB ((TypeRef.variants T).getD v []) = true :=
+              List.all_eq_true.mp hpl _ (getD_mem_of_lt _ _ v hv')
+            have hmem := List.sizeOf_lt_of_mem (getD_mem_of_lt vs [] v hvv)
+            have hwf := ihf W targs cargs _ (vs.getD v [])
+              (by have := Layout.adt.sizeOf_spec (decide ((TypeRef.variants T).length > 1)) vs; omega)
+              (fun l' t m' y ws' hl' => by
+                have hlt : sizeOf l' < sizeOf vs := by omega
                 simp only [hlt, ↓reduceDIte])
-              _ fields m hfk)]
-          rw [TypeRef.elim_map T _ _ x _ (TypeRef.elim_some T _ hrep)]
-          simp only [Layout.size, Nat.add_zero]
-    · intro W ls hl tys x m h
+              _ hpl' fs wf m k hfk hf
+            simp only [List.length_append, zeros, List.length_replicate, hwf, Layout.size]
+            rw [List.getD_eq_getElem _ _ hvv]
+            have := sizess_split vs v hvv
+            cases decide ((TypeRef.variants T).length > 1) <;>
+              simp only [Bool.false_eq_true, ↓reduceIte, List.length_nil, List.length_singleton] <;> omega
+        | arrow a b =>
+          rcases layoutAt_arrow _ a b l h with ⟨τ, n', hn, le, rfl, hle, hfit, ⟨hbeq, rfl⟩ | ⟨hbeq, hbeq', rfl⟩⟩ |
+            ⟨τ, le, rfl, hbeq, hle, rfl⟩ | ⟨τ, le, rfl, hbeq, hle, rfl⟩
+          · rw [Rep_setter_array] at hr
+            obtain ⟨v, i, wv, -, -, hv, rfl⟩ := hr
+            have := ihw W (.block le n') (by have := Layout.setter.sizeOf_spec (Layout.block le n'); omega) _ v wv m (k + 1)
+              (layoutAt_array_ok _ τ n' hn le hle hfit) hv
+            simp only [List.length_append, List.length_singleton, this, Layout.size]
+          · rw [Rep_back] at hr
+            obtain ⟨a', -, ha⟩ := hr
+            exact ihw W (.block le n') (by have := Layout.back.sizeOf_spec (Layout.block le n'); omega) _ a' ws m (k + 1)
+              (layoutAt_array_ok _ τ n' hn le hle hfit) ha
+          · rw [Rep_setter_slice] at hr
+            obtain ⟨v, i, wv, -, -, hv, rfl⟩ := hr
+            have := ihw W (.slice le) (by have := Layout.setter.sizeOf_spec (Layout.slice le); omega) _ v wv m (k + 1)
+              (layoutAt_slice_ok _ τ le hle) hv
+            simp only [List.length_append, List.length_singleton, this, Layout.size]
+          · rw [Rep_setter_vec] at hr
+            obtain ⟨v, i, wv, -, -, hv, rfl⟩ := hr
+            have := ihw W (.slice le) (by have := Layout.setter.sizeOf_spec (Layout.slice le); omega) _ v wv m (k + 1)
+              (layoutAt_vec_ok _ τ le hle) hv
+            simp only [List.length_append, List.length_singleton, this, Layout.size]
+    · intro W ls hl tys x ws m k h hr
       cases ls with
       | nil =>
         cases tys with
-        | nil => unfold_wordsTuple; rfl
+        | nil => rw [RepTuple_nil] at hr; subst hr; rfl
         | cons τ tys => obtain ⟨_, _, h', _⟩ := layoutsAt_cons _ τ tys [] h; cases h'
       | cons l ls =>
         cases tys with
@@ -912,21 +1843,22 @@ theorem words_length_aux : ∀ (n : Nat),
           cases tys with
           | nil =>
             obtain rfl := layoutsAt_nil _ ls hls'
-            unfold_wordsTuple
-            exact ihw W l (by have := List.cons.sizeOf_spec l ([] : List Layout); omega) τ x (m + 1) hl'
+            rw [RepTuple_one] at hr
+            exact ihw W l (by have := List.cons.sizeOf_spec l ([] : List Layout); omega) τ x ws m (k + 1) hl' hr
           | cons τ' tys =>
             obtain ⟨l₂, ls₂, he', _, _⟩ := layoutsAt_cons _ τ' tys ls hls'
             subst he'
-            unfold_wordsTuple
+            rw [RepTuple_cons] at hr
+            obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := hr
             simp only [List.length_append,
-              ihw W l (by have := List.cons.sizeOf_spec l (l₂ :: ls₂); omega) τ x.1 (m + 1) hl',
-              iht W _ (by have := List.cons.sizeOf_spec l (l₂ :: ls₂); omega) (τ' :: tys) x.2 m hls',
+              ihw W l (by have := List.cons.sizeOf_spec l (l₂ :: ls₂); omega) τ x.1 w₁ m (k + 1) hl' h₁,
+              iht W _ (by have := List.cons.sizeOf_spec l (l₂ :: ls₂); omega) (τ' :: tys) x.2 w₂ m k hls' h₂,
               Layout.sizes]
-    · intro W targs cargs f ls hl hf Δ xs m h
+    · intro W targs cargs f ls hl hf Δ hpl xs ws m k h hr
       cases ls with
       | nil =>
         cases Δ with
-        | nil => unfold_wordsFields; rfl
+        | nil => rw [RepFields_nil] at hr; subst hr; rfl
         | cons τ Δ => obtain ⟨_, _, h', _⟩ := mapE_ok_cons _ τ Δ [] h; cases h'
       | cons l ls =>
         cases Δ with
@@ -936,104 +1868,179 @@ theorem words_length_aux : ∀ (n : Nat),
           simp only [List.cons.injEq] at he
           obtain ⟨h1, h2⟩ := he
           subst l'; subst ls'
+          obtain ⟨hτ, hΔ⟩ := plains_cons τ Δ hpl
           cases xs with
           | cons x xs =>
-            unfold_wordsFields
-            have hsub := words_subst W targs cargs f l τ x
+            rw [RepFields_cons] at hr
+            obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := hr
+            have hsub := (Rep_subst W targs cargs f l τ hτ x
               (cast (denote_subst W.env targs cargs τ).symm x) (cast_heq _ _).symm
-              (fun l'' t y hl'' => hf l'' t y (by have := List.cons.sizeOf_spec l ls; omega))
-            rw [List.length_append, hsub,
-              ihw W l (by have := List.cons.sizeOf_spec l ls; omega) _ _ m hl',
+              (fun l'' t m' y ws' hl'' => hf l'' t m' y ws' (by have := List.cons.sizeOf_spec l ls; omega)) m w₁).mp h₁
+            rw [List.length_append,
+              ihw W l (by have := List.cons.sizeOf_spec l ls; omega) _ _ w₁ m k hl' hsub,
               ihf W targs cargs f ls (by have := List.cons.sizeOf_spec l ls; omega)
-                (fun l'' t y hl'' => hf l'' t y (by have := List.cons.sizeOf_spec l ls; omega))
-                Δ xs m hls']
+                (fun l'' t m' y ws' hl'' => hf l'' t m' y ws' (by have := List.cons.sizeOf_spec l ls; omega))
+                Δ hΔ xs w₂ m k hls' h₂]
             rfl
 
 /-- The words of a value of a closed type have the size of its layout -/
-theorem words_length (W : WEnv N) (l : Layout) (φ : Ty N) (x : φ.denote W.env) (m : Nat)
-    (h : layoutF m φ = .ok l) : (words W l φ x).length = l.size :=
-  (words_length_aux (sizeOf l)).1 W l (Nat.le_refl _) φ x m h
+theorem Rep_length {W : WEnv N} {l : Layout} {φ : Ty N} {x : φ.denote W.env} {ws : List L.Word} {m : L.Mem}
+    {k : Nat} (h : layoutF k φ = .ok l) (hr : Rep W m l φ x ws) : ws.length = l.size :=
+  (length_aux (sizeOf l)).1 W l (Nat.le_refl _) φ x ws m k h hr
 
 end
 
-/-! ## The words of environments and of constructed values -/
+/-! ## The representation of environments and of constructed values -/
 
-/-- The words of the values of an environment, each at its layout -/
-noncomputable def wordsEnvL (W : WEnv N) : (ls : List Layout) → (tys : List (Ty N)) → Env N W.env tys → List L.Word
-  | l :: ls, _ :: tys, .cons x xs => words W l _ x ++ wordsEnvL W ls tys xs
-  | _, _, _ => []
+/-- The values of an environment, each at its layout, concatenated -/
+def RepEnv (W : WEnv N) (m : L.Mem) : (ls : List Layout) → (tys : List (Ty N)) → Env N W.env tys →
+    List L.Word → Prop
+  | [], [], .nil, ws => ws = []
+  | l :: ls, τ :: tys, .cons x xs, ws => ∃ w₁ w₂, Rep W m l τ x w₁ ∧ RepEnv W m ls tys xs w₂ ∧ ws = w₁ ++ w₂
+  | _, _, _, _ => False
 
-theorem wordsTuple_toTuple (W : WEnv N) : ∀ (ls : List Layout) (tys : List (Ty N))
-    (env : Env N W.env tys), ls.length = tys.length →
-    wordsTuple W ls tys env.toTuple = wordsEnvL W ls tys env
-  | [], [], .nil, _ => by unfold_wordsTuple; rfl
-  | [l], [τ], .cons x .nil, _ => by unfold_wordsTuple; simp [wordsEnvL, Env.toTuple]
-  | l :: l' :: ls, τ :: τ' :: tys, .cons x xs, h => by
-    unfold_wordsTuple
-    simp only [Env.toTuple, wordsEnvL]
-    rw [wordsTuple_toTuple W (l' :: ls) (τ' :: tys) xs (by simpa using h)]
-  | [], _ :: _, _, h => by simp at h
-  | _ :: _, [], _, h => by simp at h
-  | [_], _ :: _ :: _, _, h => by simp at h
-  | _ :: _ :: _, [_], _, h => by simp at h
+theorem RepTuple_toTuple (W : WEnv N) (m : L.Mem) : ∀ (ls : List Layout) (tys : List (Ty N))
+    (env : Env N W.env tys) (ws : List L.Word), ls.length = tys.length →
+    (RepTuple W m ls tys env.toTuple ws ↔ RepEnv W m ls tys env ws)
+  | [], [], .nil, ws, _ => by rw [RepTuple_nil]; simp [RepEnv]
+  | [l], [τ], .cons x .nil, ws, _ => by rw [RepTuple_one]; simp [RepEnv, Env.toTuple]
+  | l :: l' :: ls, τ :: τ' :: tys, .cons x xs, ws, h => by
+    rw [RepTuple_cons]
+    simp only [Env.toTuple, RepEnv]
+    exact exists_congr fun w₁ => exists_congr fun w₂ => and_congr_right fun _ => and_congr_left fun _ =>
+      RepTuple_toTuple W m (l' :: ls) (τ' :: tys) xs w₂ (by simpa using h)
+  | [], _ :: _, _, _, h => by simp at h
+  | _ :: _, [], _, _, h => by simp at h
+  | [_], _ :: _ :: _, _, _, h => by simp at h
+  | _ :: _ :: _, [_], _, _, h => by simp at h
 
-theorem wordsFields_toHList (W : WEnv N) : ∀ (ls : List Layout) (tys : List (Ty N))
-    (env : Env N W.env tys), wordsFields W ls tys env.toHList = wordsEnvL W ls tys env
-  | [], _, _ => by unfold_wordsFields; cases ‹Env N W.env _› <;> rfl
-  | _ :: _, [], .nil => by unfold_wordsFields; rfl
-  | l :: ls, τ :: tys, .cons x xs => by
-    simp only [Env.toHList, wordsEnvL]
-    unfold_wordsFields
-    rw [wordsFields_toHList W ls tys xs]
+theorem RepFields_toHList (W : WEnv N) (m : L.Mem) : ∀ (ls : List Layout) (tys : List (Ty N))
+    (env : Env N W.env tys) (ws : List L.Word), (RepFields W m ls tys env.toHList ws ↔ RepEnv W m ls tys env ws)
+  | [], [], .nil, ws => by rw [RepFields_nil]; simp [RepEnv]
+  | [], _ :: _, .cons _ _, ws => by simp only [RepEnv, iff_false]; intro h; simp only [RepFields] at h
+  | _ :: _, [], .nil, ws => by simp only [RepEnv, iff_false]; intro h; simp only [RepFields] at h
+  | l :: ls, τ :: tys, .cons x xs, ws => by
+    simp only [Env.toHList]
+    rw [RepFields_cons]
+    simp only [RepEnv]
+    exact exists_congr fun w₁ => exists_congr fun w₂ => and_congr_right fun _ => and_congr_left fun _ =>
+      RepFields_toHList W m ls tys xs w₂
 
-theorem wordsEnvL_length (W : WEnv N) [Repr N] (m : Nat) : ∀ (ls : List Layout) (tys : List (Ty N))
-    (env : Env N W.env tys), layoutsAt (layoutF m) tys = .ok ls →
-    (wordsEnvL W ls tys env).length = Layout.sizes ls
-  | [], [], .nil, _ => rfl
-  | [], _ :: _, _, h => by obtain ⟨_, _, h', _⟩ := layoutsAt_cons _ _ _ [] h; cases h'
-  | _ :: _, [], _, h => by cases layoutsAt_nil _ _ h
-  | l :: ls, τ :: tys, .cons x xs, h => by
+section
+variable [Repr N] [DecidableEq N]
+
+theorem RepEnv_length (W : WEnv N) (m : L.Mem) (k : Nat) : ∀ (ls : List Layout) (tys : List (Ty N))
+    (env : Env N W.env tys) (ws : List L.Word), layoutsAt (layoutF k) tys = .ok ls →
+    RepEnv W m ls tys env ws → ws.length = Layout.sizes ls
+  | [], [], .nil, ws, _, h => by simp only [RepEnv] at h; subst h; rfl
+  | [], _ :: _, _, _, h, _ => by obtain ⟨_, _, h', _⟩ := layoutsAt_cons _ _ _ [] h; cases h'
+  | _ :: _, [], _, _, h, _ => by cases layoutsAt_nil _ _ h
+  | l :: ls, τ :: tys, .cons x xs, ws, h, hr => by
     obtain ⟨l', ls', he, hl', hls'⟩ := layoutsAt_cons _ τ tys (l :: ls) h
     simp only [List.cons.injEq] at he
     obtain ⟨h1, h2⟩ := he
     subst l'; subst ls'
-    simp only [wordsEnvL, List.length_append, words_length W l τ x (m + 1) hl',
-      wordsEnvL_length W m ls tys xs hls', Layout.sizes]
+    simp only [RepEnv] at hr
+    obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := hr
+    have e := Rep_length (k := k + 1) hl' h₁
+    simp only [List.length_append, e, RepEnv_length W m k ls tys xs w₂ hls' h₂, Layout.sizes]
 
-/-- The alternative of a variant of the alternatives computing the words -/
-theorem getV_alts (W : WEnv N) (tagged : Bool) :
-    ∀ (shape : List (List (Ty N))) (vs : List (List Layout)) (v₀ pre v : Nat)
-      (hv : v < shape.length), shape.length = vs.length →
-      Alts.getV W.env shape v hv (alts W tagged v₀ pre shape vs) =
-        HList.curry (Tys.denote W.env (shape.getD v [])) (fun fields =>
-          (if tagged then [UInt64.ofNat (v₀ + v)] else []) ++ zeros (pre + Layout.sizess (vs.take v)) ++
-            wordsFields W (vs.getD v []) (shape.getD v []) fields ++
-            zeros (Layout.sizess (vs.drop (v + 1))))
-  | [], _, _, _, _, hv, _ => by simp at hv
-  | _ :: _, [], _, _, _, _, h => by simp at h
-  | Δ :: shape, l :: vs, v₀, pre, 0, _, _ => by
-    unfold_alts
-    simp only [Alts.getV]
-    try rfl
-  | Δ :: shape, l :: vs, v₀, pre, v + 1, hv, h => by
-    unfold_alts
-    simp only [Alts.getV]
-    rw [getV_alts W tagged shape vs (v₀ + 1) (pre + Layout.sizes l) v (by simpa using hv) (by simpa using h),
-      show v₀ + 1 + v = v₀ + (v + 1) by omega, Nat.add_assoc]
-    rfl
+end
 
-/-- `elimWords` with the instance of a node of the IR -/
+theorem RepEnv_mono {W : WEnv N} (hW : W.mono) {m m' : L.Mem} (hm : MemExt m m') :
+    ∀ {ls : List Layout} {tys : List (Ty N)} {env : Env N W.env tys} {ws : List L.Word},
+    RepEnv W m ls tys env ws → RepEnv W m' ls tys env ws
+  | [], [], .nil, ws, h => h
+  | [], _ :: _, .cons _ _, _, h => h.elim
+  | _ :: _, [], .nil, _, h => h.elim
+  | l :: ls, τ :: tys, .cons x xs, ws, h => by
+    simp only [RepEnv] at h ⊢
+    obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := h
+    exact ⟨w₁, w₂, Rep_mono hW hm h₁, RepEnv_mono hW hm h₂, rfl⟩
+
+/-! ## The canonical form and the laws of the instances -/
+
 theorem Option.get_eq {α : Type u} (o : Option α) (a : α) (h : o = some a) (h' : o.isSome = true) :
     o.get h' = a := by subst h; rfl
 
-theorem elimWords_canon (T : TypeRef N) [inst : ElimFn N T] (ρ : TyEnv) (x : TypeRef.denote T ρ)
-    (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) (List L.Word)) :
-    elimWords T ρ x A = inst.elim ρ x A := by
-  have h := inst.elim_canon ρ
-  rw [elimWords_eq T ρ x A (by rw [h]; rfl)]
-  exact congrArg (fun (e : Elim (TypeRef.denote T ρ) ((TypeRef.variants T).map (Tys.denote ρ))) => e x A)
-    (Option.get_eq _ _ h _)
+theorem Fn.apply_curry {τ : Type} : ∀ (Δ : List Type) (g : HList Δ → τ) (xs : HList Δ),
+    Fn.apply (HList.curry Δ g) xs = g xs
+  | [], _, .nil => rfl
+  | _ :: Δ, g, .cons x xs => Fn.apply_curry Δ _ xs
 
+theorem Fn.apply_map {τ τ' : Type} (f : τ → τ') :
+    ∀ {Δ : List Type} (g : Fn Δ τ) (xs : HList Δ), Fn.apply (Fn.map f g) xs = f (Fn.apply g xs)
+  | [], _, .nil => rfl
+  | _ :: _, g, .cons x xs => Fn.apply_map f (g x) xs
+
+/-- The eliminator on a constructed value: the alternative of the variant, on the fields
+(the β-law `CtorFn.elim_ctor`) -/
+theorem elim_apply_ctor (T : TypeRef N) [el : ElimFn N T] (v : Nat) [ct : CtorFn N T v] (ρ : TyEnv)
+    (hv : v < (TypeRef.variants T).length) {τ : Type}
+    (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ) (xs : HList (TypeNames.fieldTys T v ρ)) :
+    el.elim ρ (Fn.apply (ct.ctor ρ) xs) A = Fn.apply (Alts.getV ρ (TypeRef.variants T) v hv A) xs := by
+  rw [← ct.elim_ctor ρ hv A, Fn.apply_map]
+
+/-- The eliminator of the instance on a value in canonical form -/
+theorem Canon_elim (T : TypeRef N) [inst : ElimFn N T] (ρ : TyEnv) (x : TypeRef.denote T ρ) (v : Nat)
+    (hv : v < (TypeRef.variants T).length) (fs : HList (Tys.denote ρ ((TypeRef.variants T).getD v [])))
+    (h : Canon T ρ x v hv fs) {τ : Type} (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ) :
+    inst.elim ρ x A = Fn.apply (Alts.getV ρ (TypeRef.variants T) v hv A) fs := by
+  obtain ⟨hs, he⟩ := h
+  have := he A
+  rw [Option.get_eq _ _ (inst.elim_canon ρ)] at this
+  exact this
+
+/-- A constructed value is in canonical form (the β-law) -/
+theorem Canon_ctor (T : TypeRef N) [el : ElimFn N T] (v : Nat) [ct : CtorFn N T v] (ρ : TyEnv)
+    (hv : v < (TypeRef.variants T).length) (xs : HList (TypeNames.fieldTys T v ρ)) :
+    Canon T ρ (Fn.apply (ct.ctor ρ) xs) v hv xs :=
+  ⟨by rw [el.elim_canon]; rfl, fun A => by
+    rw [Option.get_eq _ _ (el.elim_canon ρ)]; exact elim_apply_ctor T v ρ hv A xs⟩
+
+/-- The alternative of a structure selecting a field, applied to the fields -/
+theorem getV_structAlt (ρ : TyEnv) (V : List (List (Ty N))) (h1 : V.length = 1) (hv : 0 < V.length) (f : Nat)
+    (fs : HList (Tys.denote ρ (V.getD 0 []))) :
+    Fn.apply (Alts.getV ρ V 0 hv (Alts.structAlt ρ V h1 f)) fs = HList.getD f fs := by
+  obtain ⟨Δ₀, rfl⟩ := List.length_eq_one_iff.mp h1
+  simp only [Alts.structAlt, Alts.getV]
+  exact Fn.apply_curry _ _ fs
+
+/-- The projection of a structure (one variant) in canonical form: its field -/
+theorem Canon_proj (T : TypeRef N) [el : ElimFn N T] (f : Nat) [pj : ProjFn N T f] (ρ : TyEnv)
+    (x : TypeRef.denote T ρ) (h1 : (TypeRef.variants T).length = 1) (hv : 0 < (TypeRef.variants T).length)
+    (fs : HList (Tys.denote ρ ((TypeRef.variants T).getD 0 []))) (hc : Canon T ρ x 0 hv fs) :
+    pj.proj ρ x = HList.getD f fs := by
+  rw [pj.proj_elim ρ x h1, Canon_elim T ρ x 0 hv fs hc]
+  exact getV_structAlt ρ (TypeRef.variants T) h1 hv f fs
+
+/-! ## The environment of an instance and the context relation -/
+
+/-- The environment of the instance of a definition: the representation of the type
+arguments is their representation at the base -/
+def WEnv.instW (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) : WEnv N :=
+  W₀.inst R C (fun l t m y ws => Rep W₀ m l t y ws)
+
+theorem FBelow_instW (W₀ : WEnv N) (n : Nat) : FBelow W₀ (fun l t m y ws => Rep W₀ m l t y ws) n :=
+  fun _ _ _ _ _ _ => Iff.rfl
+
+theorem instW_mono (W₀ : WEnv N) (hW : W₀.mono) (R : List (Ty N)) (C : List CArg) : (W₀.instW R C).mono :=
+  W₀.inst_mono R C _ (fun _ _ _ _ _ _ h hr => Rep_mono hW h hr)
+
+theorem closed_mono : (WEnv.closed (N := N)).mono := fun _ _ _ _ _ _ _ h => h.elim
+
+section
+variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
+
+/-- The locals of the context hold the words of the environment: the arena is well formed
+and, for every variable, its locals are in the context and hold the representation of its
+value at the layout of its type, in the memory of the state -/
+def CtxRel (W : WEnv N) (resolve : Ty N → Ty N) (ctx : Ctx) {Γ : List (Ty N)}
+    (env : Env N W.env Γ) (s : L.St) : Prop :=
+  ArenaOK s.mem ∧ ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), layout resolve τ = .ok l →
+    ∃ ls, ctx[v.toNat]? = some ls ∧ Rep W s.mem l τ (v.get env) (ls.map s.loc)
+
+end
 /-! ## The substitutions of the compiler -/
 
 theorem getD_substs (targs : List (Ty N)) (cargs : List CArg) :
@@ -1091,14 +2098,19 @@ end
 section
 variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
-theorem checkTy_ok (st : St N) (a b : Ty N) (h : checkTy st a b = .ok ()) : st.resolve a = b := by
+/-- A checked descriptor is plain, and resolves to the other -/
+theorem checkTy_ok (st : St N) (a b : Ty N) (h : checkTy st a b = .ok ()) : a.plain ∧ st.resolve a = b := by
   simp only [checkTy] at h
   split at h
-  · exact Ty.eq_of_beq (by assumption)
   · cases h
+  · rename_i hp
+    split at h
+    · exact ⟨by simpa using hp, Ty.eq_of_beq (by assumption)⟩
+    · cases h
 
 theorem checkTys_ok (st : St N) : ∀ (as bs : List (Ty N)), checkTys st as bs = .ok () →
-    as.length = bs.length ∧ ∀ (k : Nat) (hk : k < as.length) (hk' : k < bs.length), st.resolve as[k] = bs[k]
+    as.length = bs.length ∧ ∀ (k : Nat) (hk : k < as.length) (hk' : k < bs.length),
+      as[k].plain ∧ st.resolve as[k] = bs[k]
   | [], [], _ => ⟨rfl, fun k hk _ => by simp at hk⟩
   | [], _ :: _, h => by cases h
   | _ :: _, [], h => by cases h
@@ -1118,6 +2130,37 @@ theorem resolveArgs_eq (st : St N) (R : List (Ty N)) (C : List CArg) (hres : st.
     (hresC : st.resolveC = substCArg C) (targs : List (Ty N)) (cargs : List CArg) :
     resolveArgs st targs cargs = (substs R C targs, cargs.map (substCArg C)) := by
   simp only [resolveArgs, hres, hresC, substs_eq_map]
+
+/-- A checked call: plain type arguments; the inputs and the output plain, resolving to the
+signature of the callee at the resolved arguments -/
+theorem checkSig_ok (st : St N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg)
+    (inputs : List (Ty N)) (output : Ty N) (h : checkSig st f targs cargs inputs output = .ok ()) :
+    Tys.plainB targs = true ∧
+    inputs.map st.resolve = (FunRef.sig (N := N) f).inputs.map
+      (subst (resolveArgs st targs cargs).1 (resolveArgs st targs cargs).2) ∧
+    (∀ (k : Nat) (hk : k < inputs.length), inputs[k].plain) ∧
+    output.plain ∧ st.resolve output =
+      subst (resolveArgs st targs cargs).1 (resolveArgs st targs cargs).2 (FunRef.sig (N := N) f).output := by
+  simp only [checkSig, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  rename_i hpt
+  split at h
+  · cases h
+  rename_i u hins
+  obtain ⟨hlen, hk⟩ := checkTys_ok st _ _ hins
+  obtain ⟨hpo, ho⟩ := checkTy_ok st _ _ h
+  refine ⟨by simpa using hpt, ?_, fun k hk' => (hk k hk' (by rw [← hlen]; exact hk')).1, hpo, ho⟩
+  apply List.ext_getElem (by simp [hlen])
+  intro k h₁ h₂
+  simp only [List.getElem_map]
+  have := (hk k (by simpa using h₁) (by simpa [hlen] using h₁)).2
+  simpa using this
+
+end
+
+section
+variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-! ## Towards the expression theorem
 
@@ -1167,7 +2210,9 @@ mutual
     | .continue_ _ _ e | .break_ _ _ e => e.std
     | .ite c t e => c.std ∧ t.std ∧ e.std
     | .call _ _ _ _ _ _ _ args => args.std
-    | .appVar .. | .array .. | .global .. => True
+    | .appVar _ a => a.std
+    | .array _ _ _ es => es.std
+    | .global .. => True
   termination_by structural e => e
   def _root_.Aeneas.Deep.IR.IExprs.std {σ : TyEnv} {Γ : List (Ty N)} {tys : List (Ty N)} : IExprs N F G σ Γ tys → Prop
     | .nil => True
@@ -1186,22 +2231,8 @@ end
 
 end
 
-/-- The environment of the instance of a definition: the words of the type arguments are
-their words at the base -/
-noncomputable def WEnv.instW (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) : WEnv N :=
-  W₀.inst R C (CompileLCorrect.words W₀)
-
-theorem FBelow_instW (W₀ : WEnv N) (n : Nat) : FBelow W₀ (words W₀) n := fun _ _ _ _ => rfl
-
 section
 variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
-
-/-- The locals of the context hold the words of the environment: for every variable, its
-locals are in the context and hold the words of its value at the layout of its type -/
-def CtxRel (W : WEnv N) (resolve : Ty N → Ty N) (ctx : Ctx) {Γ : List (Ty N)}
-    (env : Env N W.env Γ) (loc : L.Locals) : Prop :=
-  ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), layout resolve τ = .ok l →
-    ∃ ls, ctx[v.toNat]? = some ls ∧ ls.map loc = words W l τ (v.get env)
 
 /-! ### Facts about the compiler -/
 
@@ -1255,21 +2286,13 @@ theorem map_eq_singleton {α β : Type} (f : α → β) (l : List α) (y : β) (
     | nil => exact ⟨x, rfl, by simpa using h⟩
     | cons _ _ => simp at h
 
-theorem layoutsAt_length (p : Ty N → E Layout) :
-    ∀ (tys : List (Ty N)) (ls : List Layout), layoutsAt p tys = .ok ls → ls.length = tys.length
-  | [], ls, h => by rw [layoutsAt_nil p ls h]; rfl
-  | τ :: tys, ls, h => by
-    obtain ⟨l, ls', rfl, _, hls⟩ := layoutsAt_cons p τ tys ls h
-    simp [layoutsAt_length p tys ls' hls]
-
 end
 
-/-! ### The theorem
+/-! ### The comparisons
 
-The compiled expressions of a simple expression are pure, hoist no statement, leave the
-state unchanged and evaluate to the words of the value of the expression. The IR is typed
-at the environment of an instance (`WEnv.instW W₀ R C`), the compiler resolving the type
-variables by the substitution of the instance. -/
+The IR is typed at the environment of an instance (`WEnv.instW W₀ R C`), the compiler
+resolving the type variables by the substitution of the instance. The comparisons of the
+expression theorem are at scalars, booleans and characters: one word each. -/
 
 section
 variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
@@ -1282,11 +2305,11 @@ include hres in
 theorem layout_eq (t : Ty N) : layout st.resolve t = layoutAt (layoutF (maxDepth - 1)) (subst R C t) := by
   rw [hres]; rfl
 
-/-- The words at the instance are the words of the substituted descriptor at the base -/
-theorem words_instW (l : Layout) (α : Ty N) (x : α.denote (W₀.instW R C).env) :
-    words (W₀.instW R C) l α x =
-      words W₀ l (subst R C α) (cast (denote_subst W₀.env R C α).symm x) :=
-  words_subst W₀ R C _ l α x _ (cast_heq _ _).symm (FBelow_instW W₀ _)
+/-- The representation at the instance is that of the substituted descriptor at the base -/
+theorem Rep_instW (l : Layout) (α : Ty N) (hα : α.plain) (x : α.denote (W₀.instW R C).env) (m : L.Mem)
+    (ws : List L.Word) :
+    Rep (W₀.instW R C) m l α x ws ↔ Rep W₀ m l (subst R C α) (cast (denote_subst W₀.env R C α).symm x) ws :=
+  Rep_subst W₀ R C _ l α hα x _ (cast_heq _ _).symm (FBelow_instW W₀ _) m ws
 
 theorem pureE_word (n : Nat) : pureE (word n) = true := rfl
 
@@ -1338,12 +2361,12 @@ include hplat hres in
 theorem bne_words (α : Ty N) (hcmp : CmpTy α) (inst : BEq (α.denote (W₀.instW R C).env))
     (hbeq : StdBEq α inst) (sg : Bool) (hsg : cmpSigned st.resolve α = .ok sg)
     (x y : α.denote (W₀.instW R C).env) (p q : L.Word)
-    (hp : [p] = words (W₀.instW R C) .word α x) (hq : [q] = words (W₀.instW R C) .word α y) :
+    (m : L.Mem) (hp : Rep (W₀.instW R C) m .word α x [p]) (hq : Rep (W₀.instW R C) m .word α y [q]) :
     L.Cmp.evalW .ne p q = boolWord (@bne _ inst x y) := by
   cases α <;> simp only [CmpTy] at hcmp
   · rename_i ty
     have hb := cmpSigned_scalar R C st hres ty sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_scalar] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     cases ty with
     | u ty =>
       rw [show @bne _ inst x y = !decide (x = y) by simp only [bne, beq_eq_decide inst hbeq]]
@@ -1351,10 +2374,10 @@ theorem bne_words (α : Ty N) (hcmp : CmpTy α) (inst : BEq (α.denote (W₀.ins
     | i ty =>
       rw [show @bne _ inst x y = !decide (x = y) by simp only [bne, beq_eq_decide inst hbeq]]
       exact evalW_ne_of_inj p q _ (iscalarWord_inj hplat ty hb) x y hp hq
-  · simp only [words, List.cons.injEq, and_true] at hp hq
+  · rw [Rep_bool] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     rw [show @bne _ inst x y = !decide (x = y) by simp only [bne, beq_eq_decide inst hbeq]]
     exact evalW_ne_of_inj p q _ boolWord_inj x y hp hq
-  · simp only [words, List.cons.injEq, and_true] at hp hq
+  · rw [Rep_char] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     rw [show @bne _ inst x y = !decide (x = y) by simp only [bne, beq_eq_decide inst hbeq]]
     exact evalW_ne_of_inj p q _ charWord_inj x y hp hq
 
@@ -1395,19 +2418,19 @@ include hplat hres in
 /-- The equality of two values whose words are known, as L compares the words -/
 theorem cmp_eq_words (α : Ty N) (hcmp : CmpTy α) (sg : Bool) (hsg : cmpSigned st.resolve α = .ok sg)
     (x y : α.denote (W₀.instW R C).env) (d : Decidable (x = y)) (p q : L.Word)
-    (hp : [p] = words (W₀.instW R C) .word α x) (hq : [q] = words (W₀.instW R C) .word α y) :
+    (m : L.Mem) (hp : Rep (W₀.instW R C) m .word α x [p]) (hq : Rep (W₀.instW R C) m .word α y [q]) :
     L.Cmp.eval (cmpOf sg "eq") p q = @decide (x = y) d := by
   rw [cmpOf_eq]
   cases α <;> simp only [CmpTy] at hcmp
   · rename_i ty
     have hb := cmpSigned_scalar R C st hres ty sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_scalar] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     cases ty with
     | u ty => rw [eval_eq_of_inj p q _ (uscalarWord_inj hplat ty hb) x y hp hq]; exact decide_eq_decide.mpr Iff.rfl
     | i ty => rw [eval_eq_of_inj p q _ (iscalarWord_inj hplat ty hb) x y hp hq]; exact decide_eq_decide.mpr Iff.rfl
-  · simp only [words, List.cons.injEq, and_true] at hp hq
+  · rw [Rep_bool] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     rw [eval_eq_of_inj p q _ boolWord_inj x y hp hq]; exact decide_eq_decide.mpr Iff.rfl
-  · simp only [words, List.cons.injEq, and_true] at hp hq
+  · rw [Rep_char] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     rw [eval_eq_of_inj p q _ charWord_inj x y hp hq]; exact decide_eq_decide.mpr Iff.rfl
 
 include hplat hres in
@@ -1415,14 +2438,14 @@ include hplat hres in
 theorem cmp_lt_words (α : Ty N) (hcmp : CmpTy α) (ord : LT (α.denote (W₀.instW R C).env))
     (hord : StdLT α ord) (sg : Bool) (hsg : cmpSigned st.resolve α = .ok sg)
     (x y : α.denote (W₀.instW R C).env) (d : Decidable (@LT.lt _ ord x y)) (p q : L.Word)
-    (hp : [p] = words (W₀.instW R C) .word α x) (hq : [q] = words (W₀.instW R C) .word α y) :
+    (m : L.Mem) (hp : Rep (W₀.instW R C) m .word α x [p]) (hq : Rep (W₀.instW R C) m .word α y [q]) :
     L.Cmp.eval (cmpOf sg "lt") p q = @decide (@LT.lt _ ord x y) d := by
   rw [cmpOf_lt]
   cases α <;> simp only [CmpTy] at hcmp
   · rename_i ty
     have hb := cmpSigned_scalar R C st hres ty sg hsg
     obtain rfl := cmpSigned_scalar_eq R C st hres ty sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_scalar] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     subst hp; subst hq
     cases ty with
     | u ty =>
@@ -1432,13 +2455,13 @@ theorem cmp_lt_words (α : Ty N) (hcmp : CmpTy α) (ord : LT (α.denote (W₀.in
       simp only [isSigned, ↓reduceIte]
       rw [← iscalar_lt hplat ty hb]; exact decide_eq_decide.mpr (hord x y).symm
   · obtain rfl := cmpSigned_bool R C st hres sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_bool] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     subst hp; subst hq
     simp only [Bool.false_eq_true, ↓reduceIte]
     simp only [StdLT, StdLE] at hord
     cases x <;> cases y <;> simp [hord, L.Cmp.eval, boolWord]
   · obtain rfl := cmpSigned_char R C st hres sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_char] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     subst hp; subst hq
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [← char_lt]; exact decide_eq_decide.mpr (hord x y).symm
@@ -1447,14 +2470,14 @@ include hplat hres in
 theorem cmp_le_words (α : Ty N) (hcmp : CmpTy α) (ord : LE (α.denote (W₀.instW R C).env))
     (hord : StdLE α ord) (sg : Bool) (hsg : cmpSigned st.resolve α = .ok sg)
     (x y : α.denote (W₀.instW R C).env) (d : Decidable (@LE.le _ ord x y)) (p q : L.Word)
-    (hp : [p] = words (W₀.instW R C) .word α x) (hq : [q] = words (W₀.instW R C) .word α y) :
+    (m : L.Mem) (hp : Rep (W₀.instW R C) m .word α x [p]) (hq : Rep (W₀.instW R C) m .word α y [q]) :
     L.Cmp.eval (cmpOf sg "le") p q = @decide (@LE.le _ ord x y) d := by
   rw [cmpOf_le]
   cases α <;> simp only [CmpTy] at hcmp
   · rename_i ty
     have hb := cmpSigned_scalar R C st hres ty sg hsg
     obtain rfl := cmpSigned_scalar_eq R C st hres ty sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_scalar] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     subst hp; subst hq
     cases ty with
     | u ty =>
@@ -1464,252 +2487,16 @@ theorem cmp_le_words (α : Ty N) (hcmp : CmpTy α) (ord : LE (α.denote (W₀.in
       simp only [isSigned, ↓reduceIte]
       rw [← iscalar_le hplat ty hb]; exact decide_eq_decide.mpr (hord x y).symm
   · obtain rfl := cmpSigned_bool R C st hres sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_bool] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     subst hp; subst hq
     simp only [Bool.false_eq_true, ↓reduceIte]
     simp only [StdLT, StdLE] at hord
     cases x <;> cases y <;> simp [hord, L.Cmp.eval, boolWord]
   · obtain rfl := cmpSigned_char R C st hres sg hsg
-    simp only [words, List.cons.injEq, and_true] at hp hq
+    rw [Rep_char] at hp hq; simp only [List.cons.injEq, and_true] at hp hq
     subst hp; subst hq
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [← char_le]; exact decide_eq_decide.mpr (hord x y).symm
-
-/-! ### Constructed values and projections -/
-
-theorem adtLayout_ok (resolve : Ty N → Ty N) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
-    (tagged : Bool) (vs : List (List Layout)) (h : adtLayout resolve T targs cargs = .ok (tagged, vs)) :
-    layout resolve (.adt T targs cargs) = .ok (.adt tagged vs) := by
-  simp only [adtLayout, Bind.bind, Except.bind] at h
-  split at h
-  · cases h
-  · rename_i l hl
-    split at h
-    · simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact hl
-    · cases h
-
-theorem ctorVals_map (loc : L.Locals) (tagged : Bool) (vs : List (List Layout)) (v : Nat)
-    (fields : List L.Expr) :
-    (ctorVals tagged vs v fields).map (pval loc) =
-      (if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v)) ++
-        fields.map (pval loc) ++ zeros (Layout.sizess (vs.drop (v + 1))) := by
-  simp only [ctorVals, List.map_append, List.map_replicate, pval_word, zeros]
-  cases tagged <;> rfl
-
-theorem ctorVals_pure (tagged : Bool) (vs : List (List Layout)) (v : Nat) (fields : List L.Expr)
-    (h : fields.all pureE = true) : (ctorVals tagged vs v fields).all pureE = true := by
-  simp only [ctorVals, List.all_append, h, List.all_replicate, pureE_word]
-  cases tagged <;> simp [pureE_word]
-
-/-- The eliminator on a constructed value: the alternative of the variant, on the fields
-(the β-law `CtorFn.elim_ctor`) -/
-theorem elim_apply_ctor (T : TypeRef N) [el : ElimFn N T] (v : Nat) [ct : CtorFn N T v] (ρ : TyEnv)
-    (hv : v < (TypeRef.variants T).length) {τ : Type}
-    (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ) (xs : HList (TypeNames.fieldTys T v ρ)) :
-    el.elim ρ (Fn.apply (ct.ctor ρ) xs) A = Fn.apply (Alts.getV ρ (TypeRef.variants T) v hv A) xs := by
-  rw [← ct.elim_ctor ρ hv A, Fn.apply_map]
-
-/-- `words` with equal descriptors -/
-theorem words_congr (W : WEnv N) (l : Layout) (D D' : Ty N) (h : D = D') (x : D.denote W.env)
-    (x' : D'.denote W.env) (hx : HEq x x') : words W l D x = words W l D' x' := by
-  subst h; cases hx; rfl
-
-include hres in
-/-- The words of a field of an ADT: the field is at the instance of the environment at the
-arguments of the ADT, its descriptor over the parameters of the type; the compiler checked
-that, resolved, it is the descriptor of the value given (`checkTy`) -/
-theorem words_field (targs : List (Ty N)) (cargs : List CArg)
-    (f : Layout → (t : Ty N) → t.denote (W₀.instW R C).env → List L.Word) (l : Layout)
-    (hf : FBelow (W₀.instW R C) f (sizeOf l)) (δ φ : Ty N)
-    (hδ : st.resolve φ = subst (substs R C targs) (cargs.map (substCArg C)) δ)
-    (x : φ.denote (W₀.instW R C).env) (y : δ.denote ((W₀.instW R C).inst targs cargs f).env)
-    (hxy : HEq x y) : words ((W₀.instW R C).inst targs cargs f) l δ y = words (W₀.instW R C) l φ x := by
-  rw [words_subst (W₀.instW R C) targs cargs f l δ y (cast (denote_subst _ targs cargs δ).symm y)
-    (cast_heq _ _).symm hf]
-  rw [words_instW W₀ R C l, words_instW W₀ R C l φ x]
-  apply words_congr
-  · rw [subst_subst, ← hδ, hres]
-  · exact (cast_heq _ _).trans ((cast_heq _ _).trans (hxy.symm.trans (cast_heq _ _).symm))
-
-/-- The heads and tails of two heterogeneous lists -/
-theorem heq_hcons {A A' : Type} {Δ Δ' : List Type} (hA : A = A') (hΔ : Δ = Δ') {x : A} {xs : HList Δ}
-    {x' : A'} {xs' : HList Δ'} (h : HEq (HList.cons x xs) (HList.cons x' xs')) : HEq x x' ∧ HEq xs xs' := by
-  subst hA; subst hΔ
-  have := eq_of_heq h
-  cases this
-  exact ⟨HEq.rfl, HEq.rfl⟩
-
-theorem Tys.denote_eq_map (ρ : TyEnv) : ∀ (Δ : List (Ty N)), Tys.denote ρ Δ = Δ.map (Ty.denote ρ)
-  | [] => rfl
-  | τ :: Δ => by show τ.denote ρ :: Tys.denote ρ Δ = _; rw [Tys.denote_eq_map ρ Δ]; rfl
-
-include hres in
-/-- The denotation of the descriptors of two lists which agree once resolved -/
-theorem denote_fields_eq (targs : List (Ty N)) (cargs : List CArg) :
-    ∀ (fields Δ : List (Ty N)), fields.length = Δ.length →
-      (∀ (k : Nat) (hk : k < fields.length) (hk' : k < Δ.length),
-        st.resolve fields[k] = subst (substs R C targs) (cargs.map (substCArg C)) Δ[k]) →
-      Tys.denote (W₀.instW R C).env fields = Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs) Δ
-  | [], [], _, _ => rfl
-  | [], _ :: _, h, _ => by simp at h
-  | _ :: _, [], h, _ => by simp at h
-  | φ :: fields, δ :: Δ, hlen, hk => by
-    show φ.denote _ :: Tys.denote _ fields = δ.denote _ :: Tys.denote _ Δ
-    rw [denote_fields_eq targs cargs fields Δ (by simpa using hlen)
-      (fun k hk1 hk2 => hk (k + 1) (by simpa using hk1) (by simpa using hk2))]
-    congr 1
-    have h0 := hk 0 (by simp) (by simp)
-    simp only [List.getElem_cons_zero] at h0
-    rw [hres] at h0
-    have e1 : φ.denote (W₀.instW R C).env = (subst R C φ).denote W₀.env := (denote_subst _ R C φ).symm
-    rw [e1, h0, denote_subst, argEnv_subst]
-    rfl
-
-include hres in
-/-- The words of the fields of a constructed value, at the environment of the fields, are
-the words of the arguments of the constructor -/
-theorem wordsFields_ctor (targs : List (Ty N)) (cargs : List CArg)
-    (f : Layout → (t : Ty N) → t.denote (W₀.instW R C).env → List L.Word) :
-    ∀ (ls : List Layout) (fields Δ : List (Ty N)), fields.length = Δ.length →
-      (∀ (k : Nat) (hk : k < fields.length) (hk' : k < Δ.length),
-        st.resolve fields[k] = subst (substs R C targs) (cargs.map (substCArg C)) Δ[k]) →
-      FBelow (W₀.instW R C) f (sizeOf ls) →
-      ∀ (xs : Env N (W₀.instW R C).env fields)
-        (ys : HList (Tys.denote ((W₀.instW R C).inst targs cargs f).env Δ)), HEq xs.toHList ys →
-        wordsFields ((W₀.instW R C).inst targs cargs f) ls Δ ys = wordsEnvL (W₀.instW R C) ls fields xs
-  | [], _, _, _, _, _, xs, ys, _ => by unfold_wordsFields; cases xs <;> rfl
-  | _ :: _, [], [], _, _, _, .nil, .nil, _ => by unfold_wordsFields; rfl
-  | _ :: _, [], _ :: _, h, _, _, _, _, _ => by simp at h
-  | _ :: _, _ :: _, [], h, _, _, _, _, _ => by simp at h
-  | l :: ls, φ :: fields, δ :: Δ, hlen, hk, hf, .cons x xs, .cons y ys, hxy => by
-    simp only [Env.toHList] at hxy
-    have hT := denote_fields_eq W₀ R C st hres targs cargs (φ :: fields) (δ :: Δ) hlen hk
-    simp only [Tys.denote, Tys.denoteD, List.cons.injEq] at hT
-    obtain ⟨hx, hxs⟩ := heq_hcons hT.1 hT.2 hxy
-    unfold_wordsFields
-    simp only [wordsEnvL]
-    rw [wordsFields_ctor targs cargs f ls fields Δ (by simpa using hlen)
-        (fun k hk1 hk2 => hk (k + 1) (by simpa using hk1) (by simpa using hk2))
-        (fun l' t y h => hf l' t y (by have := List.cons.sizeOf_spec l ls; omega)) xs ys hxs,
-      words_field W₀ R C st hres targs cargs f l
-        (fun l' t y h => hf l' t y (by have := List.cons.sizeOf_spec l ls; omega)) δ φ
-        (by have := hk 0 (by simp) (by simp); simpa using this) x y hx]
-
-include hres in
-/-- The layouts of the arguments of a constructor, from the layouts of the fields of the
-variant (the descriptors agree once resolved) -/
-theorem layoutsAt_of_checked (targs : List (Ty N)) (cargs : List CArg) :
-    ∀ (fields Δ : List (Ty N)) (ls : List Layout), fields.length = Δ.length →
-      (∀ (k : Nat) (hk : k < fields.length) (hk' : k < Δ.length),
-        st.resolve fields[k] = subst (substs R C targs) (cargs.map (substCArg C)) Δ[k]) →
-      mapE (fun φ => layoutF (maxDepth - 1) (subst (substs R C targs) (cargs.map (substCArg C)) φ)) Δ = .ok ls →
-      layoutsAt (layoutF (maxDepth - 1)) (substs R C fields) = .ok ls
-  | [], [], ls, _, _, h => by rw [mapE_ok_nil _ _ h]; rfl
-  | [], _ :: _, _, h, _, _ => by simp at h
-  | _ :: _, [], _, h, _, _ => by simp at h
-  | φ :: fields, δ :: Δ, ls, hlen, hk, h => by
-    obtain ⟨l, ls', rfl, hl, hls⟩ := mapE_ok_cons _ δ Δ ls h
-    have h0 := hk 0 (by simp) (by simp)
-    simp only [List.getElem_cons_zero] at h0
-    rw [hres] at h0
-    simp only [substs, layoutsAt, Bind.bind, Except.bind, h0]
-    rw [show layoutAt (layoutF (maxDepth - 1)) (subst (substs R C targs) (List.map (substCArg C) cargs) δ) = .ok l
-      from layoutF_mono _ _ _ hl]
-    rw [layoutsAt_of_checked targs cargs fields Δ ls' (by simpa using hlen)
-      (fun k hk1 hk2 => hk (k + 1) (by simpa using hk1) (by simpa using hk2)) hls]
-    rfl
-
-include hres in
-/-- The length of the words of a field of an ADT (its descriptor, resolved, is closed: the
-layout of the ADT gives it) -/
-theorem words_field_length (targs : List (Ty N)) (cargs : List CArg)
-    (f : Layout → (t : Ty N) → t.denote (W₀.instW R C).env → List L.Word) (l : Layout)
-    (hf : FBelow (W₀.instW R C) f (sizeOf l)) (δ : Ty N) (m : Nat)
-    (hl : layoutF m (subst (substs R C targs) (cargs.map (substCArg C)) δ) = .ok l)
-    (y : δ.denote ((W₀.instW R C).inst targs cargs f).env) :
-    (words ((W₀.instW R C).inst targs cargs f) l δ y).length = l.size := by
-  rw [words_subst (W₀.instW R C) targs cargs f l δ y (cast (denote_subst _ targs cargs δ).symm y)
-    (cast_heq _ _).symm hf, words_instW W₀ R C l]
-  rw [← subst_subst R C targs cargs δ] at hl
-  exact words_length W₀ l _ _ m hl
-
-/-- The words of one field, from the words of the fields of a variant -/
-theorem wordsFields_drop_take (W : WEnv N) :
-    ∀ (ls : List Layout) (Δ : List (Ty N)) (fs : HList (Tys.denote W.env Δ)) (f : Nat)
-      (hf : f < ls.length) (hΔ : f < Δ.length),
-      (∀ (k : Nat) (hk : k < ls.length) (hk' : k < Δ.length) (y : Δ[k].denote W.env),
-        (words W ls[k] Δ[k] y).length = ls[k].size) →
-      ∀ (y : Δ[f].denote W.env), HEq (HList.getD f fs) y →
-        ((wordsFields W ls Δ fs).drop (Layout.sizes (ls.take f))).take ls[f].size = words W ls[f] Δ[f] y
-  | [], _, _, _, hf, _, _, _, _ => by simp at hf
-  | _ :: _, [], _, _, _, hΔ, _, _, _ => by simp at hΔ
-  | l :: ls, δ :: Δ, .cons x xs, 0, _, _, hlen, y, hy => by
-    unfold_wordsFields
-    simp only [List.take_zero, Layout.sizes, List.drop_zero, List.getElem_cons_zero]
-    have hx : x = y := eq_of_heq hy
-    subst hx
-    exact List.take_left' (hlen 0 (by simp) (by simp) x)
-  | l :: ls, δ :: Δ, .cons x xs, f + 1, hf, hΔ, hlen, y, hy => by
-    unfold_wordsFields
-    simp only [List.take_succ_cons, Layout.sizes, List.getElem_cons_succ]
-    have h0 : (words W l δ x).length = l.size := hlen 0 (by simp) (by simp) x
-    rw [← List.drop_drop, List.drop_left' h0]
-    exact wordsFields_drop_take W ls Δ xs f (by simpa using hf) (by simpa using hΔ)
-      (fun k hk hk' y => hlen (k + 1) (by simpa using hk) (by simpa using hk') y) y hy
-
-theorem tys_getD_eq (ρ : TyEnv) : ∀ (Δ : List (Ty N)) (f : Nat) (hf : f < Δ.length),
-    (Tys.denote ρ Δ).getD f Unit = Δ[f].denote ρ
-  | [], _, hf => by simp at hf
-  | _ :: _, 0, _ => rfl
-  | _ :: Δ, f + 1, hf => tys_getD_eq ρ Δ f (by simpa using hf)
-
-/-- The relation of the two alternatives of a single variant, pointwise on the fields -/
-theorem alts_all_single_iff {A B : Type} (Δ : List Type) (F₁ : HList Δ → A) (F₂ : HList Δ → B)
-    (Q : A → B → Prop) :
-    Alts.all (shape := [Δ]) (Alts.map (shape := [Δ]) (fun p => Q p.1 p.2)
-      (Alts.zip (shape := [Δ]) ⟨HList.curry Δ F₁, ()⟩ ⟨HList.curry Δ F₂, ()⟩)) ↔
-    ∀ xs, Q (F₁ xs) (F₂ xs) := by
-  show Fn.all (Fn.map (fun p => Q p.1 p.2) (Fn.zip (HList.curry Δ F₁) (HList.curry Δ F₂))) ∧ True ↔ _
-  rw [Fn.zip_curry, Fn.map_curry, Fn.all_curry, and_true]
-
-/-- `h ▸ x` is `x` -/
-theorem heq_cast_eq {A B : Type} (h : A = B) (x : A) : HEq (h ▸ x) x := by subst h; rfl
-
-/-- The alternatives computing the words of a structure and the alternatives of its
-projection, related pointwise: the one field is a slice of the words of the fields -/
-theorem alts_all_single (W' : WEnv N) (vs₀ : List Layout) (f n start : Nat) :
-    ∀ (V : List (List (Ty N))) (h1 : V.length = 1)
-      (g : (Tys.denote W'.env (V.getD 0 [])).getD f Unit → List L.Word),
-      (∀ fs : HList (Tys.denote W'.env (V.getD 0 [])),
-        ((wordsFields W' vs₀ (V.getD 0 []) fs).drop start).take n = g (HList.getD f fs)) →
-      Alts.all (Alts.map (fun p => (p.1.drop start).take n = g p.2)
-        (Alts.zip (alts W' false 0 0 V [vs₀]) (Alts.structAlt W'.env V h1 f))) := by
-  intro V h1 g hpt
-  obtain ⟨Δ₀, rfl⟩ := List.length_eq_one_iff.mp h1
-  unfold_alts
-  simp only [Alts.structAlt]
-  refine (alts_all_single_iff (Tys.denote W'.env Δ₀) _ _ (fun (a : List L.Word) b => (a.drop start).take n = g b)).mpr
-    (fun fs => ?_)
-  simp only [zeros, List.replicate_zero, List.nil_append, Layout.sizess, List.append_nil,
-    Bool.false_eq_true, ↓reduceIte]
-  exact hpt fs
-
-/-- The words of the projection of a structure, from the words of the structure: both go
-through the eliminator (the projection by `ProjFn.proj_elim`, the words by definition),
-whose alternatives are related pointwise (naturality, `elim_rel`) -/
-theorem proj_words_single (T : TypeRef N) [el : ElimFn N T] (f : Nat)
-    (W' : WEnv N) (vs₀ : List Layout) (h1 : (TypeRef.variants T).length = 1)
-    (x : TypeRef.denote T W'.env) (n start : Nat)
-    (g : (Tys.denote W'.env ((TypeRef.variants T).getD 0 [])).getD f Unit → List L.Word)
-    (hpt : ∀ fs : HList (Tys.denote W'.env ((TypeRef.variants T).getD 0 [])),
-      ((wordsFields W' vs₀ ((TypeRef.variants T).getD 0 []) fs).drop start).take n = g (HList.getD f fs)) :
-    ((el.elim W'.env x (alts W' false 0 0 (TypeRef.variants T) [vs₀])).drop start).take n =
-      g (el.elim W'.env x (Alts.structAlt W'.env (TypeRef.variants T) h1 f)) :=
-  elim_rel (el.elim W'.env) (el.elim_map W'.env) (fun (a : List L.Word) b => (a.drop start).take n = g b) x _ _
-    (alts_all_single W' vs₀ f n start (TypeRef.variants T) h1 g hpt)
-
 
 end
 
