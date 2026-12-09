@@ -1,0 +1,205 @@
+# The deep embedding and the compilers: state of play
+
+*2026-12-08. Details: `PLAN-compiler.md` (design and dated logs), `documentation/deep-embedding.md`
+(user documentation), `tests/lean/Modinv/Example.lean` (a worked example).*
+
+## The pipeline
+
+```
+                                  ┌──────────────┐
+                             ┌───▶│ shallow Lean │  f : args → Result τ
+                             │    │  (the model) │
+                             │    └──────────────┘
+  ┌──────┐   aeneas -deep    │            ▲
+  │ Rust │───────────────────┤            │  f.deep_eq : f = f.deep.denote   (rfl)
+  └──────┘                   │            ▼
+                             │    ┌──────────────┐           ┌──────┐  CPrint (trusted)  ┌───┐
+                             └───▶│  deep terms  │──Compile─▶│  IR  │───────────────────▶│ C │
+                                  │    f.deep    │ (verified)│      │                    └───┘
+                                  └──────────────┘           └──────┘  CompileL (verified) ┌───┐  con-agua  ┌─────┐
+                                                                  └───────────────────────▶│ L │───────────▶│ x64 │
+                                                                                           └───┘ (verified) └─────┘
+```
+
+1. **Deep terms** (`aeneas -backend lean -deep`, `Aeneas/Deep/Basic.lean`). Every translated
+   function `f` also gets a first-order AST `f.deep` over the *closed world* of the crate
+   (tables of its types, functions, globals and primitives) and a theorem `f.deep_eq :
+   f = f.deep.denote`, proved by `rfl`. The denotation is the semantic reference; the escape
+   hatches `leaf`/`shallow` keep the theorems total on terms the AST cannot express.
+2. **The IR** (`IR.lean`): a C-shaped language of statements over flattened values, with a
+   checked semantics `Stmt.exec` (Rust's model, overflow and panics as errors) and an
+   unchecked one `Stmt.execU` (`Unchecked.lean`: wrapping arithmetic, UB as `none`).
+3. **The compiler to the IR** (`Compile.lean`, `CompileCorrect.lean`), verified:
+   `compile_correct : compile e = ok s → s.exec = e.denote`, and `compile_execU`: when the
+   model returns a value, the unchecked run returns it. `execU` is the contract shared by the
+   two back ends below.
+4. **The C printer** (`CPrint.lean`, `CDriver.lean`, `#deep_c`; `#deep_l` prints L), *trusted*, checked by
+   differential testing against Lean's values (`Aeneas/Deep/Tests/C/run.sh`). Prints
+   `execU`. `Own.lean` is a conservative ownership check which licenses in-place updates of
+   arrays and vectors (refuses the program otherwise).
+5. **The compiler to L** (`CompileL.lean`), *verified* against the vendored semantics of
+   the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
+   compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). The proofs
+   (`CompileL{Correct,Run,Expr,Ops,Stmt,Crate}.lean`, ≈ 6,500 lines, no `sorry`) give
+   `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if `f args = ok v` then
+   some fuel runs the L function `f` on the words of `args` to the words of `v`, memory
+   unchanged. Composed with con-agua's own theorem, this reaches the x64 code; what stays
+   trusted is con-agua's trust base (the x64 semantics, the assembler, the harness), the
+   vendoring diff, and what every Aeneas proof already trusts.
+
+## Compiler correctness theorems to IR
+
+Both are about the IR compiled from a deep term `e` (`compile e = ok s`), and differ by the
+semantics of the IR they talk about.
+
+```lean
+theorem compile_correct {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ τ)
+    (s : Stmt N F G σ Γ τ) (h : compile e = .ok s) (env : Env N σ Γ) :
+    s.exec env = e.denote env
+
+theorem compile_execU {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ (.result τ))
+    (s : Stmt N F G σ Γ (.result τ)) (h : compile e = .ok s) (env : Env N σ Γ) (v : τ.denote σ)
+    (hv : e.denote env = .ok v) : s.execU env = some v
+```
+
+- `compile_correct` is the **checked** semantics, `Stmt.exec`: Rust's model, in the `Result`
+  monad, where an overflow or an index out of bounds fails exactly as the translated function
+  does. It is an *equation* with no hypothesis, in both directions: the IR fails when the model
+  fails, returns what it returns, diverges when it diverges. It is the theorem of the compiler
+  proper.
+- `compile_execU` is the **unchecked** semantics, `Stmt.execU : Option`: wrapping arithmetic,
+  no overflow checks, undefined behaviour as `none`. This is what the generated C and the L
+  program actually compute. It is an *implication*, one direction only: on a run where the
+  model returns a value, the unchecked run returns the same value. On a run where the model
+  fails nothing is said, since the C or L code does not check anything and may return garbage.
+  It follows from `compile_correct` and `execU_of_exec_ok`: a checked run that returns is an
+  unchecked run that returns the same, since the checks it passed are exactly the ones the
+  unchecked semantics skips.
+
+So the correctness of the generated code is conditional on the model returning, which is what
+a specification of the Rust function proves under its precondition. `compile_execU` is the contract
+of both back ends: the C printer renders `execU` (trusted), the L compiler is proved against it.
+
+## What is covered
+
+- **Language.** Scalars and their checked and wrapping operations, booleans, chars, tuples,
+  ADTs (the "representable" ones: finitely many variants of the crate's types), `if`,
+  `match`, `let`, loops (`ControlFlow`), calls and globals at closed instances, the slice
+  and array primitives, iterators over ranges and slices, the borrow idioms of Aeneas
+  (backward functions of `index_mut` and friends, lowered to in-place updates, M.0).
+  Not covered: closures (lambdas, applications of variables outside the idioms),
+  recursion (loops only), traits at open instances.
+- **IR and C.** The deep test crate (`Aeneas/Deep/Tests`): 40/43 terms compile (the 3
+  refusals are closures). curve25519-dalek (`build/dalek-trial/`): 1,381/1,949 terms compile,
+  1,282/1,582 instances print to clang-clean C (22,351 lines), 9 ownership refusals.
+- **L.** Scalars, tuples, ADTs, control flow, calls, division via two routines (`__udiv64`,
+  `__urem64`, assumed correct: `DivOK`). The modinv example compiles 6/6 functions and the
+  vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`, `build/examples/
+  modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`. Dalek: 19/1,582 instances, the
+  rest need arrays (1,090) or use ADTs with no word layout (127), or have noncomputable
+  name tables (48).
+
+## What the C looks like
+
+Snippets of the generated C (`build/examples/modinv.c` from `tests/src/modinv.rs`, and the
+C of the deep test crate `Aeneas/Deep/Tests/Shallow.lean`, whose Lean models are written
+as Aeneas translates the Rust; the Rust of those is reconstructed). Values are passed
+and returned by value; every IR temporary is a C local; the C is the unchecked semantics.
+The snippets are lightly condensed (`...`, locals inlined into a call) for the page.
+
+**Checked arithmetic becomes wrapping arithmetic.** The overflow check of the model is a
+failure, which `compile_execU` lets the C skip; the casts force the unsigned, wrapping C
+operation at the width of the type.
+
+```rust
+pub fn mul_mod(a: u64, b: u64) -> u64 { (a * b) % P }
+```
+```c
+uint64_t mul_mod(uint64_t p0, uint64_t p1) {
+  uint64_t t0 = ((uint64_t)((uint64_t)p0 * (uint64_t)p1));
+  uint64_t x1 = t0;
+  return (x1 % P());
+}
+```
+
+**Structs and enums are flat C structs**, an enum a tag and a union of its variants;
+`match` is a `switch` on the tag.
+
+```rust
+fn opt_or(o: Option<u32>, d: u32) -> u32 { match o { None => d, Some(x) => x } }
+```
+```c
+struct option__u32 { uint32_t tag; union { struct { unit_t _dummy; } v0; struct { uint32_t f0; } v1; } u; };
+
+uint32_t opt_or(option__u32 p0, uint32_t p1) {
+  option__u32 s0 = p0;
+  switch (s0.tag) {
+  case 0: { return p1; break; }
+  case 1: { uint32_t x1 = s0.u.v1.f0; return x1; break; }
+  default: abort();
+  }
+}
+```
+
+**A `while` loop is a loop function.** Aeneas translates the loop to a function on its
+state; the body returns a `ControlFlow` (tag, then the next state or the result) and the
+IR runs it in a `for (;;)` over a struct of the state.
+
+```rust
+while exp > 0 { if exp & 1 == 1 { result = mul_mod(result, b); } b = mul_mod(b, b); exp >>= 1; }
+```
+```c
+struct cf_tup3_u64_u64_u64_u64 { uint32_t tag; union { tup3_u64_u64_u64 cont; uint64_t done; } u; };
+
+cf_tup3_u64_u64_u64_u64 pow_mod_loop_body(uint64_t p0, uint64_t p1, uint64_t p2) {
+  if ((p0 > UINT64_C(0))) {
+    ...
+    uint64_t t6 = (p0 >> ((int32_t)1));
+    uint64_t x7 = t6;
+    return ((cf_tup3_u64_u64_u64_u64){ .tag = 0, .u.cont = ((tup3_u64_u64_u64){ x7, x3, x5 }) });
+  } else {
+    return ((cf_tup3_u64_u64_u64_u64){ .tag = 1, .u.done = p1 });
+  }
+}
+
+uint64_t pow_mod_loop(uint64_t p0, uint64_t p1, uint64_t p2) {
+  tup3_u64_u64_u64 st0 = ((tup3_u64_u64_u64){ p0, p1, p2 });
+  for (;;) {
+    cf_tup3_u64_u64_u64_u64 cf4 = pow_mod_loop_body(st0.f0, st0.f1, st0.f2);
+    if (cf4.tag == 0) { st0 = cf4.u.cont; } else { return cf4.u.done; }
+  }
+}
+```
+
+**A mutable borrow becomes an in-place store.** Aeneas translates `a[i] += 1` to a call of
+`index_mut` returning the element and a *backward function*, applied to the new value to
+rebuild the array. The compiler recognises the idiom (phase C) and prints the store; the
+ownership check (M.0) guarantees the array it stores into is not read again elsewhere.
+Arrays are structs holding a C array (so the copy `r6 = c0` is a copy of the data; the
+printer keeps it, a C compiler elides it), slices a pointer and a length, vectors a pointer,
+a length and a capacity.
+
+```rust
+fn arr_incr(a: [u32; 4], i: usize) -> [u32; 4] { let mut a = a; a[i] += 1; a }
+```
+```lean
+def arr_incr (a : Array U32 4#usize) (i : Usize) : Result (Array U32 4#usize) := do
+  let (x, index_mut_back) ← Array.index_mut_usize a i
+  let x1 ← x + 1#u32
+  ok (index_mut_back x1)
+```
+```c
+struct arr_u32_4 { uint32_t data[4]; };
+
+arr_u32_4 arr_incr(arr_u32_4 p0, size_t p1) {
+  arr_u32_4 c0 = p0;
+  size_t i1 = p1;
+  uint32_t x2 = c0.data[i1];
+  uint32_t x3 = x2;
+  uint32_t t4 = ((uint32_t)((uint32_t)x3 + (uint32_t)((uint32_t)1)));
+  uint32_t x5 = t4;
+  arr_u32_4 r6 = c0;
+  r6.data[i1] = x5;
+  return r6;
+}
+```
