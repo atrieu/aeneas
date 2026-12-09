@@ -22,7 +22,7 @@ exponentiation. This file walks through the pipeline of `PLAN-compiler.md` on it
 5. **The L** (`GenL.lean`): the verified compiler to con-agua's L prints all six functions
    to `build/examples/modinv.l`; the vendored interpreter returns the same values, and
    the function theorem `fn_correct`, instantiated: the L function `inv_mod` returns the
-   word of the result whenever the model returns.
+   word of the result whenever the model returns, in any arena with enough free words.
 -/
 
 open Aeneas Aeneas.Std Aeneas.Deep
@@ -88,36 +88,39 @@ example : (match Compile.compile inv_mod.deep with
 /-! ## 5. The L program computes the translated function
 
 `fn_correct` (`Aeneas.Deep.CompileLCrate`) says that the L function compiled from a deep
-term computes, on the words of its arguments, the words of the result of the term
-whenever the model returns, leaving the memory as it is. For `inv_mod`, a function on
-`u64`, a value is one word, its bit vector: if `inv_mod a = ok v`, then some fuel runs the
-L function `inv_mod` of the program on the word of `a` to the word of `v`.
+term computes, on words representing its arguments, words representing the result of the
+term whenever the model returns, in any well-formed arena with enough free words, the
+memory only extended (`MemExt`: the arena of the containers grows, nothing below its old
+top is written). For `inv_mod`, a function on `u64`, a value is one word, its bit vector,
+and the function allocates nothing: if `inv_mod a = ok v`, then for some bound `Nb`, from
+any memory whose arena is well formed with `Nb` free words, some fuel runs the L function
+`inv_mod` of the program on the word of `a` to the word of `v`.
 
 The hypotheses are the ones of the theorem: a 64-bit platform (`usize`), the division
 routines of the program (`DivOK`: `__udiv64`/`__urem64` compute `/` and `%` on a non-zero
-divisor, assumed in phase L.3), the compilation of the term to the IR and to L (as in
-section 3, the compiled code is abstract), the comparisons at their standard instances
-(`std`), and the callees of the body (`callees`: the L functions `P` and `pow_mod` compute
-the words of their models; the crate theorem `crate_correct` composes these along the call
-order). -/
+divisor, assumed in phase L.3), the allocation routine in the program (`AllocOK`: the
+compiler emits it with every program), the compilation of the term to the IR and to L
+(as in section 3, the compiled code is abstract), the comparisons at their standard
+instances (`std`), and the callees of the body (`callees`: the L functions `P` and
+`pow_mod` compute the words of their models; the crate theorem `crate_correct` composes
+these along the call order). -/
 
 open Aeneas.Deep.IR Aeneas.Deep.CompileL Aeneas.Deep.CompileLCorrect in
 section
-
-/-- The base environment of the crate: closed, no type parameter -/
-noncomputable def W₀ : WEnv TypeName := ⟨[], [], fun _ _ _ => []⟩
 
 /-- The word of a `u64` is its bit vector -/
 theorem word_u64 (x : U64) : scalarWord (.u .U64) x = UInt64.ofBitVec x.bv := by
   simp [scalarWord]
 
 theorem inv_mod_l_correct (hplat : System.Platform.numBits = 64) (prog : L.Prog) (hdiv : DivOK prog)
-    {s} (hc : Compile.compile inv_mod.deep = .ok s) (hstd : s.std) (hcal : s.callees W₀ [] [] prog)
+    (hal : AllocOK prog) {s} (hc : Compile.compile inv_mod.deep = .ok s) (hstd : s.std)
+    (hcal : s.callees WEnv.closed [] [] prog)
     {fd insts} (hfn : compileFn (subst [] []) (substCArg []) s = .ok (fd, insts))
-    (hlook : prog.lookup "inv_mod" = some fd) (a v : U64) (mem : L.Mem) (hv : inv_mod a = .ok v) :
-    ∃ n, L.run prog n "inv_mod" [UInt64.ofBitVec a.bv] mem = .ok ([UInt64.ofBitVec v.bv], mem) := by
-  obtain ⟨ls, l, hls, hl, hrun⟩ := fn_correct W₀ [] [] prog hplat hdiv inv_mod.deep s hc hstd hcal fd insts hfn
-    "inv_mod" hlook .word rfl
+    (hlook : prog.lookup "inv_mod" = some fd) (a v : U64) (hv : inv_mod a = .ok v) :
+    ∃ Nb, ∀ mem : L.Mem, ArenaOK mem → Nb ≤ free mem → ∃ n mem',
+      L.run prog n "inv_mod" [UInt64.ofBitVec a.bv] mem = .ok ([UInt64.ofBitVec v.bv], mem') ∧ MemExt mem mem' := by
+  obtain ⟨ls, l, hls, hl, hrun⟩ := fn_correct WEnv.closed [] [] prog closed_mono hal hplat hdiv inv_mod.deep s hc
+    hstd hcal fd insts hfn "inv_mod" hlook .word rfl
   -- the layouts the compiler found: one word each
   have hl' : l = .word := by
     have : layoutAt (layoutF (maxDepth - 1)) (subst [] [] (Ty.scalar (N := TypeName) (.u .U64))) =
@@ -129,11 +132,15 @@ theorem inv_mod_l_correct (hplat : System.Platform.numBits = 64) (prog : L.Prog)
     rw [this] at hls; cases hls; rfl
   subst hl' hls'
   -- the run, on the words
-  obtain ⟨n, hn⟩ := hrun (a ::ₑ .nil) mem v (by
+  obtain ⟨Nb, hNb⟩ := hrun (a ::ₑ .nil) v (by
     show Option.ofResult (inv_mod.deep.denote (a ::ₑ .nil)) = some v
     rw [ofResult_eq_some, ← inv_mod.deep_eq]; exact hv)
-  refine ⟨n, ?_⟩
-  simpa [wordsEnvL, words, word_u64] using hn
+  refine ⟨Nb, fun mem hok hfree => ?_⟩
+  obtain ⟨n, mem', ws', hrun', hext, -, hrep⟩ := hNb mem [UInt64.ofBitVec a.bv] hok
+    ⟨[UInt64.ofBitVec a.bv], [], by rw [Rep_scalar, word_u64], rfl, rfl⟩ hfree
+  rw [Rep_scalar, word_u64] at hrep
+  subst hrep
+  exact ⟨n, mem', hrun', hext⟩
 
 end
 

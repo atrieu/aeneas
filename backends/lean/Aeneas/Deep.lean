@@ -12,6 +12,7 @@ public import Aeneas.Deep.LPrint
 public import Aeneas.Deep.CompileLScalars
 public import Aeneas.Deep.CompileLCorrect
 public import Aeneas.Deep.CompileLRun
+public import Aeneas.Deep.CompileLPrim
 public import Aeneas.Deep.CompileLExpr
 public import Aeneas.Deep.CompileLOps
 public import Aeneas.Deep.CompileLStmt

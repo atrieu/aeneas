@@ -1,0 +1,795 @@
+module
+public import Aeneas.Deep.CompileLCorrect
+public import Aeneas.Deep.CompileLRun
+@[expose] public section
+
+/-! # The primitives on the words (phase L.4)
+
+The representations of the results of the pure primitives of the containers, from the
+representations of their arguments: an array as a slice (`Array.to_slice`), the length
+of a slice or of a vector, the empty vector, the repetition of a value (`Array.repeat`),
+the comparison of two `i8` (`Ordering`). The primitive is applied in the IR at the
+descriptors of the call site, and its implementation at the substituted descriptors of its
+signature (`subst targs cargs`): the two have the same resolution at the instance
+(`checkSig`), so the representations agree (`Rep_transport`). -/
+
+namespace Aeneas.Deep.CompileLCorrect
+
+open Aeneas.Std Aeneas.Deep.IR Aeneas.Deep.CompileL
+
+section
+variable {N : Type} [TypeNames N] [Repr N] [DecidableEq N]
+
+mutual
+  theorem Ty.beq_refl' : ∀ (a : Ty N), Ty.beq a a = true
+    | .var _ => by simp [Ty.beq]
+    | .scalar _ => by simp [Ty.beq]
+    | .bool | .char | .unit | .str => rfl
+    | .tuple as => by simp only [Ty.beq]; exact Tys.beq_refl' as
+    | .adt T ts cs => by simp only [Ty.beq, Tys.beq_refl' ts]; simp
+    | .array a n => by simp only [Ty.beq, Ty.beq_refl' a]; simp
+    | .slice a => by simp only [Ty.beq]; exact Ty.beq_refl' a
+    | .result a => by simp only [Ty.beq]; exact Ty.beq_refl' a
+    | .controlFlow a b => by simp only [Ty.beq, Ty.beq_refl' a, Ty.beq_refl' b]; rfl
+    | .arrow a b => by simp only [Ty.beq, Ty.beq_refl' a, Ty.beq_refl' b]; rfl
+  theorem Tys.beq_refl' : ∀ (as : List (Ty N)), Tys.beq as as = true
+    | [] => rfl
+    | a :: as => by simp only [Tys.beq, Ty.beq_refl' a, Tys.beq_refl' as]; rfl
+end
+
+theorem Ty.beq_slice_self (τ : Ty N) : Ty.beq (.slice τ) τ = false := by
+  cases h : Ty.beq (.slice τ) τ
+  · rfl
+  · have e := Ty.eq_of_beq h
+    have := congrArg sizeOf e
+    simp at this
+
+theorem Rep_agree_ty (W : WEnv N) (m : L.Mem) (l : Layout) (D D' : Ty N) (h : D = D') (x : D.denote W.env)
+    (x' : D'.denote W.env) (hx : HEq x x') (ws : List L.Word) : Rep W m l D x ws ↔ Rep W m l D' x' ws := by
+  subst h; cases hx; exact Iff.rfl
+
+/-- Two plain descriptors with the same resolution at the instance represent the same
+values by the same words -/
+theorem Rep_transport (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) {α α' : Ty N} (hα : α.plain)
+    (hα' : α'.plain) (h : subst R C α = subst R C α') (x : α.denote (W₀.instW R C).env)
+    (x' : α'.denote (W₀.instW R C).env) (hx : HEq x x') (m : L.Mem) (l : Layout) (ws : List L.Word) :
+    Rep (W₀.instW R C) m l α x ws ↔ Rep (W₀.instW R C) m l α' x' ws := by
+  rw [Rep_instW W₀ R C l α hα x m ws, Rep_instW W₀ R C l α' hα' x' m ws]
+  exact Rep_agree_ty W₀ m l _ _ h _ _ ((cast_heq _ _).trans (hx.trans (cast_heq _ _).symm)) ws
+
+/-! ### The application of a primitive -/
+
+theorem heq_eqRec_list {Δ Δ' : List Type} (h : Δ = Δ') (e : HList Δ) : HEq (h ▸ e) e := by
+  subst h; rfl
+
+theorem heq_eqRec_type {A B : Type} (h : A = B) (x : A) : HEq (h ▸ x) x := by
+  subst h; rfl
+
+theorem fnApply0 {T : Type} (f : Fn [] T) (e : HList []) : Fn.apply f e = f := by
+  cases e; rfl
+
+theorem fnApply1 {X Y T : Type} (hXY : X = Y) (f : Y → T) (e : HList [Y]) (x : X)
+    (hx : HEq e (HList.cons x HList.nil : HList [X])) : HEq (Fn.apply (Δ := [Y]) f e) (f (cast hXY x)) := by
+  subst hXY; cases hx; rfl
+
+theorem fnApply2 {X₁ X₂ Y₁ Y₂ T : Type} (h₁ : X₁ = Y₁) (h₂ : X₂ = Y₂) (f : Y₁ → Y₂ → T) (e : HList [Y₁, Y₂])
+    (x₁ : X₁) (x₂ : X₂) (hx : HEq e (HList.cons x₁ (HList.cons x₂ HList.nil) : HList [X₁, X₂])) :
+    HEq (Fn.apply (Δ := [Y₁, Y₂]) f e) (f (cast h₁ x₁) (cast h₂ x₂)) := by
+  subst h₁ h₂; cases hx; rfl
+
+theorem fnApply3 {X₁ X₂ X₃ Y₁ Y₂ Y₃ T : Type} (h₁ : X₁ = Y₁) (h₂ : X₂ = Y₂) (h₃ : X₃ = Y₃)
+    (f : Y₁ → Y₂ → Y₃ → T) (e : HList [Y₁, Y₂, Y₃]) (x₁ : X₁) (x₂ : X₂) (x₃ : X₃)
+    (hx : HEq e (HList.cons x₁ (HList.cons x₂ (HList.cons x₃ HList.nil)) : HList [X₁, X₂, X₃])) :
+    HEq (Fn.apply (Δ := [Y₁, Y₂, Y₃]) f e) (f (cast h₁ x₁) (cast h₂ x₂) (cast h₃ x₃)) := by
+  subst h₁ h₂ h₃; cases hx; rfl
+
+/-! ### The words of the pure primitives -/
+
+variable (hplat : System.Platform.numBits = 64)
+
+include hplat in
+/-- The word of a `usize` -/
+theorem scalarWord_usize (x : Usize) : scalarWord (.u .Usize) x = UInt64.ofNat x.val := by
+  obtain ⟨hw, hb, hle⟩ := width hplat (.u .Usize) (by decide)
+  apply ofBitVec_inj.mpr
+  apply BitVec.toNat_eq.mpr
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, UScalar.bv_toNat]
+
+theorem heq_to_slice {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (a : Std.Array X n)
+    (a' : Std.Array X' n') (h : HEq a a') : HEq (Std.Array.to_slice a) (Std.Array.to_slice a') := by
+  subst hX hn; cases h; rfl
+
+theorem to_slice_val {X : Type} {n : Usize} (a : Std.Array X n) :
+    Slice.val (Std.Array.to_slice a) = Std.Array.val a := by
+  simp [Std.Array.to_slice, Slice.from_val]
+
+/-- An array as a slice: the offset of its block, and its length -/
+theorem Rep_to_slice (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (a : (Ty.array T K).denote W.env) (ws : List L.Word) (h : Rep W m (.block le n) (.array T K) a ws) :
+    ∃ off, ws = [UInt64.ofNat off] ∧
+      Rep W m (.slice le) (.slice T) (Std.Array.to_slice a) [UInt64.ofNat off, UInt64.ofNat n] := by
+  rw [Rep_block] at h
+  obtain ⟨off, rfl, hlen, htop, hel⟩ := h
+  refine ⟨off, rfl, ?_⟩
+  rw [Rep_slice]
+  refine ⟨off, by rw [to_slice_val, hlen], by rw [to_slice_val, hlen]; exact htop, fun i hi => ?_⟩
+  have hi' : i < (Std.Array.val a).length := by rw [to_slice_val] at hi; exact hi
+  have := hel i hi'
+  simp only [to_slice_val]
+  exact this
+
+include hplat in
+/-- The length of a slice: its second word -/
+theorem Rep_slice_len (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (s : (Ty.slice T).denote W.env)
+    (ws : List L.Word) (h : Rep W m (.slice le) (.slice T) s ws) :
+    ∃ off, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val s).length] ∧
+      Rep W m .word (.scalar (.u .Usize)) (Slice.len s) [UInt64.ofNat (Slice.val s).length] := by
+  rw [Rep_slice] at h
+  obtain ⟨off, rfl, -, -⟩ := h
+  refine ⟨off, rfl, ?_⟩
+  rw [Rep_scalar, scalarWord_usize hplat]
+  simp [Slice.len, UScalar.ofNatCore_val_eq]
+
+include hplat in
+/-- The length of a vector: its second word -/
+theorem Rep_vec_len (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N)
+    (v : (Ty.adt (.builtin .vec) [T] []).denote W.env) (ws : List L.Word)
+    (h : Rep W m (.slice le) (.adt (.builtin .vec) [T] []) v ws) :
+    ∃ off, ws = [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val v).length] ∧
+      Rep W m .word (.scalar (.u .Usize)) (alloc.vec.Vec.len v) [UInt64.ofNat (alloc.vec.Vec.val v).length] := by
+  rw [Rep_vec] at h
+  obtain ⟨off, rfl, -, -⟩ := h
+  refine ⟨off, rfl, ?_⟩
+  rw [Rep_scalar, scalarWord_usize hplat]
+  simp [alloc.vec.Vec.len, UScalar.ofNatCore_val_eq]
+
+/-- The empty vector: two zero words -/
+theorem Rep_vec_new (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) :
+    Rep W m (.slice le) (.adt (.builtin .vec) [T] []) (alloc.vec.Vec.new (T.denote W.env)) [0, 0] := by
+  rw [Rep_vec]
+  exact ⟨0, rfl, by simp [alloc.vec.Vec.new], fun i hi => by simp [alloc.vec.Vec.new] at hi⟩
+
+/-- A repeated value: a block whose elements all hold its words -/
+theorem Rep_repeat (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (hK : (K.denote W.consts).val = n) (x : T.denote W.env) (wx : List L.Word) (off : Nat)
+    (hoff : off + n * le.size ≤ top m) (hx : Rep W m le T x wx)
+    (hblk : ∀ i, i < n → heapWords m (off + i * le.size) le.size = wx) :
+    Rep W m (.block le n) (.array T K) (Std.Array.repeat (K.denote W.consts) x) [UInt64.ofNat off] := by
+  rw [Rep_block]
+  refine ⟨off, rfl, by simp [hK], hoff, fun i hi => ?_⟩
+  have hi' : i < n := by simpa [hK] using hi
+  simp only [Std.Array.repeat_val, List.getElem_replicate]
+  rw [hblk i hi']
+  exact hx
+
+theorem heq_slice_len {X X' : Type} (hX : X = X') (s : Slice X) (s' : Slice X') (h : HEq s s') :
+    HEq (Slice.len s) (Slice.len s') := by subst hX; cases h; rfl
+
+theorem heq_vec_len {X X' : Type} (hX : X = X') (s : alloc.vec.Vec X) (s' : alloc.vec.Vec X') (h : HEq s s') :
+    HEq (alloc.vec.Vec.len s) (alloc.vec.Vec.len s') := by subst hX; cases h; rfl
+
+theorem heq_vec_new {X X' : Type} (hX : X = X') : HEq (alloc.vec.Vec.new X) (alloc.vec.Vec.new X') := by
+  subst hX; rfl
+
+theorem heq_repeat {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (x : X) (x' : X') (h : HEq x x') :
+    HEq (Std.Array.repeat n x) (Std.Array.repeat n' x') := by subst hX hn; cases h; rfl
+
+/-- The length argument of a container primitive, at the instance -/
+theorem carg0_val (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) (cargs : List CArg) (n : Nat)
+    (hn : n ≤ UScalar.cMax .Usize)
+    (h : (cargs.map (substCArg C)).getD 0 (.lit 0 (Nat.zero_le _)) = .lit n hn) :
+    (CArg.denote (W₀.instW R C).consts (cargs.getD 0 (.lit 0 (Nat.zero_le _)))).val = n := by
+  have h' : substCArg C (cargs.getD 0 (.lit 0 (Nat.zero_le _))) = .lit n hn := by
+    rw [← h]; cases cargs <;> rfl
+  show (CArg.denote (C.map (CArg.denote W₀.consts)) _).val = n
+  rw [← CArg.denote_substCArg, h']
+  simp [CArg.denote]
+
+/-- The tag of an ordering: `lt`, `eq`, `gt` are the variants `0`, `1`, `2` -/
+def ordTag : Ordering → Nat
+  | .lt => 0
+  | .eq => 1
+  | .gt => 2
+
+/-- An ordering: its tag -/
+theorem Rep_ordering (W : WEnv N) (m : L.Mem) (o : Ordering) :
+    Rep W m (.adt true [[], [], []]) (.adt (.builtin .ordering) [] []) o [UInt64.ofNat (ordTag o)] := by
+  rw [Rep_adt]
+  cases o
+  · exact ⟨0, by show 0 < 3; decide, .nil, [], ⟨rfl, fun _ => rfl⟩, by show RepFields _ m [] [] _ []; rw [RepFields_nil], rfl⟩
+  · exact ⟨1, by show 1 < 3; decide, .nil, [], ⟨rfl, fun _ => rfl⟩, by show RepFields _ m [] [] _ []; rw [RepFields_nil], rfl⟩
+  · exact ⟨2, by show 2 < 3; decide, .nil, [], ⟨rfl, fun _ => rfl⟩, by show RepFields _ m [] [] _ []; rw [RepFields_nil], rfl⟩
+
+include hplat in
+/-- The comparison of two `i8`: `(b ≤ a) + (b < a)` is the tag of the ordering -/
+theorem cmpI8_word (x y : I8) :
+    boolWord (L.Cmp.eval .sle (scalarWord (.i .I8) y) (scalarWord (.i .I8) x)) +
+      boolWord (L.Cmp.eval .slt (scalarWord (.i .I8) y) (scalarWord (.i .I8) x)) =
+      UInt64.ofNat (ordTag (core.cmp.impls.OrdI8.cmp x y)) := by
+  rw [← iscalar_le hplat .I8 (by decide) y x, ← iscalar_lt hplat .I8 (by decide) y x]
+  show boolWord (decide (y.val ≤ x.val)) + boolWord (decide (y.val < x.val)) = UInt64.ofNat (ordTag (compare x.val y.val))
+  rcases lt_trichotomy x.val y.val with h | h | h
+  · rw [Int.compare_eq_lt.mpr h]
+    simp [boolWord, ordTag, show ¬ y.val ≤ x.val by omega, show ¬ y.val < x.val by omega]
+  · rw [Int.compare_eq_eq.mpr h]
+    simp [boolWord, ordTag, show y.val ≤ x.val by omega, show ¬ y.val < x.val by omega]
+  · rw [Int.compare_eq_gt.mpr h]
+    simp [boolWord, ordTag, show y.val ≤ x.val by omega, show y.val < x.val by omega]
+
+/-! ### The backward functions of the borrows, applied -/
+
+/-- The setter at an index of an array, applied: a fresh block holding the value at the
+index and the elements of the array elsewhere -/
+theorem Rep_set_array (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (v : (Ty.array T K).denote W.env) (i : Usize) (offv : Nat) (hlen : (Std.Array.val v).length = n)
+    (hel : ∀ (j : Nat) (hj : j < (Std.Array.val v).length),
+      Rep W m le T (Std.Array.val v)[j] (heapWords m (offv + j * le.size) le.size))
+    (x : T.denote W.env) (off : Nat) (hoff : off + n * le.size ≤ top m)
+    (hidx : Rep W m le T x (heapWords m (off + i.val * le.size) le.size))
+    (hothers : ∀ j, j < n → j ≠ i.val → heapWords m (off + j * le.size) le.size = heapWords m (offv + j * le.size) le.size) :
+    Rep W m (.block le n) (.array T K) (Std.Array.set v i x) [UInt64.ofNat off] := by
+  rw [Rep_block]
+  refine ⟨off, rfl, by simp [Std.Array.set_val_eq, hlen], hoff, fun j hj => ?_⟩
+  have hj' : j < (Std.Array.val v).length := by simpa [Std.Array.set_val_eq] using hj
+  simp only [Std.Array.set_val_eq, List.getElem_set]
+  by_cases hij : i.val = j
+  · subst hij; simp only [↓reduceIte]; exact hidx
+  · simp only [hij, ↓reduceIte]
+    rw [hothers j (by omega) (Ne.symm hij)]
+    exact hel j hj'
+
+/-- The setter at an index of a slice, applied -/
+theorem Rep_set_slice (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (v : Slice (T.denote W.env)) (i : Usize)
+    (offv : Nat) (hel : ∀ (j : Nat) (hj : j < (Slice.val v).length),
+      Rep W m le T (Slice.val v)[j] (heapWords m (offv + j * le.size) le.size))
+    (x : T.denote W.env) (off : Nat) (hoff : off + (Slice.val v).length * le.size ≤ top m)
+    (hidx : Rep W m le T x (heapWords m (off + i.val * le.size) le.size))
+    (hothers : ∀ j, j < (Slice.val v).length → j ≠ i.val →
+      heapWords m (off + j * le.size) le.size = heapWords m (offv + j * le.size) le.size) :
+    Rep W m (.slice le) (.slice T) (Slice.set v i x) [UInt64.ofNat off, UInt64.ofNat (Slice.val v).length] := by
+  rw [Rep_slice]
+  refine ⟨off, by simp [Slice.set_val_eq], by simpa [Slice.set_val_eq] using hoff, fun j hj => ?_⟩
+  have hj' : j < (Slice.val v).length := by simpa [Slice.set_val_eq] using hj
+  simp only [Slice.set_val_eq, List.getElem_set]
+  by_cases hij : i.val = j
+  · subst hij; simp only [↓reduceIte]; exact hidx
+  · simp only [hij, ↓reduceIte]
+    rw [hothers j hj' (Ne.symm hij)]
+    exact hel j hj'
+
+/-- The setter at an index of a vector, applied -/
+theorem Rep_set_vec (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (v : alloc.vec.Vec (T.denote W.env))
+    (i : Usize) (offv : Nat) (hel : ∀ (j : Nat) (hj : j < (alloc.vec.Vec.val v).length),
+      Rep W m le T (alloc.vec.Vec.val v)[j] (heapWords m (offv + j * le.size) le.size))
+    (x : T.denote W.env) (off : Nat) (hoff : off + (alloc.vec.Vec.val v).length * le.size ≤ top m)
+    (hidx : Rep W m le T x (heapWords m (off + i.val * le.size) le.size))
+    (hothers : ∀ j, j < (alloc.vec.Vec.val v).length → j ≠ i.val →
+      heapWords m (off + j * le.size) le.size = heapWords m (offv + j * le.size) le.size) :
+    Rep W m (.slice le) (.adt (.builtin .vec) [T] []) (alloc.vec.Vec.set v i x)
+      [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val v).length] := by
+  rw [Rep_vec]
+  refine ⟨off, by simp [alloc.vec.Vec.set_val_eq], by simpa [alloc.vec.Vec.set_val_eq] using hoff, fun j hj => ?_⟩
+  have hj' : j < (alloc.vec.Vec.val v).length := by simpa [alloc.vec.Vec.set_val_eq] using hj
+  simp only [alloc.vec.Vec.set_val_eq, List.getElem_set]
+  by_cases hij : i.val = j
+  · subst hij; simp only [↓reduceIte]; exact hidx
+  · simp only [hij, ↓reduceIte]
+    rw [hothers j hj' (Ne.symm hij)]
+    exact hel j hj'
+
+/-- A vector with a value pushed: a fresh block holding the elements of the vector and the
+value after them -/
+theorem Rep_vec_push (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (v r : alloc.vec.Vec (T.denote W.env))
+    (x : T.denote W.env) (hr : alloc.vec.Vec.val r = alloc.vec.Vec.val v ++ [x]) (offv : Nat)
+    (hel : ∀ (j : Nat) (hj : j < (alloc.vec.Vec.val v).length),
+      Rep W m le T (alloc.vec.Vec.val v)[j] (heapWords m (offv + j * le.size) le.size))
+    (off : Nat) (hoff : off + ((alloc.vec.Vec.val v).length + 1) * le.size ≤ top m)
+    (hidx : Rep W m le T x (heapWords m (off + (alloc.vec.Vec.val v).length * le.size) le.size))
+    (hothers : ∀ j, j < (alloc.vec.Vec.val v).length →
+      heapWords m (off + j * le.size) le.size = heapWords m (offv + j * le.size) le.size) :
+    Rep W m (.slice le) (.adt (.builtin .vec) [T] []) r
+      [UInt64.ofNat off, UInt64.ofNat ((alloc.vec.Vec.val v).length + 1)] := by
+  rw [Rep_vec]
+  refine ⟨off, by simp [hr], by simpa [hr] using hoff, fun j hj => ?_⟩
+  have hj' : j < (alloc.vec.Vec.val v).length + 1 := by simpa [hr] using hj
+  simp only [hr]
+  rcases Nat.lt_or_ge j (alloc.vec.Vec.val v).length with hlt | hge
+  · rw [List.getElem_append_left hlt, hothers j hlt]
+    exact hel j hlt
+  · obtain rfl : j = (alloc.vec.Vec.val v).length := by omega
+    rw [List.getElem_append_right (Nat.le_refl _)]
+    simpa using hidx
+
+include hplat in
+/-- The length of a slice fits a word -/
+theorem slice_length_lt {X : Type} (s : Slice X) : (Slice.val s).length < 2 ^ 64 := by
+  have h := s.property
+  have hm : Usize.max = 2 ^ 64 - 1 := by
+    rw [Usize.max_def]; simp [Usize.numBits, hplat]
+  have : (Slice.val s).length ≤ Usize.max := h
+  have : 0 < 2 ^ 64 := by decide
+  omega
+
+include hplat in
+/-- `Array.from_slice`, applied to a slice: the slice when it has the length of the array,
+the array otherwise -/
+theorem Rep_from_slice (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (hK : (K.denote W.consts).val = n) (arr : (Ty.array T K).denote W.env) (wa : List L.Word)
+    (harr : Rep W m (.block le n) (.array T K) arr wa) (s : Slice (T.denote W.env)) (so slen : L.Word)
+    (hs : Rep W m (.slice le) (.slice T) s [so, slen]) :
+    Rep W m (.block le n) (.array T K) (Std.Array.from_slice arr s) (if slen = UInt64.ofNat n then [so] else wa) := by
+  rw [Rep_slice] at hs
+  obtain ⟨off, hws, htop, hel⟩ := hs
+  simp only [List.cons.injEq, and_true] at hws
+  obtain ⟨rfl, rfl⟩ := hws
+  have hn64 : n < 2 ^ 64 := by
+    have := (K.denote W.consts).hBounds
+    rw [← hK]; simpa [UScalarTy.numBits, hplat] using this
+  have hs64 := slice_length_lt hplat s
+  by_cases hl : (Slice.val s).length = n
+  · have hc : (Slice.val s).length = (K.denote W.consts).val := by rw [hl, hK]
+    rw [if_pos (by rw [hl])]
+    simp only [Std.Array.from_slice, hc, ↓reduceDIte]
+    rw [Rep_block]
+    refine ⟨off, rfl, by simp [Std.Array.from_val, hl], by rw [← hl]; exact htop, fun i hi => ?_⟩
+    simp only [Std.Array.from_val] at hi ⊢
+    exact hel i hi
+  · have hc : ¬ (Slice.val s).length = (K.denote W.consts).val := by rw [hK]; exact hl
+    have hw : UInt64.ofNat (Slice.val s).length ≠ UInt64.ofNat n := by
+      intro h
+      have := congrArg UInt64.toNat h
+      rw [UInt64.toNat_ofNat_of_lt' hs64, UInt64.toNat_ofNat_of_lt' hn64] at this
+      exact hl this
+    simp only [Std.Array.from_slice, hc, ↓reduceDIte, hw, ↓reduceIte]
+    exact harr
+
+/-- A closure known up to `HEq`, applied -/
+theorem apply_heq_fn {A A' B : Type} (hA : A = A') (f : A → B) (g : A' → B) (hf : HEq f g) (x : A) :
+    f x = g (cast hA x) := by
+  subst hA; cases hf; rfl
+
+/-- The length of an array type, at the instance -/
+theorem carg_val (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) (k : CArg) (n : Nat)
+    (hn : n ≤ UScalar.cMax .Usize) (h : substCArg C k = .lit n hn) :
+    (CArg.denote (W₀.instW R C).consts k).val = n := by
+  show (CArg.denote (C.map (CArg.denote W₀.consts)) k).val = n
+  rw [← CArg.denote_substCArg, h]
+  simp [CArg.denote]
+
+/-- Two descriptors with the same resolution denote the same type at the instance -/
+theorem denote_eq_of_subst (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) {α α' : Ty N}
+    (h : subst R C α = subst R C α') : α.denote (W₀.instW R C).env = α'.denote (W₀.instW R C).env :=
+  (denote_subst W₀.env R C α).symm.trans ((congrArg (Ty.denote W₀.env) h).trans (denote_subst W₀.env R C α'))
+
+/-! ### The fallible primitives: the runs which return -/
+
+theorem array_index_ok {α : Type} {n : Usize} (v : Std.Array α n) (i : Usize) (r : α)
+    (h : Std.Array.index_usize v i = .ok r) : ∃ hi : i.val < (Std.Array.val v).length, r = (Std.Array.val v)[i.val] := by
+  unfold Std.Array.index_usize at h
+  rw [Std.Array.getElem?_Usize_eq] at h
+  split at h
+  · exact absurd h fail_not_ok
+  · rename_i x hx
+    rw [Result.ok.injEq] at h
+    subst h
+    rw [List.getElem?_eq_some_iff] at hx
+    obtain ⟨hi, hx⟩ := hx
+    exact ⟨hi, hx.symm⟩
+
+theorem slice_index_ok {α : Type} (v : Slice α) (i : Usize) (r : α)
+    (h : Slice.index_usize v i = .ok r) : ∃ hi : i.val < (Slice.val v).length, r = (Slice.val v)[i.val] := by
+  unfold Slice.index_usize at h
+  rw [Slice.getElem?_Usize_eq] at h
+  split at h
+  · exact absurd h fail_not_ok
+  · rename_i x hx
+    rw [Result.ok.injEq] at h
+    subst h
+    rw [List.getElem?_eq_some_iff] at hx
+    obtain ⟨hi, hx⟩ := hx
+    exact ⟨hi, hx.symm⟩
+
+theorem vec_index_ok {α : Type} (v : alloc.vec.Vec α) (i : Usize) (r : α)
+    (h : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i = .ok r) :
+    ∃ hi : i.val < (alloc.vec.Vec.val v).length, r = (alloc.vec.Vec.val v)[i.val] :=
+  slice_index_ok v.slice i r h
+
+theorem array_update_ok {α : Type} {n : Usize} (v : Std.Array α n) (i : Usize) (x : α) (r : Std.Array α n)
+    (h : Std.Array.update v i x = .ok r) : i.val < (Std.Array.val v).length ∧ r = Std.Array.set v i x := by
+  unfold Std.Array.update at h
+  rw [Std.Array.getElem?_Usize_eq] at h
+  split at h
+  · exact absurd h fail_not_ok
+  · rename_i y hy
+    rw [Result.ok.injEq] at h
+    subst h
+    rw [List.getElem?_eq_some_iff] at hy
+    exact ⟨hy.1, rfl⟩
+
+theorem slice_update_ok {α : Type} (v : Slice α) (i : Usize) (x : α) (r : Slice α)
+    (h : Slice.update v i x = .ok r) : i.val < (Slice.val v).length ∧ r = Slice.set v i x := by
+  unfold Slice.update at h
+  split at h
+  · exact absurd h fail_not_ok
+  · rename_i y hy
+    rw [Result.ok.injEq] at h
+    subst h
+    rw [List.getElem?_eq_some_iff] at hy
+    exact ⟨hy.1, rfl⟩
+
+theorem vec_push_ok {α : Type} (v : alloc.vec.Vec α) (x : α) (r : alloc.vec.Vec α)
+    (h : alloc.vec.Vec.push v x = .ok r) : alloc.vec.Vec.val r = alloc.vec.Vec.val v ++ [x] := by
+  unfold alloc.vec.Vec.push at h
+  dsimp only at h
+  split at h
+  · rw [Result.ok.injEq] at h
+    subst h
+    rw [alloc.vec.Vec.from_val, List.concat_eq_append]
+  · exact absurd h fail_not_ok
+
+theorem array_index_eq {α : Type} {n : Usize} (v : Std.Array α n) (i : Usize) (hi : i.val < (Std.Array.val v).length) :
+    Std.Array.index_usize v i = .ok (Std.Array.val v)[i.val] := by
+  unfold Std.Array.index_usize
+  rw [Std.Array.getElem?_Usize_eq, List.getElem?_eq_getElem hi]
+
+theorem array_index_fail {α : Type} {n : Usize} (v : Std.Array α n) (i : Usize)
+    (hi : ¬ i.val < (Std.Array.val v).length) : Std.Array.index_usize v i = .fail .arrayOutOfBounds := by
+  unfold Std.Array.index_usize
+  rw [Std.Array.getElem?_Usize_eq, List.getElem?_eq_none (by omega)]
+
+theorem slice_index_eq {α : Type} (v : Slice α) (i : Usize) (hi : i.val < (Slice.val v).length) :
+    Slice.index_usize v i = .ok (Slice.val v)[i.val] := by
+  unfold Slice.index_usize
+  rw [Slice.getElem?_Usize_eq, List.getElem?_eq_getElem hi]
+
+theorem slice_index_fail {α : Type} (v : Slice α) (i : Usize) (hi : ¬ i.val < (Slice.val v).length) :
+    Slice.index_usize v i = .fail .arrayOutOfBounds := by
+  unfold Slice.index_usize
+  rw [Slice.getElem?_Usize_eq, List.getElem?_eq_none (by omega)]
+
+/-- The borrow of an element of an array, which returns: the element and the setter -/
+theorem array_borrow_ok {α : Type} {n : Usize} (v : Std.Array α n) (i : Usize) (r : α × (α → Std.Array α n))
+    (h : Std.bind (Std.Array.index_usize v i) (fun x => Result.ok (x, Std.Array.set v i)) = .ok r) :
+    ∃ hi : i.val < (Std.Array.val v).length, r = ((Std.Array.val v)[i.val], Std.Array.set v i) := by
+  by_cases hi : i.val < (Std.Array.val v).length
+  · rw [array_index_eq v i hi, bind_ok, Result.ok.injEq] at h
+    exact ⟨hi, h.symm⟩
+  · rw [array_index_fail v i hi, bind_fail] at h
+    exact absurd h fail_not_ok
+
+theorem slice_borrow_ok {α : Type} (v : Slice α) (i : Usize) (r : α × (α → Slice α))
+    (h : Std.bind (Slice.index_usize v i) (fun x => Result.ok (x, Slice.set v i)) = .ok r) :
+    ∃ hi : i.val < (Slice.val v).length, r = ((Slice.val v)[i.val], Slice.set v i) := by
+  by_cases hi : i.val < (Slice.val v).length
+  · rw [slice_index_eq v i hi, bind_ok, Result.ok.injEq] at h
+    exact ⟨hi, h.symm⟩
+  · rw [slice_index_fail v i hi, bind_fail] at h
+    exact absurd h fail_not_ok
+
+theorem vec_borrow_ok {α : Type} (v : alloc.vec.Vec α) (i : Usize) (r : α × (α → alloc.vec.Vec α))
+    (h : Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i)
+      (fun x => Result.ok (x, alloc.vec.Vec.set v i)) = .ok r) :
+    ∃ hi : i.val < (alloc.vec.Vec.val v).length, r = ((alloc.vec.Vec.val v)[i.val], alloc.vec.Vec.set v i) := by
+  by_cases hi : i.val < (alloc.vec.Vec.val v).length
+  · rw [show alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i = .ok (Slice.val v.slice)[i.val] from
+      slice_index_eq v.slice i hi, bind_ok, Result.ok.injEq] at h
+    exact ⟨hi, h.symm⟩
+  · rw [show alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i = .fail .arrayOutOfBounds from
+      slice_index_fail v.slice i hi, bind_fail] at h
+    exact absurd h fail_not_ok
+
+theorem heq_array_borrow {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (v : Std.Array X n)
+    (v' : Std.Array X' n') (hv : HEq v v') (i : Usize) :
+    HEq (Std.bind (Std.Array.index_usize v i) (fun x => Result.ok (x, Std.Array.set v i)))
+      (Std.bind (Std.Array.index_usize v' i) (fun x => Result.ok (x, Std.Array.set v' i))) := by
+  subst hX hn; cases hv; rfl
+
+theorem heq_slice_borrow {X X' : Type} (hX : X = X') (v : Slice X) (v' : Slice X') (hv : HEq v v') (i : Usize) :
+    HEq (Std.bind (Slice.index_usize v i) (fun x => Result.ok (x, Slice.set v i)))
+      (Std.bind (Slice.index_usize v' i) (fun x => Result.ok (x, Slice.set v' i))) := by
+  subst hX; cases hv; rfl
+
+theorem heq_vec_borrow {X X' : Type} (hX : X = X') (v : alloc.vec.Vec X) (v' : alloc.vec.Vec X') (hv : HEq v v')
+    (i : Usize) :
+    HEq (Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice X) v i)
+        (fun x => Result.ok (x, alloc.vec.Vec.set v i)))
+      (Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice X') v' i)
+        (fun x => Result.ok (x, alloc.vec.Vec.set v' i))) := by
+  subst hX; cases hv; rfl
+
+theorem heq_to_slice_mut {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (v : Std.Array X n)
+    (v' : Std.Array X' n') (hv : HEq v v') :
+    HEq (Result.ok (Std.Array.to_slice v, Std.Array.from_slice v) : Result (Slice X × (Slice X → Std.Array X n)))
+      (Result.ok (Std.Array.to_slice v', Std.Array.from_slice v') :
+        Result (Slice X' × (Slice X' → Std.Array X' n'))) := by
+  subst hX hn; cases hv; rfl
+
+/-- A result at two equal types, the same run -/
+theorem ok_heq {X Y : Type} (hXY : X = Y) (a : Result X) (b : Result Y) (hab : HEq a b) (x : X) (ha : a = .ok x) :
+    b = .ok (cast hXY x) := by
+  subst hXY; cases hab; exact ha
+
+theorem heq_array_index {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (v : Std.Array X n)
+    (v' : Std.Array X' n') (hv : HEq v v') (i : Usize) :
+    HEq (Std.Array.index_usize v i) (Std.Array.index_usize v' i) := by subst hX hn; cases hv; rfl
+
+theorem heq_slice_index {X X' : Type} (hX : X = X') (v : Slice X) (v' : Slice X') (hv : HEq v v') (i : Usize) :
+    HEq (Slice.index_usize v i) (Slice.index_usize v' i) := by subst hX; cases hv; rfl
+
+theorem heq_vec_index {X X' : Type} (hX : X = X') (v : alloc.vec.Vec X) (v' : alloc.vec.Vec X') (hv : HEq v v')
+    (i : Usize) :
+    HEq (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice X) v i)
+      (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice X') v' i) := by subst hX; cases hv; rfl
+
+theorem heq_array_update {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (v : Std.Array X n)
+    (v' : Std.Array X' n') (hv : HEq v v') (i : Usize) (x : X) (x' : X') (hx : HEq x x') :
+    HEq (Std.Array.update v i x) (Std.Array.update v' i x') := by subst hX hn; cases hv; cases hx; rfl
+
+theorem heq_slice_update {X X' : Type} (hX : X = X') (v : Slice X) (v' : Slice X') (hv : HEq v v') (i : Usize)
+    (x : X) (x' : X') (hx : HEq x x') : HEq (Slice.update v i x) (Slice.update v' i x') := by
+  subst hX; cases hv; cases hx; rfl
+
+theorem heq_vec_push {X X' : Type} (hX : X = X') (v : alloc.vec.Vec X) (v' : alloc.vec.Vec X') (hv : HEq v v')
+    (x : X) (x' : X') (hx : HEq x x') : HEq (alloc.vec.Vec.push v x) (alloc.vec.Vec.push v' x') := by
+  subst hX; cases hv; cases hx; rfl
+
+/-! ### The iterators of ranges -/
+
+theorem usize_le_max (x : Usize) : x.val ≤ UScalar.max .Usize := by
+  have := x.hBounds; rw [UScalar.max_def]; omega
+
+/-- `Range::next` on `usize`: the start and the advanced range when the range is not empty -/
+theorem range_next_ok (r : core.ops.range.Range Usize) (o : Option Usize) (r' : core.ops.range.Range Usize)
+    (h : core.iter.range.IteratorRange.next core.iter.range.StepUsize r = .ok (o, r')) :
+    (r.start.val < r.end.val ∧ o = some r.start ∧ r'.start.val = r.start.val + 1 ∧ r'.end = r.end) ∨
+    (¬ r.start.val < r.end.val ∧ o = none ∧ r' = r) := by
+  unfold core.iter.range.IteratorRange.next at h
+  rw [show core.iter.range.StepUsize.partialOrdInst.lt r.start r.end = .ok (decide (r.start < r.end)) from rfl,
+    bind_ok] at h
+  split at h
+  · rename_i hlt
+    have hlt' : r.start.val < r.end.val := by simpa using hlt
+    rw [show core.iter.range.StepUsize.cloneInst.clone r.start = .ok r.start from rfl, bind_ok] at h
+    simp only [core.iter.range.UScalarStep, core.iter.range.UScalarStep.forward_checked] at h
+    split at h
+    · simp only [bind_ok, Result.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      refine Or.inl ⟨hlt', rfl, ?_, rfl⟩
+      simp [UScalar.ofNatCore_val_eq]
+    · rename_i hle
+      exfalso; apply hle; have := usize_le_max r.end; simp; omega
+  · rename_i hlt
+    rw [Result.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact Or.inr ⟨by simpa using hlt, rfl, rfl⟩
+
+/-- `Rev<Range>::next` on `usize`: the end minus one and the shrunk range when the range is
+not empty -/
+theorem rev_next_ok (r : core.iter.adapters.rev.Rev (core.ops.range.Range Usize)) (o : Option Usize)
+    (r' : core.iter.adapters.rev.Rev (core.ops.range.Range Usize))
+    (h : core.iter.adapters.rev.Rev.Insts.CoreIterTraitsIteratorIterator.next
+      (core.ops.range.Range.Insts.DoubleEndedIterator core.iter.range.StepUsize) r = .ok (o, r')) :
+    (r.iter.start.val < r.iter.end.val ∧ o = some r'.iter.end ∧ r'.iter.start = r.iter.start ∧
+      r'.iter.end.val = r.iter.end.val - 1) ∨
+    (¬ r.iter.start.val < r.iter.end.val ∧ o = none ∧ r' = r) := by
+  unfold core.iter.adapters.rev.Rev.Insts.CoreIterTraitsIteratorIterator.next at h
+  simp only [core.ops.range.Range.Insts.DoubleEndedIterator,
+    core.ops.range.Range.Insts.CoreIterTraitsDoubleEndedIterator.next_back] at h
+  rw [show core.iter.range.StepUsize.partialOrdInst.lt r.iter.start r.iter.end =
+    .ok (decide (r.iter.start < r.iter.end)) from rfl, bind_ok] at h
+  split at h
+  · rename_i hlt
+    have hlt' : r.iter.start.val < r.iter.end.val := by simpa using hlt
+    simp only [core.iter.range.UScalarStep, core.iter.range.UScalarStep.backward_checked] at h
+    split at h
+    · simp only [bind_ok, uncurry_apply_pair, Result.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      refine Or.inl ⟨hlt', rfl, rfl, ?_⟩
+      simp [UScalar.ofNatCore_val_eq]
+    · rename_i hle
+      exfalso; apply hle; simp; omega
+  · rename_i hlt
+    simp only [bind_ok, uncurry_apply_pair, Result.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact Or.inr ⟨by simpa using hlt, rfl, rfl⟩
+
+omit [Repr N] [DecidableEq N] in
+/-- Alternatives computed by a function of the variant and its fields -/
+def Alts.ofFun (ρ : TyEnv) {τ : Type} : (vs : List (List (Ty N))) →
+    ((v : Nat) → v < vs.length → HList (Tys.denote ρ (vs.getD v [])) → τ) → Alts (vs.map (Tys.denote ρ)) τ
+  | [], _ => ()
+  | Δ :: vs, g => (HList.curry (Tys.denote ρ Δ) (g 0 (Nat.succ_pos _)),
+      Alts.ofFun ρ vs (fun v hv fs => g (v + 1) (Nat.succ_lt_succ hv) fs))
+
+omit [Repr N] [DecidableEq N] in
+theorem getV_ofFun (ρ : TyEnv) {τ : Type} : ∀ (vs : List (List (Ty N)))
+    (g : (v : Nat) → v < vs.length → HList (Tys.denote ρ (vs.getD v [])) → τ) (v : Nat) (hv : v < vs.length)
+    (fs : HList (Tys.denote ρ (vs.getD v []))), Fn.apply (Alts.getV ρ vs v hv (Alts.ofFun ρ vs g)) fs = g v hv fs
+  | _ :: _, _, 0, _, fs => Fn.apply_curry _ _ fs
+  | _ :: vs, g, v + 1, hv, fs => getV_ofFun ρ vs _ v (Nat.lt_of_succ_lt_succ hv) fs
+
+omit [Repr N] [DecidableEq N] in
+/-- A value has one canonical form: its variant and its fields -/
+theorem Canon_unique (T : TypeRef N) (ρ : TyEnv) (x : TypeRef.denote T ρ) {v v' : Nat}
+    {hv : v < (TypeRef.variants T).length} {hv' : v' < (TypeRef.variants T).length}
+    {fs : HList (Tys.denote ρ ((TypeRef.variants T).getD v []))}
+    {fs' : HList (Tys.denote ρ ((TypeRef.variants T).getD v' []))}
+    (h : Canon T ρ x v hv fs) (h' : Canon T ρ x v' hv' fs') : v = v' ∧ HEq fs fs' := by
+  obtain ⟨hs, he⟩ := h
+  obtain ⟨hs', he'⟩ := h'
+  have e1 := he (Alts.ofFun ρ (TypeRef.variants T) (τ := Prop) (fun k _ fk => k = v ∧ HEq fk fs))
+  have e2 := he' (Alts.ofFun ρ (TypeRef.variants T) (τ := Prop) (fun k _ fk => k = v ∧ HEq fk fs))
+  rw [getV_ofFun] at e1 e2
+  have : v' = v ∧ HEq fs' fs := (e1.symm.trans e2) ▸ ⟨rfl, HEq.rfl⟩
+  exact ⟨this.1.symm, this.2.symm⟩
+
+/-- A field `var 0` of a builtin type at a scalar argument -/
+theorem Rep_inst_scalar (W : WEnv N) (vs : List (List Layout)) (hvs : sizeOf Layout.word < sizeOf vs)
+    (ty : ScalarTy) (m : L.Mem) (x : ty.denote) (ws : List L.Word) :
+    Rep (W.inst [.scalar ty] [] (fun l' t m' y ws' =>
+      if _ : sizeOf l' < sizeOf vs then Rep W m' l' t y ws' else False)) m .word (.var 0) x ws ↔
+      ws = [scalarWord ty x] := by
+  rw [Rep_var]
+  show (if _ : sizeOf Layout.word < sizeOf vs then Rep W m .word (.scalar ty) x ws else False) ↔ _
+  rw [dif_pos hvs, Rep_scalar]
+
+include hplat in
+/-- A range of `usize`: its bounds -/
+theorem Rep_range_usize (W : WEnv N) (m : L.Mem) (r : core.ops.range.Range Usize) (ws : List L.Word) :
+    Rep W m (.adt false [[.word, .word]]) (.adt (.builtin .range) [.scalar (.u .Usize)] []) r ws ↔
+      ws = [UInt64.ofNat r.start.val, UInt64.ofNat r.end.val] := by
+  have hv0 : 0 < (TypeRef.variants (N := N) (.builtin .range)).length := by show 0 < 1; decide
+  have hcan : Canon (N := N) (.builtin .range) (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] []) r 0 hv0
+      (HList.cons r.start (HList.cons r.end HList.nil)) :=
+    by
+    have h := Canon_ctor (N := N) (.builtin .range) 0 (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] []) hv0 (HList.cons r.start (HList.cons r.end HList.nil))
+    have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .range) (v := 0) (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] [])) (HList.cons r.start (HList.cons r.end HList.nil)) = r := rfl
+    rw [e] at h
+    exact h
+  have hvs : sizeOf Layout.word < sizeOf [[Layout.word, Layout.word]] := by decide
+  rw [Rep_adt]
+  constructor
+  · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+    obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+    obtain rfl := eq_of_heq hfs
+    obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m wf .word [.word] (.var 0) [.var 0] _ _) hf
+    obtain ⟨w₃, w₄, h₃, h₄, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m w₂ .word [] (.var 0) [] _ _) h₂
+    rw [RepFields_nil] at h₄
+    subst h₄
+    rw [Rep_inst_scalar W _ hvs] at h₁ h₃
+    subst h₁ h₃
+    simp [zeros, scalarWord_usize hplat]
+  · intro h
+    subst h
+    refine ⟨0, hv0, _, [UInt64.ofNat r.start.val, UInt64.ofNat r.end.val], hcan, ?_, by simp [zeros]⟩
+    refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [.word] (.var 0) [.var 0] _ _)
+      ⟨[UInt64.ofNat r.start.val], [UInt64.ofNat r.end.val], ?_, ?_, rfl⟩
+    · rw [Rep_inst_scalar W _ hvs, scalarWord_usize hplat]
+    · refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [] (.var 0) [] _ _) ⟨[UInt64.ofNat r.end.val], [], ?_, ?_, rfl⟩
+      · rw [Rep_inst_scalar W _ hvs, scalarWord_usize hplat]
+      · rw [RepFields_nil]
+
+include hplat in
+/-- An optional `usize`: its tag, then its value or zero -/
+theorem Rep_option_usize (W : WEnv N) (m : L.Mem) (o : Option Usize) (ws : List L.Word) :
+    Rep W m (.adt true [[], [.word]]) (.adt (.builtin .option) [.scalar (.u .Usize)] []) o ws ↔
+      ws = (match o with | none => [0, 0] | some x => [1, UInt64.ofNat x.val]) := by
+  have hvs : sizeOf Layout.word < sizeOf [([] : List Layout), [Layout.word]] := by decide
+  rw [Rep_adt]
+  cases o with
+  | none =>
+    have hv0 : 0 < (TypeRef.variants (N := N) (.builtin .option)).length := by show 0 < 2; decide
+    have hcan : Canon (N := N) (.builtin .option) (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] []) none 0 hv0
+        HList.nil := by
+      have h := Canon_ctor (N := N) (.builtin .option) 0 (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] []) hv0 (HList.nil)
+      have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .option) (v := 0) (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] [])) (HList.nil) = none := rfl
+      rw [e] at h
+      exact h
+    constructor
+    · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+      obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+      have hwf : wf = [] := Eq.mp (RepFields_nil (N := N) _ m wf _) hf
+      subst hwf
+      rfl
+    · intro h
+      subst h
+      exact ⟨0, hv0, HList.nil, [], hcan, Eq.mpr (RepFields_nil (N := N) _ m [] _) rfl, rfl⟩
+  | some x =>
+    have hv1 : 1 < (TypeRef.variants (N := N) (.builtin .option)).length := by show 1 < 2; decide
+    have hcan : Canon (N := N) (.builtin .option) (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] []) (some x) 1 hv1
+        (HList.cons x HList.nil) := by
+      have h := Canon_ctor (N := N) (.builtin .option) 1 (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] []) hv1 (HList.cons x HList.nil)
+      have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .option) (v := 1) (Ty.argEnv (N := N) W.env [.scalar (.u .Usize)] [])) (HList.cons x HList.nil) = some x := rfl
+      rw [e] at h
+      exact h
+    constructor
+    · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+      obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+      obtain rfl := eq_of_heq hfs
+      obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m wf .word [] (.var 0) [] _ _) hf
+      rw [RepFields_nil] at h₂
+      subst h₂
+      rw [Rep_inst_scalar W _ hvs] at h₁
+      subst h₁
+      simp [zeros, scalarWord_usize hplat]
+    · intro h
+      subst h
+      refine ⟨1, hv1, _, [UInt64.ofNat x.val], hcan, ?_, by simp [zeros]⟩
+      refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [] (.var 0) [] _ _) ⟨[UInt64.ofNat x.val], [], ?_, ?_, rfl⟩
+      · rw [Rep_inst_scalar W _ hvs, scalarWord_usize hplat]
+      · rw [RepFields_nil]
+
+include hplat in
+/-- A reversed range of `usize`: the bounds of the range -/
+theorem Rep_rev_range_usize (W : WEnv N) (m : L.Mem) (r : core.iter.adapters.rev.Rev (core.ops.range.Range Usize))
+    (ws : List L.Word) :
+    Rep W m (.adt false [[.adt false [[.word, .word]]]])
+      (.adt (.builtin .rev) [.adt (.builtin .range) [.scalar (.u .Usize)] []] []) r ws ↔
+      ws = [UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val] := by
+  have hv0 : 0 < (TypeRef.variants (N := N) (.builtin .rev)).length := by show 0 < 1; decide
+  have hcan : Canon (N := N) (.builtin .rev)
+      (Ty.argEnv (N := N) W.env [.adt (.builtin .range) [.scalar (.u .Usize)] []] []) r 0 hv0 (HList.cons r.iter HList.nil) :=
+    by
+    have h := Canon_ctor (N := N) (.builtin .rev) 0 (Ty.argEnv (N := N) W.env [.adt (.builtin .range) [.scalar (.u .Usize)] []] []) hv0 (HList.cons r.iter HList.nil)
+    have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .rev) (v := 0) (Ty.argEnv (N := N) W.env [.adt (.builtin .range) [.scalar (.u .Usize)] []] [])) (HList.cons r.iter HList.nil) = r := rfl
+    rw [e] at h
+    exact h
+  have hvs : sizeOf (Layout.adt false [[Layout.word, Layout.word]]) <
+      sizeOf [[Layout.adt false [[Layout.word, Layout.word]]]] := by decide
+  have hfield : ∀ (y : core.ops.range.Range Usize) (w : List L.Word),
+      Rep (W.inst [.adt (.builtin .range) [.scalar (.u .Usize)] []] [] (fun l' t m' y ws' =>
+        if _ : sizeOf l' < sizeOf [[Layout.adt false [[Layout.word, Layout.word]]]] then Rep W m' l' t y ws'
+        else False)) m (.adt false [[.word, .word]]) (.var 0) y w ↔
+        w = [UInt64.ofNat y.start.val, UInt64.ofNat y.end.val] := by
+    intro y w
+    rw [Rep_var]
+    show (if _ : sizeOf (Layout.adt false [[Layout.word, Layout.word]]) <
+      sizeOf [[Layout.adt false [[Layout.word, Layout.word]]]] then
+        Rep W m (.adt false [[.word, .word]]) (.adt (.builtin .range) [.scalar (.u .Usize)] []) y w else False) ↔ _
+    rw [dif_pos hvs, Rep_range_usize hplat]
+  rw [Rep_adt]
+  constructor
+  · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+    obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+    obtain rfl := eq_of_heq hfs
+    obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m wf (.adt false [[.word, .word]]) [] (.var 0) [] _ _) hf
+    rw [RepFields_nil] at h₂
+    subst h₂
+    rw [hfield] at h₁
+    subst h₁
+    simp [zeros]
+  · intro h
+    subst h
+    refine ⟨0, hv0, _, [UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val], hcan, ?_, by simp [zeros]⟩
+    refine Eq.mpr (RepFields_cons (N := N) _ m _ (.adt false [[.word, .word]]) [] (.var 0) [] _ _)
+      ⟨[UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val], [], (hfield _ _).mpr rfl, ?_, rfl⟩
+    rw [RepFields_nil]
+
+/-- The arguments of a container primitive at the instance: the words of an element (the
+layout of the resolved type argument) and the resolved length -/
+theorem primArgs_ok (st : St N) (R : List (Ty N)) (C : List CArg) (hres : st.resolve = subst R C)
+    (hresC : st.resolveC = substCArg C) (targs : List (Ty N)) (cargs : List CArg) (k n : Nat)
+    (h : primArgs st targs cargs = .ok (k, n)) :
+    (∃ le, layoutF maxDepth ((substs R C targs).getD 0 .unit) = .ok le ∧ k = le.size) ∧
+    ∃ hn, (cargs.map (substCArg C)).getD 0 (.lit 0 (Nat.zero_le _)) = .lit n hn := by
+  simp only [primArgs, resolveArgs, hres, hresC, ← substs_eq_map, slotsR, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  rename_i kk hkk
+  split at hkk
+  · cases hkk
+  rename_i le hle
+  cases hkk
+  split at h
+  · rename_i hc
+    cases h
+    refine ⟨⟨le, hle, rfl⟩, Nat.zero_le _, ?_⟩
+    rw [hc]; rfl
+  · rename_i n' hn' hc
+    cases h
+    exact ⟨⟨le, hle, rfl⟩, hn', by rw [hc]; rfl⟩
+  · cases h
+
+end
+
+end Aeneas.Deep.CompileLCorrect

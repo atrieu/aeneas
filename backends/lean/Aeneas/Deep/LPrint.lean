@@ -48,7 +48,7 @@ def program (fns : List (AnyDeep N F G)) : Report :=
     o.recursive.map (s!"# {·}: recursive (outside the theorem of phase L)") ++
     (if roundTrip o.prog then [] else ["# the text does not parse back to the program"])
   let text := serProg o.prog ++ "\n" ++ "\n".intercalate failures ++ "\n"
-  { text, printed := o.prog.length - 2, total := o.prog.length - 2 + o.failures.length,
+  { text, printed := o.prog.length - 3, total := o.prog.length - 3 + o.failures.length,
     failures := failures.toArray }
 
 end

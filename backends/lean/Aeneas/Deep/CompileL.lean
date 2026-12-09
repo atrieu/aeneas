@@ -66,6 +66,18 @@ inductive Layout where
   | adt (tagged : Bool) (vs : List (List Layout))
   /-- A `ControlFlow`: the tag (`0` for `continue`), then both payloads -/
   | cf (a b : Layout)
+  /-- An array `[T; n]`: one word, the offset in the arena of a block of `n` elements of
+  the layout `elem`, `n * elem.size` words -/
+  | block (elem : Layout) (n : Nat)
+  /-- A slice, or a vector: two words, the offset in the arena of a block of as many
+  elements of the layout `elem` as the second word, the length -/
+  | slice (elem : Layout)
+  /-- The backward function of a mutable borrow of an element (`IR.MutIndex`): the setter
+  at an index, represented by the words of the container it captured, then the index -/
+  | setter (container : Layout)
+  /-- The backward function of the borrow of an array as a slice (`Array.from_slice`):
+  the words of the array it captured -/
+  | back (array : Layout)
   deriving Repr, Inhabited
 
 mutual
@@ -75,6 +87,10 @@ mutual
     | .tuple ls => Layout.sizes ls
     | .adt tagged vs => (if tagged then 1 else 0) + Layout.sizess vs
     | .cf a b => 1 + a.size + b.size
+    | .block _ _ => 1
+    | .slice _ => 2
+    | .setter c => c.size + 1
+    | .back b => b.size
   def Layout.sizes : List Layout → Nat
     | [] => 0
     | l :: ls => l.size + Layout.sizes ls
@@ -97,8 +113,38 @@ def mapE {α β : Type} (f : α → E β) : List α → E (List β)
   | [] => pure []
   | x :: xs => do pure ((← f x) :: (← mapE f xs))
 
+/-! The containers live in the arena (`HEAP`, below): an array is the offset of its block,
+a slice or a vector the offset and the length. The backward function of a mutable borrow
+(`IR.MutIndex`: the setter at an index, `Array.set v i`, or `Array.from_slice a` for the
+borrow of an array as a slice) is a closure the IR applies with `appVar`; it is represented
+by the words of the container it captured, then the index. -/
+
 section
-variable {N : Type} [TypeNames N] [Repr N]
+variable {N : Type} [TypeNames N] [Repr N] [DecidableEq N]
+
+/-- The words of a block of `n` elements of `k` words fit a word -/
+def blockFits (n k : Nat) : Bool := n * k < 2 ^ 64
+
+mutual
+  /-- A *plain* descriptor: the containers of its closures (the backward functions of the
+  borrows, `IR.MutIndex`) are explicit, an array, a slice or a vector, not a type variable,
+  so that its representation is stable under the substitution of an instance
+  (`CompileLCorrect.Rep_subst`). The compiler checks it on the descriptors it relates
+  across environments (`checkTy`, `paramCtx`). -/
+  def _root_.Aeneas.Deep.Ty.plainB : Ty N → Bool
+    | .var _ | .scalar _ | .bool | .char | .unit | .str => true
+    | .tuple tys => Tys.plainB tys
+    | .adt _ ts _ => Tys.plainB ts
+    | .array τ _ | .slice τ | .result τ => τ.plainB
+    | .controlFlow a b => a.plainB && b.plainB
+    | .arrow α (.array τ _) => α.plainB && τ.plainB
+    | .arrow α (.slice τ) => α.plainB && τ.plainB
+    | .arrow α (.adt (.builtin .vec) [τ] []) => α.plainB && τ.plainB
+    | .arrow _ _ => false
+  def _root_.Aeneas.Deep.Tys.plainB : List (Ty N) → Bool
+    | [] => true
+    | τ :: tys => τ.plainB && Tys.plainB tys
+end
 
 mutual
   /-- The layout of a closed type, `prev` being the layout of the fields of an ADT (one
@@ -109,7 +155,10 @@ mutual
     | .tuple tys => do pure (.tuple (← layoutsAt prev tys))
     | .controlFlow a b => do pure (.cf (← layoutAt prev a) (← layoutAt prev b))
     | t@(.adt T targs cargs) =>
-      if !T.representable then throw s!"unrepresentable type {reprStr t}"
+      if T = .builtin .vec then layoutVec prev targs cargs
+      else if !T.representable then throw s!"unrepresentable type {reprStr t}"
+      else if !(TypeRef.variants T).all Tys.plainB then throw s!"a field of {reprStr t} is not plain"
+      else if !Tys.plainB targs then throw s!"an argument of {reprStr t} is not plain"
       else do
         let fields ← mapE (fun fs => mapE (fun φ => prev (subst targs cargs φ)) fs) (TypeRef.variants T)
         pure (.adt ((TypeRef.variants T).length > 1) fields)
@@ -117,12 +166,37 @@ mutual
     -- the values of a `Result` type are never represented: a statement of that type
     -- yields the words of its value (`Ty.value`)
     | .result _ => throw "Result type"
-    | .array _ _ | .slice _ => throw "arrays and slices are not supported (phase L.4)"
+    | .array τ (.lit n _) => do
+      let le ← layoutAt prev τ
+      if blockFits n le.size then pure (.block le n) else throw "the array does not fit the arena"
+    | .array _ (.var _) => throw "unresolved array length"
+    | .slice τ => do pure (.slice (← layoutAt prev τ))
     | .str => throw "strings are not supported"
-    | .arrow _ _ => throw "closures are not supported"
+    -- the backward functions of the borrows (`IR.MutIndex`): the setter at an index of an
+    -- array, a slice or a vector, and the array from the slice borrowed from it
+    | .arrow a b =>
+      match b with
+      | .array τ (.lit n _) => do
+        let le ← layoutAt prev τ
+        if !blockFits n le.size then throw "the array does not fit the arena"
+        if Ty.beq a τ then pure (.setter (.block le n))
+        else if Ty.beq a (.slice τ) then pure (.back (.block le n))
+        else throw "closure"
+      | .slice τ => do
+        if !Ty.beq a τ then throw "closure"
+        pure (.setter (.slice (← layoutAt prev τ)))
+      | .adt (.builtin .vec) [τ] [] => do
+        if !Ty.beq a τ then throw "closure"
+        pure (.setter (.slice (← layoutAt prev τ)))
+      | _ => throw "closures are not supported"
   def layoutsAt (prev : Ty N → E Layout) : List (Ty N) → E (List Layout)
     | [] => pure []
     | τ :: tys => do pure ((← layoutAt prev τ) :: (← layoutsAt prev tys))
+  /-- The layout of a vector (`Vec<T>`, one type argument): two words, the elements at the
+  layout of the argument -/
+  def layoutVec (prev : Ty N → E Layout) : List (Ty N) → List CArg → E Layout
+    | [τ], [] => do pure (.slice (← layoutAt prev τ))
+    | _, _ => throw "a vector with the wrong arguments"
 end
 
 /-- The layout of a closed type, with a fuel bounding the nesting of the ADTs -/
@@ -143,6 +217,7 @@ def slots (resolve : Ty N → Ty N) (t : Ty N) : E Nat := do pure (← layout re
 variants -/
 def adtLayout (resolve : Ty N → Ty N) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) :
     E (Bool × List (List Layout)) := do
+  if !Tys.plainB targs then throw "the arguments of the type are not plain"
   match ← layout resolve (.adt T targs cargs) with
   | .adt tagged vs => pure (tagged, vs)
   | _ => throw "not an ADT"
@@ -218,6 +293,39 @@ def seqOf : List L.Stmt → L.Stmt
   | [s] => s
   | s :: ss => .seq s (seqOf ss)
 
+/-! ## The arena
+
+The containers live in one word array, `HEAP`, bump-allocated by the routine `__alloc`
+(emitted with every program, as the divisions are): the global `TOP` is the first free
+word, a block is never freed, and no block below `TOP` is ever written again, the updates
+of the containers copying their block (value semantics). An exhausted arena aborts the
+program with the code `OOM`. -/
+
+def HEAP : L.ArrId := 0
+def TOP : L.GVar := ⟨0⟩
+/-- The abort code of an exhausted arena (class `0`, reason `1`) -/
+def OOM : Nat := 4
+
+/-- `__alloc(n)`: the offset of a fresh block of `n` words. Locals: `0` the size, `1` the
+offset. -/
+def allocFn : L.FunDecl := {
+  nparams := 1, nlocals := 2,
+  body := .seq (.set 1 (.glob TOP))
+    (.seq (.ite (.cmp .ult (.bin .sub (.len64 HEAP) (.var 1)) (.var 0)) (.abort (word OOM)) .skip)
+    (.seq (.gset TOP (.bin .add (.var 1) (.var 0))) (.ret [.var 1]))) }
+
+/-- The address of word `j` of element `i` of the block at `base`, the elements being `k`
+words -/
+def addr (base i : L.Expr) (k j : Nat) : L.Expr :=
+  .bin .add (.bin .add base (.bin .mul i (word k))) (word j)
+
+/-- The stores of the `k` words `vs` of element `i` of the block at `base` -/
+def storeWords (base i : L.Expr) (k : Nat) (vs : List L.Expr) : List L.Stmt :=
+  ((List.range k).zip vs).map fun (j, e) => L.Stmt.st64 HEAP (addr base i k j) e
+
+/-- The copy of `n` words from the block at `src` to the block at `dst` -/
+def copyBlock (dst src n : L.Expr) : L.Stmt := .copy64 (.plain HEAP) dst (.plain HEAP) src n
+
 /-! ## The compiler -/
 
 section
@@ -277,6 +385,22 @@ def crateInst (st : St N) (base : String) (targs : List (Ty N)) (cargs : List CA
   (name, if st.insts.any (fun (b, ts, cs) => funName b ts cs == name) then st
     else { st with insts := (base, targs, cargs) :: st.insts })
 
+/-- One fresh local -/
+def fresh1 (st : St N) : Nat × St N := (st.next, { st with next := st.next + 1 })
+
+/-- A fresh block of `n` words (`n` an expression), its offset in a fresh local -/
+def allocTo (st : St N) (n : L.Expr) : List L.Stmt × Nat × St N :=
+  let (o, st) := fresh1 st
+  ([.call [o] "__alloc" [n]], o, st)
+
+/-- The `k` words of element `i` of the block at `base`, loaded into fresh locals -/
+def loadWords (st : St N) (base i : L.Expr) (k : Nat) : List L.Stmt × List Nat × St N :=
+  let (ls, st) := fresh st k
+  (((List.range k).zip ls).map fun (j, l) => L.Stmt.set l (.ld64 HEAP (addr base i k j)), ls, st)
+
+/-- The number of words of a value of a resolved type -/
+def slotsR (t : Ty N) : E Nat := do pure (← layoutF maxDepth t).size
+
 /-- The signedness of the comparison of two values of a type: scalars of a width the
 words represent, booleans and characters (unsigned) -/
 def cmpSigned (resolve : Ty N → Ty N) (α : Ty N) : E Bool :=
@@ -300,9 +424,20 @@ def resolveArgs (st : St N) (targs : List (Ty N)) (cargs : List CArg) :
     List (Ty N) × List CArg :=
   (targs.map st.resolve, cargs.map st.resolveC)
 
-/-- `resolve a` is the (resolved) descriptor `b` -/
+/-- The arguments of a container primitive: the words of an element, and the length of
+the array (`0` for a slice) -/
+def primArgs (st : St N) (targs : List (Ty N)) (cargs : List CArg) : E (Nat × Nat) := do
+  let (targs, cargs) := resolveArgs st targs cargs
+  let k ← slotsR (targs.getD 0 .unit)
+  match cargs with
+  | [] => pure (k, 0)
+  | [.lit n _] => pure (k, n)
+  | _ => throw "unresolved array length"
+
+/-- `resolve a` is the (resolved) descriptor `b`, and `a` is plain -/
 def checkTy (st : St N) (a b : Ty N) : E Unit :=
-  if Ty.beq (st.resolve a) b then pure ()
+  if !a.plainB then throw s!"the descriptor {reprStr a} is not plain"
+  else if Ty.beq (st.resolve a) b then pure ()
   else throw s!"the descriptors {reprStr (st.resolve a)} and {reprStr b} differ"
 
 def checkTys (st : St N) : List (Ty N) → List (Ty N) → E Unit
@@ -317,6 +452,7 @@ def fieldsOf (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) (v : Nat)
 /-- The inputs and the output of a call agree with the signature of the callee -/
 def checkSig (st : St N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg)
     (inputs : List (Ty N)) (output : Ty N) : E Unit := do
+  if !Tys.plainB targs then throw "the type arguments of the call are not plain"
   let (targs, cargs) := resolveArgs st targs cargs
   let sg := FunRef.sig (N := N) f
   checkTys st inputs (sg.inputs.map (subst targs cargs))
@@ -376,6 +512,51 @@ def boolop : BoolBinop → L.BinOp
   | .or => .or
   | .xor => .xor
 
+/-- A primitive on the values `as` of its arguments. The containers: an index reads the
+words of the element; an update, a push allocate a block, copy the container's and store
+the element (the `index_mut` primitives are the `borrow` statement). The iterators of
+ranges: `next` tests the bounds and builds the option and the range. -/
+def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (Val N) := do
+  let (k, n) ← primArgs as.st targs cargs
+  let st := as.st
+  match p, as.vals with
+  | .arrayIndex, [a, i] | .sliceIndex, [a, _, i] | .vecIndex, [a, _, i] =>
+    let (ss, ls, st) := loadWords st a i k
+    pure { stmts := as.stmts ++ ss, vals := vars ls, st }
+  | .arrayUpdate, a :: i :: x =>
+    let (sa, o, st) := allocTo st (word (n * k))
+    pure { stmts := as.stmts ++ sa ++ [copyBlock (.var o) a (word (n * k))] ++ storeWords (.var o) i k x,
+           vals := [.var o], st }
+  | .sliceUpdate, a :: len :: i :: x =>
+    let (sa, o, st) := allocTo st (.bin .mul len (word k))
+    pure { stmts := as.stmts ++ sa ++ [copyBlock (.var o) a (.bin .mul len (word k))] ++ storeWords (.var o) i k x,
+           vals := [.var o, len], st }
+  | .vecPush, a :: len :: x =>
+    let (sa, o, st) := allocTo st (.bin .mul (.bin .add len (word 1)) (word k))
+    pure { stmts := as.stmts ++ sa ++ [copyBlock (.var o) a (.bin .mul len (word k))] ++ storeWords (.var o) len k x,
+           vals := [.var o, .bin .add len (word 1)], st }
+  | .arrayRepeat, x =>
+    let (sa, o, st) := allocTo st (word (n * k))
+    pure { stmts := as.stmts ++ sa ++ (List.range n).flatMap (fun i => storeWords (.var o) (word i) k x),
+           vals := [.var o], st }
+  | .arrayToSlice, [a] => pure { as with vals := [a, word n] }
+  | .sliceLen, [_, len] | .vecLen, [_, len] => pure { as with vals := [len] }
+  | .vecNew, [] => pure { as with vals := [word 0, word 0] }
+  | .rangeNextUsize, [s, e] =>
+    -- `(Option usize, Range usize)`: the tag and the payload, then the bounds
+    let (ls, st) := fresh st 4
+    pure { stmts := as.stmts ++ [.ite (.cmp .ult s e) (seqOf (sets ls [word 1, s, .bin .add s (word 1), e]))
+             (seqOf (sets ls [word 0, word 0, s, e]))], vals := vars ls, st }
+  | .rangeRevUsize, [s, e] => pure { as with vals := [s, e] }
+  | .revRangeNextUsize, [s, e] =>
+    let (ls, st) := fresh st 4
+    pure { stmts := as.stmts ++ [.ite (.cmp .ult s e)
+             (seqOf (sets ls [word 1, .bin .sub e (word 1), s, .bin .sub e (word 1)]))
+             (seqOf (sets ls [word 0, word 0, s, e]))], vals := vars ls, st }
+  -- `Ordering`: `lt`, `eq`, `gt` are the tags `0`, `1`, `2`
+  | .cmpI8, [a, b] => pure { as with vals := [.bin .add (.cmpw .sle b a) (.cmpw .slt b a)] }
+  | _, _ => throw s!"the primitive {reprStr p} is not supported"
+
 /-- A call on the values `as` of its arguments: the crate functions and the primitives of
 the fragment -/
 def call (as : Val N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg) (output : Ty N) :
@@ -387,14 +568,40 @@ def call (as : Val N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg) (
     let (ss, ls, st) := callTo st name n as.vals
     pure { stmts := as.stmts ++ ss, vals := vars ls, st }
   | .prim .lift => pure as
-  | .prim p => throw s!"the primitive {reprStr p} is not in the scalar fragment"
+  | .prim p => prim as p targs cargs
 
 mutual
   /-- The value of a pure expression -/
   def expr {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) :
       IExpr N F G σ Γ τ → E (Val N)
     | .var v => do pure { vals := vars (← lookup ctx v), st }
-    | .appVar _ _ => throw "closures are not supported"
+    | .appVar (α := α) (β := β) f a => do
+      -- the backward function of a borrow (`IR.MutIndex`), applied: the updated container
+      if !(Ty.arrow α β).plainB then throw "the closure is not plain"
+      let lf ← lookup ctx f
+      -- the layout of the closure (the context relates its locals to its value at it)
+      let lfun ← layout st.resolve (.arrow α β)
+      let va ← expr st ctx a
+      let st := va.st
+      match lfun with
+      | .back (.block _ n) =>
+        -- `Array.from_slice`: the slice when it has the length, the captured array otherwise
+        let [a] := lf | throw "closure"
+        let [so, slen] := va.vals | throw "closure"
+        let (o, st) := fresh1 st
+        pure { stmts := va.stmts ++ [.set o (.var a), .ite (.cmp .eq slen (word n)) (.set o so) .skip],
+               vals := [.var o], st }
+      | .setter (.block le n) =>
+        let [a, i] := lf | throw "closure"
+        let (sa, o, st) := allocTo st (word (n * le.size))
+        pure { stmts := va.stmts ++ sa ++ [copyBlock (.var o) (.var a) (word (n * le.size))] ++
+                 storeWords (.var o) (.var i) le.size va.vals, vals := [.var o], st }
+      | .setter (.slice le) =>
+        let [a, len, i] := lf | throw "closure"
+        let (sa, o, st) := allocTo st (.bin .mul (.var len) (word le.size))
+        pure { stmts := va.stmts ++ sa ++ [copyBlock (.var o) (.var a) (.bin .mul (.var len) (word le.size))] ++
+                 storeWords (.var o) (.var i) le.size va.vals, vals := [.var o, .var len], st }
+      | _ => throw "closures are not supported"
     | .uscalarLit ty n _ => do check64 (.u ty); pure { vals := [word n], st }
     | .iscalarLit ty n _ => do check64 (.i ty); pure { vals := [word (wordOfInt n)], st }
     | .boolLit b => pure { vals := [word (if b then 1 else 0)], st }
@@ -434,6 +641,7 @@ mutual
       pure { stmts := ss, vals := [c], st }
     | .ite (τ := τ) c t e => do
       let (c, st, ss) ← cond st ctx c
+      if !τ.plainB then throw s!"the descriptor {reprStr τ} is not plain"
       let n ← slots st.resolve τ
       let (ls, st) := fresh st n
       let vt ← expr st ctx t
@@ -441,7 +649,14 @@ mutual
       pure { stmts := ss ++ [.ite c (seqOf (vt.stmts ++ sets ls vt.vals)) (seqOf (ve.stmts ++ sets ls ve.vals))],
              vals := vars ls, st := ve.st }
     | .tuple es => exprs st ctx es
-    | .array .. => throw "arrays are not supported (phase L.4)"
+    | .array τ n _ es => do
+      if !τ.plainB then throw s!"the descriptor {reprStr τ} is not plain"
+      let k ← slots st.resolve τ
+      if !blockFits n k then throw "the array does not fit the arena"
+      let as ← exprs st ctx es
+      let (sa, o, st) := allocTo as.st (word (n * k))
+      let stores := (List.range n).flatMap fun i => storeWords (.var o) (word i) k ((as.vals.drop (i * k)).take k)
+      pure { stmts := as.stmts ++ sa ++ stores, vals := [.var o], st }
     | .ctor T v (elim := _) (inst := _) targs cargs fields _ args => do
       let as ← exprs st ctx args
       let (tagged, vs) ← adtLayout st.resolve T targs cargs
@@ -467,9 +682,9 @@ mutual
       pure { stmts := ss, vals := vars ls, st }
     | .call f targs cargs inputs output _ _ args => do
       checkSig st f targs cargs inputs output
-      match f with
-      | .crate _ => call (← exprs st ctx args) f targs cargs output
-      | .prim _ => throw "a primitive as a pure call"
+      -- the arguments have layouts (their words are related to their values)
+      let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
+      call (← exprs st ctx args) f targs cargs output
     | .continue_ _ β e => do
       let v ← expr st ctx e
       pure { v with vals := word 0 :: v.vals ++ List.replicate (← slots st.resolve β) (word 0) }
@@ -592,7 +807,9 @@ mutual
       pure (v.stmts ++ yield d v.vals, v.st)
     | .fail _ _ => pure ([.abort (word 0)], st)
     | .letVal (α := α) e p k => do
-      -- the bound value has a layout (its variables are related to their locals)
+      -- the bound value has a layout (its variables are related to their locals), at a
+      -- plain descriptor (the words of its components have the sizes of their layouts)
+      if !α.plainB then throw s!"the bound type {reprStr α} is not plain"
       let _ ← slots st.resolve α
       let v ← expr st ctx e
       let (ss, ls, st) := materialize v.st v.vals
@@ -600,6 +817,7 @@ mutual
       let (sk, st) ← stmt st (vs ++ ctx) d k
       pure (v.stmts ++ ss ++ sk, st)
     | .letStmt (α := α) s p k | .bindStmt (α := α) s p k => do
+      if !α.plainB then throw s!"the bound type {reprStr α} is not plain"
       let (ls, st) := fresh st (← slots st.resolve α)
       let (ss, st) ← stmt st ctx (.locals ls) s
       let vs ← bindPat st.resolve p ls
@@ -607,6 +825,7 @@ mutual
       pure (ss ++ sk, st)
     | .call f targs cargs inputs τ _ _ args => do
       checkSig st f targs cargs inputs (.result τ)
+      let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
       let v ← call (← exprs st ctx args) f targs cargs τ
       pure (v.stmts ++ yield d v.vals, v.st)
     | .global g targs cargs τ _ => do
@@ -646,6 +865,7 @@ mutual
       let (sb, st) ← branches st ctx d tagged vs ls 0 brs
       pure (v.stmts ++ ss ++ sb, st)
     | .loop (α := α) (β := β) p init body => do
+      if !(Ty.controlFlow α β).plainB then throw "the types of the loop are not plain"
       let na ← slots st.resolve α
       let nb ← slots st.resolve β
       let v ← expr st ctx init
@@ -658,7 +878,24 @@ mutual
       let w : L.Stmt := .while (.cmp .eq (word 0) (word 0))
         (seqOf (sb ++ [.ite (.cmp .eq (.var cf.head!) (word 0)) (seqOf update) (seqOf done)]))
       pure (v.stmts ++ ss ++ [w], st)
-    | .borrow .. => throw "borrows are not supported (phase L.4)"
+    | .borrow (α := α) m targs cargs inputs _ _ args p k => do
+      -- the element, and the backward function as the container's words then the index
+      checkSig st (FunRef.prim (F := F) m.prim) targs cargs inputs (.result α)
+      let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
+      let as ← exprs st ctx args
+      let (ke, n) ← primArgs as.st targs cargs
+      let (sl, ls, st) ← match m, as.vals with
+        | .array, [a, i] | .slice, [a, _, i] | .vec, [a, _, i] =>
+          let (sl, el, st) := loadWords as.st a i ke
+          let (sc, cl, st) := materialize st as.vals
+          pure (sl ++ sc, el ++ cl, st)
+        | .arraySlice, [a] =>
+          let (sc, cl, st) := materialize as.st [a, word n, a]
+          pure (sc, cl, st)
+        | _, _ => throw "borrow"
+      let vs ← bindPat st.resolve p ls
+      let (sk, st) ← stmt st (vs ++ ctx) d k
+      pure (as.stmts ++ sl ++ sk, st)
   termination_by structural s => s
 
   /-- The branches of a `switch` on the locals `ls` of the scrutinee, whose layout is
@@ -680,7 +917,9 @@ end
 /-- The context of the parameters of a function: the first locals, the slots of each
 parameter in order; and their number -/
 def paramCtx (resolve : Ty N → Ty N) (Γ : List (Ty N)) : E (Ctx × Nat) := do
-  let ls ← mapE (layout resolve) Γ
+  let ls ← mapE (fun τ => do
+    if !τ.plainB then throw s!"the parameter type {reprStr τ} is not plain"
+    layout resolve τ) Γ
   pure (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size), Layout.sizes ls)
 
 /-- The L function of a compiled body, and the instances it calls -/
@@ -776,7 +1015,7 @@ partial def compileCrate (fns : List (AnyDeep N F G)) : Outcome := Id.run do
       stack := ((edges.lookup n).getD []) ++ stack
     pure out
   let recursive := (edges.map (·.1)).filter fun n => (reach n).contains n
-  pure { prog := prog ++ [("__udiv64", udiv), ("__urem64", urem)], failures, recursive }
+  pure { prog := prog ++ [("__udiv64", udiv), ("__urem64", urem), ("__alloc", allocFn)], failures, recursive }
 
 end
 

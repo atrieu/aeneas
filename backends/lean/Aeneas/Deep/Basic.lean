@@ -301,7 +301,7 @@ variable. -/
   | t :: _, 0 => t
   | _ :: ts, n + 1 => tyAt ts n
 
-def CArg.denote (κ : List Usize) : CArg → Usize
+@[reducible] def CArg.denote (κ : List Usize) : CArg → Usize
   | .var i => κ.getD i (Usize.ofNat 0)
   | .lit n h => Usize.ofNat n h
 

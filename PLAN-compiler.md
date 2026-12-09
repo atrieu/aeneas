@@ -518,8 +518,8 @@ either declines (`rdx = 1`, not enough resources) or returns the words of `v`.
   `FuelMono.lean`, vendored or reproved).
 - **The arena (L.4).** L has no values of array type and no allocation: one word array
   `HEAP` with a global `TOP` is a bump allocator, never freed. A value of array type is one
-  word, the offset of its block; a slice two words (offset, length), a vector three (offset,
-  length, capacity). The first version has **value semantics by copying**: `arrayUpdate`,
+  word, the offset of its block; a slice two words (offset, length), a vector two as well (the
+  model has no capacity). The first version has **value semantics by copying**: `arrayUpdate`,
   `sliceUpdate` and the backward functions of the borrows allocate a fresh block and copy
   (`copy64`, a block primitive of L), `vecPush` copies into a larger block. No aliasing, no
   in-place store, so no ownership invariant: the read-back relation (the words and the heap
@@ -528,8 +528,8 @@ either declines (`rdx = 1`, not enough resources) or returns the words of `v`.
   a field element, thirty-two for a byte array: comparable to passing by value in C) and
   quadratic vector building, acceptable for the crypto kernels; in-place stores under the
   M.0 discipline come after, as an optimisation with its own refinement proof (L.5). The
-  theorem gains an arena bound: `∃ fuel N, ∀ arena size ≥ N, …`, exhaustion being an `abort`
-  of the program.
+  theorem gains an arena bound: `∃ N, ∀ mem, N ≤ free mem → ∃ fuel, …` (the bound fixed by
+  the arguments), exhaustion being an `abort` of the program.
 - **Instances.** As for the C printer: a generic function is compiled at each instance the
   crate reaches, with the type variables resolved; the theorem is per instance.
 
@@ -1551,3 +1551,161 @@ unchanged; the layouts are discharged by `rfl`. Dalek's tables stay noncomputabl
 arithmetic); prove `DivOK` for `udiv`/`urem` (long division loops); automate `hcal`
 (the call sites' models from the denotation theorems and the resolved instance names);
 recursion (L.5).
+
+### L.4 The arena (2026-12-09)
+
+**Design, as implemented.** One word array `HEAP` (`ArrId 0`) and one global `TOP`
+(`CompileL.lean`): a bump allocator `__alloc(n)` emitted with every program (locals: the
+size, the offset; aborts with the code `OOM = 4` when `len64 HEAP - TOP < n`), blocks never
+freed, **value semantics by copying**: `arrayUpdate`, `sliceUpdate`, `vecPush` and the
+backward functions of the borrows allocate a fresh block, `copy64` the container's and
+store the element; no block below `TOP` is ever written again, so the memory frame of a
+run is an *extension* (`MemExt`: the same outside the arena, `TOP` grown, the words below
+the old `TOP` unchanged) and the representation of a value is monotone under it. Layouts:
+`.block elem n` for `[T; n]` (one word, the offset), `.slice elem` for a slice and for
+`Vec<T>` (offset, length; no capacity: the model has none), `.setter container` for the
+backward function of `index_mut` (the container's words then the index), `.back block`
+for `Array.from_slice` (the array's words). The primitives of the fragment: `arrayIndex`,
+`arrayUpdate`, `arrayRepeat`, `arrayToSlice`, `sliceIndex`, `sliceUpdate`, `sliceLen`,
+`vecIndex`, `vecPush`, `vecLen`, `vecNew`, the borrows (`Stmt.borrow`, `IExpr.appVar`),
+array literals, `rangeNextUsize`, `rangeRevUsize`, `revRangeNextUsize`, `cmpI8`; `stepBy`
+and the slice iterators remain. A heap read is hoisted into a `set` of a fresh local
+(`loadWords`) so that the values of expressions stay pure. `Aeneas/Deep/Tests/L.lean`
+runs the container terms on an arena (`arena`, `runA`): `arr_get`, `arr_incr`,
+`arr_lit`, `arr_slice_set`, `vec_set`, the exhausted arena, the range iterators, `cmp_i8`.
+
+**The representation relation** (`CompileLCorrect.lean`, rewritten, 2,460 lines). `words`
+(a function) became `Rep W m l τ x ws : Prop` (a relation indexed by the memory), with
+`WEnv.rep` relational too. An ADT is represented through its **canonical form** (`Canon T ρ
+x v hv fs`: every elimination of `x` applies the alternative `v` to `fs`), which a
+constructed value has by the β-law (`Canon_ctor`), a `switch` computes with (`Canon_elim`)
+and a projection selects a field of (`Canon_proj`); the naturality-based machinery
+(`elimWords`, `alts`, `getV_alts`, `alts_rel_gen`) is gone. The closures are `HEq` to the
+setter or `from_slice` of a container (the descriptor of the argument may differ from the
+element's: the compiler checks they agree when it lays the closure out). Lemmas: the
+clause equations (`Rep_scalar`, …, `Rep_back`; `simp only [Rep]` unfolds the inner
+occurrences too, so proofs rewrite with them and close the impossible cases with
+`rep_absurd`/`shape_absurd`), `Rep_mono` (extension), `Rep_agree`, `Rep_subst` (the
+instance), `Rep_length`, `RepEnv`, `Rep_instW`, `CtxRel` on a state (`ArenaOK` and the
+locals represent the environment in the state's memory). **Plainness**: `Rep_subst` is
+false for a closure whose container is a type variable at the instance (no representation
+there, one at the base), so the compiler checks `Ty.plainB` (the containers of closures
+explicit) on every descriptor it relates across environments (`checkTy`, `paramCtx`, the
+fields of an ADT in `layoutAt`) and the lemma assumes it. `layoutAt` restructured: the
+vector in `layoutVec`, the closures in one clause.
+
+**The runs (`CompileLRun.lean`).** `Frame n N s₀ s₁` (the memory extended, `MemExt`, by at
+most `N` words, the locals below `n` unchanged; `Frame.trans` adds the bounds). `AllocOK
+prog` (the routine `__alloc` is in the program: its specification is proved, `alloc_run`,
+`exec_alloc`, not assumed). A write at or above the old `TOP` (`WriteAbove`) after an
+allocation is an extension (`MemExt.of_writeAbove`). The block statements the compiler
+emits: `exec_copyStore`/`exec_copyStoreG` (allocate, `copy64` the container, store the
+element: the new block holds the container's words with the element's replaced),
+`exec_loadWords` (the hoisted loads of an element, `heapWords`).
+
+**The primitives (`CompileLPrim.lean`, new).** A primitive is applied in the IR at the
+descriptors of the call site and implemented at the substituted descriptors of its
+signature; `checkSig` makes the two resolve alike at the instance, and `Rep_transport`
+(two plain descriptors with the same substitution represent a value by the same words)
+crosses from one to the other. Then one representation lemma per primitive (`Rep_to_slice`,
+`Rep_slice_len`, `Rep_vec_len`, `Rep_vec_new`, `Rep_repeat`, `Rep_ordering`, `Rep_set_array/
+slice/vec`, `Rep_from_slice`, `Rep_vec_push`, the iterators `Rep_range_usize`,
+`Rep_rev_range_usize`, `Rep_option_usize`) and the inversions of the models
+(`array_index_ok`, `slice_update_ok`, `vec_push_ok`, `array_borrow_ok`, …: the model
+returned, so the index was in bounds, and its value is the list operation).
+
+**The expression theorem (`CompileLExpr.lean`).** `ExprRes` gains the arena: `∀ env, ∃ Nb, ∀
+s₀, CtxRel → Nb ≤ free s₀.mem → ∃ s₁, RunsTo ∧ Frame st.next Nb s₀ s₁ ∧ …` (the bound
+comes after the environment, before the state: it is the size of what the expression
+allocates, which depends on the values but not on where they are), composed like fuel.
+The new cases: the six pure primitives (`arrayToSlice`, `sliceLen`, `vecLen`, `vecNew`,
+`arrayRepeat`, `cmpI8`; the others are statements, the compiler refuses them here), array
+literals (`allocTo` + `storeWords`), `appVar` (the closures the borrows produce: the
+backward function of `from_slice` returns its argument's block when the length agrees, the
+setters of an array, a slice or a vector allocate, copy and store, `ExprRes.copyStore`).
+`CalleeOK`/`CalleeOKR` quantify the bound likewise:
+
+```
+∀ xs v, Option.ofResult (impl xs) = some v → ∃ Nb, ∀ mem ws, ArenaOK mem →
+  RepEnv (W₀.instW R C) mem ls inputs xs ws → Nb ≤ free mem →
+  ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧ MemExt mem mem' ∧
+    top mem' ≤ top mem + Nb ∧ Rep (W₀.instW R C) mem' l τ v ws'
+```
+
+**The statement theorem (`CompileLStmt.lean`, rewritten).** `DestRes prog st d ss s₀ Nb Q`
+(the destination of the value, the memory extended by at most `Nb`, `Q` on the final
+memory and the words), `StmtRes … val := StOK st st' ∧ ∀ env v, val env = some v → ∃ Nb, ∀
+s₀, CtxRel → Nb ≤ free s₀.mem → DestRes … (Rep (W₀.instW R C) · l τ.value v)`. A value
+stored in locals must be plain (the hypothesis `hdp` of `stmt_correct`): its
+representation is then transported between the descriptors of the binder and of the
+value. A loop sums the bounds of its iterations (the motive of
+`loopU.partial_correctness` carries the bound of the rest of the loop). The new cases:
+the statement primitives (`prim_case`: `arrayIndex`, `sliceIndex`, `vecIndex` hoist the
+loads of the element, with no bound check: the model returned, so the index is in bounds,
+which is all the total direction needs; `arrayUpdate`,
+`sliceUpdate`, `vecPush` allocate and copy, `copyStoreV_run`; `rangeNextUsize`,
+`rangeRevUsize`, `revRangeNextUsize` are word arithmetic), the borrows (`borrow_case`:
+`Stmt.borrow` of an array, a slice, a vector or an array as a slice binds the element (or
+the slice) and the closure, whose layout `.setter`/`.back` holds the container and the
+index, so the closure's words are the container's: no allocation until the closure is
+applied). The `switch` case now goes through the canonical form (`Canon_unique`: two
+canonical forms of a value agree, by classical case analysis).
+
+**The function and crate theorems (`CompileLCrate.lean`).** `fn_correct` and
+`crate_correct` take `hW : W₀.mono` (the representation of the base's type parameters is
+stable under extension: `closed_mono` for a closed crate) and `hal : AllocOK prog`;
+`fn_correct` concludes `CalleeOKR W₀ R C prog name (fun xs => e.denote xs)` with the arena
+bound. `Modinv/Example.lean` (section 5) instantiates it on `inv_mod` (`WEnv.closed`):
+
+```
+theorem inv_mod_l_correct … (hdiv : DivOK prog) (hal : AllocOK prog) … (a v : U64)
+    (hv : inv_mod a = .ok v) :
+    ∃ Nb, ∀ mem : L.Mem, ArenaOK mem → Nb ≤ free mem → ∃ n mem',
+      L.run prog n "inv_mod" [UInt64.ofBitVec a.bv] mem = .ok ([UInt64.ofBitVec v.bv], mem') ∧
+      MemExt mem mem'
+```
+
+**The compiler, changed by the proofs.** `checkSig` refuses a call whose type arguments
+are not plain, and the calls (`IExpr.call`, `Stmt.call`, `Stmt.borrow`) compute the layouts
+of their inputs (the callee's specification is stated on them); `letVal`, `letStmt`,
+`bindStmt` refuse a bound type which is not plain, `loop` a state or a result which is not
+plain (the values stored in locals cross descriptors); `appVar` dispatches on the layout
+of the closure and refuses the others. `Stmt.callees`/`Stmt.std` recurse into the
+arguments and the body of a borrow. 1,000,000 heartbeats for `expr_correct_aux` and
+`stmt_correct_aux` (one theorem each, a case per node).
+
+**Lessons.** `Result` is coinductive (an ITree): no `cases` on an equation between
+results, `Result.ok.injEq`/`fail_not_ok`/`bind_ok`. A `?_` in `obtain … := term` is
+dropped silently: `have` the facts first. `rw` with a clause equation fails when the
+implicit descriptors were elaborated through `subst`: apply it as a function (`Eq.mp
+(Rep_block … x) h`, `(Rep_range_usize … x w).mp`). `omega` treats two elaborations of the
+same length as two atoms: bridge with `Nat.lt_of_lt_of_eq` or close by `rfl`. `simp only
+[f]` on a definition by pattern matching unfolds to the match: state the equation for the
+constructor at hand with `rfl`. `split at h` splits the first match it finds, perhaps an
+inner one: `cases` the discriminant first. `HList` lives in `Type 1`: state uniqueness
+over `Prop`-valued alternatives. A multi-line structure instance in `set … with` fails to
+parse: one line. The bound before the state (and not after) is what makes the loop case
+compose.
+
+**Validation.** `lake build Aeneas.Deep` (3,441 jobs, no `sorry`; `#print axioms
+crate_correct`: `propext`, `Classical.choice`, `Quot.sound` and the native axioms of the
+`bv_decide` lemmas of L.3); the 31 guards of `Tests/L.lean`; `tests/lean` builds (4,058 jobs,
+`Modinv` with `inv_mod_l_correct`); `Modinv/GenL.lean` still compiles 6/6 functions, the
+same L as in L.3 plus the routine `__alloc`. Dalek (`build/dalek-trial/pipeline-L4.sh`): C unchanged (1,381/1,949
+terms compile, 1,282/1,582 instances print, 22,351 lines, clang-clean, 9 ownership
+refusals); L **131/1,582** instances (19 in L.3), none refused for its containers any
+more. Of the 1,451 others, 1,070 stop at a call site whose descriptors differ from the
+callee's signature: dalek's crate tables are noncomputable, so the driver hands the
+compiler the dummy tables (P.2) whose signatures are `unit`, and `checkSig` refuses (the
+same cause as the 48 of L.3, now reached by every function calling the crate: the field
+arithmetic among them); 275 do not compile to the IR (the leaves: `Into::into`, `Clone`
+for arrays, `subtle`, `from_fn`, closures), 85 use ADTs with no layout (`subtle::Choice`
+and the types holding it), 15 use 128-bit scalars, 6 take closures as parameters. So the
+next yardstick on dalek is computable crate tables (or tables of signatures alone,
+computable even when the implementations are not), not the compiler.
+
+**Next.** Computable signature tables for dalek (the 1,070); `DivOK` (the long-division
+loops); `stepBy` and the slice iterators; automate
+`hcal` (the call sites' models from the denotation theorems); L.5 (in-place stores under
+the M.0 discipline, recursion, 128-bit scalars); L.6 (the driver with the theorem
+instantiated, the x64 step).

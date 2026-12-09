@@ -1,6 +1,6 @@
 # The deep embedding and the compilers: state of play
 
-*2026-12-08. Details: `PLAN-compiler.md` (design and dated logs), `documentation/deep-embedding.md`
+*2026-12-09. Details: `PLAN-compiler.md` (design and dated logs), `documentation/deep-embedding.md`
 (user documentation), `tests/lean/Modinv/Example.lean` (a worked example).*
 
 ## The pipeline
@@ -39,11 +39,13 @@
    arrays and vectors (refuses the program otherwise).
 5. **The compiler to L** (`CompileL.lean`), *verified* against the vendored semantics of
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
-   compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). The proofs
-   (`CompileL{Correct,Run,Expr,Ops,Stmt,Crate}.lean`, ≈ 6,500 lines, no `sorry`) give
-   `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if `f args = ok v` then
-   some fuel runs the L function `f` on the words of `args` to the words of `v`, memory
-   unchanged. Composed with con-agua's own theorem, this reaches the x64 code; what stays
+   compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
+   an arena (a bump allocator, value semantics by copying). The proofs
+   (`CompileL{Correct,Scalars,Run,Prim,Expr,Ops,Stmt,Crate}.lean`, ≈ 12,800 lines, no
+   `sorry`) give `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if
+   `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
+   some fuel runs the L function `f` on words representing `args` to words representing
+   `v`, the memory only extended (nothing below the arena's old top written). Composed with con-agua's own theorem, this reaches the x64 code; what stays
    trusted is con-agua's trust base (the x64 semantics, the assembler, the harness), the
    vendoring diff, and what every Aeneas proof already trusts.
 
@@ -93,11 +95,16 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   refusals are closures). curve25519-dalek (`build/dalek-trial/`): 1,381/1,949 terms compile,
   1,282/1,582 instances print to clang-clean C (22,351 lines), 9 ownership refusals.
 - **L.** Scalars, tuples, ADTs, control flow, calls, division via two routines (`__udiv64`,
-  `__urem64`, assumed correct: `DivOK`). The modinv example compiles 6/6 functions and the
-  vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`, `build/examples/
-  modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`. Dalek: 19/1,582 instances, the
-  rest need arrays (1,090) or use ADTs with no word layout (127), or have noncomputable
-  name tables (48).
+  `__urem64`, assumed correct: `DivOK`), arrays, slices and vectors in the arena (index,
+  update, push, length, repeat, literals, `to_slice`/`from_slice`, the borrows of
+  `index_mut`), the `usize` range iterators. Not yet: `step_by`, the slice iterators,
+  in-place stores, recursion, 128-bit scalars. The modinv example compiles 6/6 functions
+  and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
+  `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
+  Dalek: 131/1,582 instances;
+  1,070 more stop at call sites because dalek's crate tables are noncomputable (the driver
+  then has only dummy signatures), 275 do not compile to the IR, 85 use ADTs with no word
+  layout (`subtle::Choice`), 15 use 128-bit scalars, 6 take closures.
 
 ## What the C looks like
 
