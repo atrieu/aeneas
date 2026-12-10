@@ -1863,3 +1863,117 @@ parameters.
 
 **Next.** A layout for the opaque types given by the user (`subtle::Choice`, 85); `step_by`
 (10); the front end (the 275); `DivOK`; automate `hcal`; L.5.
+
+### L.5 In-place stores: the design (2026-12-10, proposed)
+
+**Where the copies are.** L.4 compiles every store into a container (`arrayUpdate`,
+`sliceUpdate`, the application of the backward function of a borrow) as an allocation,
+a `copy64` of the container and the store: no block below `TOP` is ever written, so the
+memory of a run only grows (`MemExt`), and the representation of a value is monotone.
+On dalek: 331 copies, 485 allocations in 223 functions, 98 of them in loop bodies, so the
+arena grows with the iterations. Aeneas compiles a loop body as a function of its own
+taking the state as parameters (`f_loop_body`), so in-place stores pay off only if the
+ownership of a container can pass through a call.
+
+**The idea.** A store is done in place when the container is *owned* and *dead* after it;
+otherwise the compiler copies, as now. So the discipline never refuses a program: it only
+decides, site by site, between the in-place store and the copy, and the theorem covers both.
+- *Dead*: the variable of the container does not occur in the rest of the body (its
+  continuation, and the rest of the enclosing expression). The compiler computes it
+  syntactically and marks the variable dead for the continuation, where a use is a
+  compilation error (so the check is the compiler's, the proof only reads the mark).
+- *Owned*: the blocks the value occupies are reachable from no other live variable.
+  Sources: a fresh block (an array literal, `arrayRepeat`, the copy of a store, a store in
+  place on an owned container), a parameter declared *consumed* (below), a move (`let w :=
+  v` with `v` dead after). A variable read into another value while it stays live loses its
+  ownership. Containers only at the top of a variable's type at first (not inside tuples or
+  ADTs; a loop state is a tuple, but its pattern binds its components to variables).
+- *Calls*: a function declares the parameters it may store into in place (*consumed*, a
+  crate-wide fixpoint like `CPrint.ownOracle`); at a call, the caller passes an owned,
+  dead-after container to a consumed parameter, or else a fresh copy. The callee may then
+  write the blocks of its consumed parameters; nothing else below its initial `TOP`.
+- *Loops*: a loop state component is owned across the iterations if it is owned at the
+  entry and the body continues with an owned value for it (a fixpoint over the body, as
+  M.0 does for its kills).
+
+**The theorem.** The architecture of L.4 stays; three notions change.
+- *Footprints*: `fp m l τ x ws`, the addresses of the heap the representation reads (the
+  blocks of the containers, recursively), and `Rep_frame`: a representation survives any
+  change of the memory outside its footprint (with the arena well formed). `Rep_mono`
+  becomes the case "nothing below the old `TOP` changes". (As built in L.5a: a footprint
+  is any set with the frame property, `Fp`, not a function.)
+- *The context relation on the live variables*: `CtxRel` exempts the variables marked
+  dead, and for the owned ones requires their footprints disjoint from the footprints of
+  every other live variable.
+- *Frames with a write set*: `Frame` (and `DestRes`) become "the memory changes only on
+  fresh blocks and on the footprints of the owned variables the code consumed", which is
+  disjoint from everything still live, so the relation of the rest of the context survives
+  by `Rep_frame`. `MemExt` is the empty write set.
+- *Callees*: `CalleeOKR` gains the consumed parameters: the argument words of those
+  parameters occupy blocks disjoint from the others (the caller's obligation), and the
+  callee's memory changes only above its initial `TOP` and in those blocks. A function
+  with no consumed parameter has exactly the L.4 contract.
+
+**Steps.**
+
+| Step | Content | Effort |
+|---|---|---|
+| L.5a | footprints and `Rep_frame`; `Frame`/`DestRes` with a write set, every existing proof on the empty set (a refactoring, the theorems unchanged) | 1 week |
+| L.5b | the analysis in the compiler (dead marks, owned flags, the decision per site), still copying everywhere; the report on dalek of the sites it would do in place | 1 week |
+| L.5c | the stores in place within a function body: the compiler emits them, `CtxRel` on the live variables, the new cases (the setters of the borrows, `arrayUpdate`, `sliceUpdate`) | 2 to 3 weeks |
+| L.5d | the consumed parameters: the contract in `CalleeOKR`, the copy or transfer at the calls, the crate theorem over the fixpoint | 1 to 2 weeks |
+| L.5e | the loops: the ownership of the state across the iterations | 1 week |
+
+About two months. `vecPush` stays a copy (in place needs a capacity word in the
+representation of a vector, a later extension). The alternative route is phase M
+(`execM`, a heap semantics of the IR with the simulation `execM_of_execU`, then the L
+compiler proved against `execM`): it would also discharge the informal step of the C
+printer, at about twice the cost.
+
+### L.5a Footprints and write sets (2026-12-10)
+
+**Write sets.** `MemExtW D m m'` (`CompileLCorrect`) is `MemExt` with the words below the
+old `TOP` unchanged *outside `D`*, the heap addresses a store in place writes. `MemExt` is
+now the abbreviation of the empty write set, so the existing proofs read it as before (two
+constructions in `CompileLRun` gained an argument). Lemmas: `MemExtW.refl`, `trans` (one
+write set; `mono` to a union first), `mono`, `MemExt.toW`, `toExt` (a write set at or above
+the old `TOP` writes nothing below it), `heapWords_extW`. `FrameW D n N s₀ s₁`
+(`CompileLRun`), with `Frame` its empty case: `FrameW.refl/trans/mono/mono_N/mono_W/
+ofLoc/free_le`, and the `Frame.*` versions kept as one-line wrappers (field notation on a
+`Frame` looks for `Frame.*`). `DestResW prog D` (`CompileLStmt`), with `DestRes` its empty
+case: `DestResW.after/mono/weaken/ite_true/ite_false/while_cont_iter/while_done` and
+`yield_ok` are generic in the write set; their callers changed only the name.
+
+**Footprints.** `Fp W m l τ x ws S`: every extension which writes outside `S` keeps the
+representation. A footprint is a set with this property, not computed. Lemmas: `Fp.rep`,
+`Fp.mono`, `Fp.stable` (a footprint stays one after a write outside it, by `trans`),
+`Rep_fp` (every representation has the footprint "below `TOP`", from `Rep_mono`: so a
+fresh block avoids the footprints of every value that existed before it), `Fp_indep` (the
+empty footprint of a representation independent of the memory), `Fp_block`, `Fp_slice`,
+`Fp_vec`, `Fp_iter` (a container: its block `blockAt off (n * size)` and the footprints of
+its elements, through `elems_fp`). `CtxRel_frameW` (`CompileLExpr`): the context relation
+survives a frame whose write set avoids footprints of the context's variables.
+
+**The store in place.** `exec_storeIn` (`CompileLRun`): the stores of an element into a
+block below `TOP` extend the memory with the write set of the slot (`MemExtW.of_write`,
+from the `WriteAbove` of `exec_storeWords` and the words past the slot unchanged), and the
+slot holds the values. `Rep_set_array_in`, `Rep_set_slice_in`, `Rep_set_vec_in`
+(`CompileLPrim`, through `elems_set_in`): after it, the same block represents the container
+with the value at the index, given footprints of the other elements and of the value that
+avoid the slot. L.5c composes the two for `arrayUpdate`, `sliceUpdate` and the setters of
+the borrows.
+
+**A change to the design.** A footprint *function* needs a footprint for each type
+parameter in `WEnv` and the substitution lemmas over it (`inst`, `instW`, `Rep_subst`). A set
+with the frame property needs none of that, and the ownership argument uses only two
+facts: the values before an allocation avoid the fresh block (`Rep_fp`), and a
+container's footprint is its block with its elements' footprints (`Fp_block`, …).
+
+**Validation.** `Aeneas.Deep` builds, no `sorry`, the axioms unchanged; `fn_correct`,
+`crate_correct` and the statements of the theorems before L.5a are unchanged (`ExprRes`,
+`StmtRes`, `CondRes` and `CalleeOKR` keep the empty write set until L.5c and L.5d).
+`Tests/L.lean` builds, `tests/lean` builds (4,060 jobs). The compiler did not change, so
+neither do the C and the L of dalek. ≈ 15,700 proof lines (+310).
+
+**Next.** L.5b: the analysis in the compiler (dead marks, owned flags, the decision per
+site), still copying everywhere, and the report on dalek.

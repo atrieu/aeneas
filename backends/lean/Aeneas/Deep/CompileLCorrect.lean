@@ -114,24 +114,29 @@ def heapWords (m : L.Mem) (off k : Nat) : List L.Word :=
 @[simp] theorem heapWords_length (m : L.Mem) (off k : Nat) : (heapWords m off k).length = k := by
   simp [heapWords]
 
-/-- `m'` extends `m`: the same outside the arena, the arena grown, unchanged below the old
-`TOP`, and well formed -/
-structure MemExt (m m' : L.Mem) : Prop where
+/-- `m'` extends `m` except on the write set `W`: the same outside the arena, the arena
+grown and well formed, the words below the old `TOP` unchanged outside `W` (the words of
+the heap a store in place writes, phase L.5) -/
+structure MemExtW (W : Nat → Prop) (m m' : L.Mem) : Prop where
   bytes : m'.bytes = m.bytes
   words : ∀ a, a ≠ L.TieredArray.t0 HEAP → m'.words a = m.words a
   glob : ∀ g, g ≠ TOP → m'.glob g = m.glob g
   size : (heap m').size = (heap m).size
   le_top : top m ≤ top m'
   ok : ArenaOK m'
-  below : ∀ i, i < top m → (heap m')[i]? = (heap m)[i]?
+  below : ∀ i, i < top m → ¬ W i → (heap m')[i]? = (heap m)[i]?
+
+/-- `m'` extends `m`: the arena grown, nothing below the old `TOP` written (the empty
+write set) -/
+abbrev MemExt (m m' : L.Mem) : Prop := MemExtW (fun _ => False) m m'
 
 theorem MemExt.refl {m : L.Mem} (h : ArenaOK m) : MemExt m m :=
-  ⟨rfl, fun _ _ => rfl, fun _ _ => rfl, rfl, Nat.le_refl _, h, fun _ _ => rfl⟩
+  ⟨rfl, fun _ _ => rfl, fun _ _ => rfl, rfl, Nat.le_refl _, h, fun _ _ _ => rfl⟩
 
 theorem MemExt.trans {m₁ m₂ m₃ : L.Mem} (h₁ : MemExt m₁ m₂) (h₂ : MemExt m₂ m₃) : MemExt m₁ m₃ :=
   ⟨h₂.bytes.trans h₁.bytes, fun a ha => (h₂.words a ha).trans (h₁.words a ha),
    fun g hg => (h₂.glob g hg).trans (h₁.glob g hg), h₂.size.trans h₁.size, Nat.le_trans h₁.le_top h₂.le_top, h₂.ok,
-   fun i hi => (h₂.below i (Nat.lt_of_lt_of_le hi h₁.le_top)).trans (h₁.below i hi)⟩
+   fun i hi hw => (h₂.below i (Nat.lt_of_lt_of_le hi h₁.le_top) hw).trans (h₁.below i hi hw)⟩
 
 /-- The words below the old `TOP` are unchanged -/
 theorem heapWords_ext {m m' : L.Mem} (h : MemExt m m') {off k : Nat} (hk : off + k ≤ top m) :
@@ -140,7 +145,43 @@ theorem heapWords_ext {m m' : L.Mem} (h : MemExt m m') {off k : Nat} (hk : off +
   apply List.map_congr_left
   intro j hj
   simp only [List.mem_range] at hj
-  rw [h.below (off + j) (by omega)]
+  rw [h.below (off + j) (by omega) id]
+
+/-! ### Write sets -/
+
+/-- A smaller write set is a stronger extension -/
+theorem MemExtW.mono {W W' : Nat → Prop} {m m' : L.Mem} (h : MemExtW W m m') (hW : ∀ a, W a → W' a) :
+    MemExtW W' m m' :=
+  ⟨h.bytes, h.words, h.glob, h.size, h.le_top, h.ok, fun i hi hw => h.below i hi (fun h' => hw (hW i h'))⟩
+
+theorem MemExt.toW {W : Nat → Prop} {m m' : L.Mem} (h : MemExt m m') : MemExtW W m m' :=
+  MemExtW.mono h (fun _ h => h.elim)
+
+theorem MemExtW.refl {W : Nat → Prop} {m : L.Mem} (h : ArenaOK m) : MemExtW W m m :=
+  (MemExt.refl h).toW
+
+/-- Two extensions with the same write set (for two write sets, `mono` to their union) -/
+theorem MemExtW.trans {W : Nat → Prop} {m₁ m₂ m₃ : L.Mem} (h₁ : MemExtW W m₁ m₂) (h₂ : MemExtW W m₂ m₃) :
+    MemExtW W m₁ m₃ :=
+  ⟨h₂.bytes.trans h₁.bytes, fun a ha => (h₂.words a ha).trans (h₁.words a ha),
+   fun g hg => (h₂.glob g hg).trans (h₁.glob g hg), h₂.size.trans h₁.size, Nat.le_trans h₁.le_top h₂.le_top, h₂.ok,
+   fun i hi hw => (h₂.below i (Nat.lt_of_lt_of_le hi h₁.le_top) hw).trans (h₁.below i hi hw)⟩
+
+/-- A write set at or above the old `TOP` writes nothing below it -/
+theorem MemExtW.toExt {W : Nat → Prop} {m m' : L.Mem} (h : MemExtW W m m') (hW : ∀ a, W a → top m ≤ a) :
+    MemExt m m' :=
+  ⟨h.bytes, h.words, h.glob, h.size, h.le_top, h.ok,
+   fun i hi _ => h.below i hi (fun hw => Nat.lt_irrefl _ (Nat.lt_of_lt_of_le hi (hW i hw)))⟩
+
+/-- The words of a block below the old `TOP` and outside the write set are unchanged -/
+theorem heapWords_extW {W : Nat → Prop} {m m' : L.Mem} (h : MemExtW W m m') {off k : Nat} (hk : off + k ≤ top m)
+    (hW : ∀ a, off ≤ a → a < off + k → ¬ W a) :
+    heapWords m' off k = heapWords m off k := by
+  simp only [heapWords]
+  apply List.map_congr_left
+  intro j hj
+  simp only [List.mem_range] at hj
+  rw [h.below (off + j) (by omega) (hW _ (by omega) (by omega))]
 
 /-! ## The representation of a value -/
 
@@ -2125,6 +2166,116 @@ theorem RepEnv_mono {W : WEnv N} (hW : W.mono) {m m' : L.Mem} (hm : MemExt m m')
     simp only [RepEnv] at h ⊢
     obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := h
     exact ⟨w₁, w₂, Rep_mono hW hm h₁, RepEnv_mono hW hm h₂, rfl⟩
+
+/-! ## Footprints (phase L.5)
+
+A footprint of a representation is a set of addresses of the heap outside which the memory
+may change, within an extension, without changing what the words represent. A store in
+place writes the block of a container: the values whose footprints avoid the block keep
+their representations. A footprint is a set with this property (`Fp`), not computed:
+every representation has the footprint "below `TOP`" (`Rep_fp`, from `Rep_mono`), so a
+fresh block avoids the footprints of the values before it; a container has the union of
+its block and of footprints of its elements (`Fp_block`, `Fp_slice`, `Fp_vec`, `Fp_iter`);
+a representation independent of the memory has the empty one (`Fp_indep`). -/
+
+/-- `S` is a footprint of the representation of `x` by `ws` in `m`: every extension
+which writes outside `S` keeps it -/
+def Fp (W : WEnv N) (m : L.Mem) (l : Layout) (τ : Ty N) (x : τ.denote W.env) (ws : List L.Word)
+    (S : Nat → Prop) : Prop :=
+  ∀ (D : Nat → Prop) (m' : L.Mem), MemExtW D m m' → (∀ a, D a → ¬ S a) → Rep W m' l τ x ws
+
+section
+variable {W : WEnv N} {m : L.Mem} {l : Layout} {τ : Ty N} {x : τ.denote W.env} {ws : List L.Word}
+  {S : Nat → Prop}
+
+theorem Fp.rep (h : Fp W m l τ x ws S) (hok : ArenaOK m) : Rep W m l τ x ws :=
+  h (fun _ => False) m (MemExt.refl hok) (fun _ h => h.elim)
+
+/-- A larger footprint -/
+theorem Fp.mono {S' : Nat → Prop} (h : Fp W m l τ x ws S) (hS : ∀ a, S a → S' a) : Fp W m l τ x ws S' :=
+  fun D m' hm hD => h D m' hm (fun a ha hs => hD a ha (hS a hs))
+
+/-- A footprint stays one after an extension which writes outside it -/
+theorem Fp.stable {D : Nat → Prop} {m' : L.Mem} (h : Fp W m l τ x ws S) (hm : MemExtW D m m')
+    (hD : ∀ a, D a → ¬ S a) : Fp W m' l τ x ws S :=
+  fun D' m'' hm' hD' => h (fun a => D a ∨ D' a) m'' ((hm.mono fun _ h => Or.inl h).trans (hm'.mono fun _ h => Or.inr h))
+    (fun a ha => ha.elim (hD a) (hD' a))
+
+/-- A representation reads the heap below `TOP` only -/
+theorem Rep_fp (hW : W.mono) (h : Rep W m l τ x ws) : Fp W m l τ x ws (fun a => a < top m) :=
+  fun _ _ hm hD => Rep_mono hW (hm.toExt fun a ha => Nat.le_of_not_lt (hD a ha)) h
+
+/-- A representation independent of the memory has the empty footprint -/
+theorem Fp_indep (h : ∀ m', Rep W m' l τ x ws) : Fp W m l τ x ws S :=
+  fun _ m' _ _ => h m'
+
+end
+
+/-- The block `[off, off + k)` -/
+abbrev blockAt (off k : Nat) : Nat → Prop := fun a => off ≤ a ∧ a < off + k
+
+/-- The elements of a block, in an extension which writes neither the block nor their
+footprints -/
+theorem elems_fp {W : WEnv N} {le : Layout} {τ : Ty N} {m m' : L.Mem} {D S : Nat → Prop}
+    (xs : List (τ.denote W.env)) (off : Nat) (hoff : off + xs.length * le.size ≤ top m)
+    (h : ∀ (i : Nat) (hi : i < xs.length), Fp W m le τ xs[i] (heapWords m (off + i * le.size) le.size) S)
+    (hm : MemExtW D m m') (hD : ∀ a, D a → ¬ (blockAt off (xs.length * le.size) a ∨ S a)) :
+    ∀ (i : Nat) (hi : i < xs.length), Rep W m' le τ xs[i] (heapWords m' (off + i * le.size) le.size) := by
+  intro i hi
+  have hle : (i + 1) * le.size ≤ xs.length * le.size := Nat.mul_le_mul_right _ hi
+  rw [Nat.succ_mul] at hle
+  rw [heapWords_extW hm (by omega) (fun a h1 h2 hd => hD a hd (Or.inl ⟨by omega, by omega⟩))]
+  exact h i hi D m' hm (fun a hd hs => hD a hd (Or.inr hs))
+
+/-- An array: its block and the footprints of its elements -/
+theorem Fp_block {W : WEnv N} {m : L.Mem} {le : Layout} {n : Nat} {τ : Ty N} {k : CArg} {S : Nat → Prop}
+    (a : (Ty.array τ k).denote W.env) (off : Nat) (hlen : (Std.Array.val a).length = n)
+    (hoff : off + n * le.size ≤ top m)
+    (h : ∀ (i : Nat) (hi : i < (Std.Array.val a).length),
+      Fp W m le τ (Std.Array.val a)[i] (heapWords m (off + i * le.size) le.size) S) :
+    Fp W m (.block le n) (.array τ k) a [UInt64.ofNat off] (fun x => blockAt off (n * le.size) x ∨ S x) :=
+  fun _ _ hm hD => by
+    rw [Rep_block]
+    subst hlen
+    exact ⟨off, rfl, rfl, Nat.le_trans hoff hm.le_top, elems_fp _ off hoff h hm hD⟩
+
+/-- A slice: its block and the footprints of its elements -/
+theorem Fp_slice {W : WEnv N} {m : L.Mem} {le : Layout} {τ : Ty N} {S : Nat → Prop}
+    (s : (Ty.slice τ).denote W.env) (off : Nat) (hoff : off + (Slice.val s).length * le.size ≤ top m)
+    (h : ∀ (i : Nat) (hi : i < (Slice.val s).length),
+      Fp W m le τ (Slice.val s)[i] (heapWords m (off + i * le.size) le.size) S) :
+    Fp W m (.slice le) (.slice τ) s [UInt64.ofNat off, UInt64.ofNat (Slice.val s).length]
+      (fun x => blockAt off ((Slice.val s).length * le.size) x ∨ S x) :=
+  fun _ _ hm hD => by
+    rw [Rep_slice]
+    exact ⟨off, rfl, Nat.le_trans hoff hm.le_top, elems_fp _ off hoff h hm hD⟩
+
+/-- A vector: its block and the footprints of its elements -/
+theorem Fp_vec {W : WEnv N} {m : L.Mem} {le : Layout} {τ : Ty N} {S : Nat → Prop}
+    (v : (Ty.adt (.builtin .vec) [τ] []).denote W.env) (off : Nat)
+    (hoff : off + (alloc.vec.Vec.val v).length * le.size ≤ top m)
+    (h : ∀ (i : Nat) (hi : i < (alloc.vec.Vec.val v).length),
+      Fp W m le τ (alloc.vec.Vec.val v)[i] (heapWords m (off + i * le.size) le.size) S) :
+    Fp W m (.slice le) (.adt (.builtin .vec) [τ] []) v [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val v).length]
+      (fun x => blockAt off ((alloc.vec.Vec.val v).length * le.size) x ∨ S x) :=
+  fun _ _ hm hD => by
+    rw [Rep_vec]
+    exact ⟨off, rfl, Nat.le_trans hoff hm.le_top, elems_fp _ off hoff h hm hD⟩
+
+/-- A slice iterator: the block of its slice and the footprints of its elements -/
+theorem Fp_iter {W : WEnv N} {m : L.Mem} {le : Layout} {τ : Ty N} {S : Nat → Prop}
+    (it : (Ty.adt (.builtin .sliceIter) [τ] []).denote W.env) (off : Nat)
+    (hi : core.slice.iter.Iter.i it ≤ (Slice.val (core.slice.iter.Iter.slice it)).length)
+    (hoff : off + (Slice.val (core.slice.iter.Iter.slice it)).length * le.size ≤ top m)
+    (h : ∀ (i : Nat) (hi : i < (Slice.val (core.slice.iter.Iter.slice it)).length),
+      Fp W m le τ (Slice.val (core.slice.iter.Iter.slice it))[i] (heapWords m (off + i * le.size) le.size) S) :
+    Fp W m (.iter le) (.adt (.builtin .sliceIter) [τ] []) it
+      [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice it)).length,
+        UInt64.ofNat (core.slice.iter.Iter.i it)]
+      (fun x => blockAt off ((Slice.val (core.slice.iter.Iter.slice it)).length * le.size) x ∨ S x) :=
+  fun _ _ hm hD => by
+    rw [Rep_iter]
+    exact ⟨off, rfl, hi, Nat.le_trans hoff hm.le_top, elems_fp _ off hoff h hm hD⟩
 
 /-! ## The canonical form and the laws of the instances -/
 

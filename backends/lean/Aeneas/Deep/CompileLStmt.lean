@@ -30,17 +30,23 @@ variable (hW : W₀.mono) (hal : AllocOK prog)
 
 /-! ## The destinations -/
 
-/-- A run of statements to a destination, the memory extended by at most `Nb` words: the
-value returned, or stored in the locals (the others below the state unchanged), its words
-satisfying `Q` in the final memory; or discarded, with a frame -/
-def DestRes (st : St N) (d : Dest) (ss : List L.Stmt) (s₀ : L.St) (Nb : Nat)
+/-- A run of statements to a destination, the memory extended (except on the write set
+`D`, phase L.5) by at most `Nb` words: the value returned, or stored in the locals (the
+others below the state unchanged), its words satisfying `Q` in the final memory; or
+discarded, with a frame -/
+def DestResW (D : Nat → Prop) (st : St N) (d : Dest) (ss : List L.Stmt) (s₀ : L.St) (Nb : Nat)
     (Q : L.Mem → List L.Word → Prop) : Prop :=
   match d with
-  | .ret => ∃ s₁ ws, RunsTo prog ss s₀ (.ret ws) s₁ ∧ MemExt s₀.mem s₁.mem ∧ top s₁.mem ≤ top s₀.mem + Nb ∧
+  | .ret => ∃ s₁ ws, RunsTo prog ss s₀ (.ret ws) s₁ ∧ MemExtW D s₀.mem s₁.mem ∧ top s₁.mem ≤ top s₀.mem + Nb ∧
       Q s₁.mem ws
-  | .locals ls => ∃ s₁, RunsTo prog ss s₀ .normal s₁ ∧ MemExt s₀.mem s₁.mem ∧ top s₁.mem ≤ top s₀.mem + Nb ∧
+  | .locals ls => ∃ s₁, RunsTo prog ss s₀ .normal s₁ ∧ MemExtW D s₀.mem s₁.mem ∧ top s₁.mem ≤ top s₀.mem + Nb ∧
       (∀ x, x < st.next → x ∉ ls → s₁.loc x = s₀.loc x) ∧ Q s₁.mem (ls.map s₁.loc)
-  | .discard => ∃ s₁, RunsTo prog ss s₀ .normal s₁ ∧ Frame st.next Nb s₀ s₁
+  | .discard => ∃ s₁, RunsTo prog ss s₀ .normal s₁ ∧ FrameW D st.next Nb s₀ s₁
+
+/-- The same, writing nothing below the old `TOP` -/
+abbrev DestRes (st : St N) (d : Dest) (ss : List L.Stmt) (s₀ : L.St) (Nb : Nat)
+    (Q : L.Mem → List L.Word → Prop) : Prop :=
+  DestResW prog (fun _ => False) st d ss s₀ Nb Q
 
 /-- The locals of a destination: distinct, as many as the layout has slots, below the
 state and outside the context -/
@@ -79,9 +85,9 @@ theorem RunsTo.single {p : L.Prog} {a : L.Stmt} {s₀ s₁ : L.St} {sig : L.Sig}
 
 omit [TypeNames N] [Repr N] in
 /-- Statements before a run to a destination, with a frame -/
-theorem DestRes.after {st : St N} {d : Dest} {ss ts : List L.Stmt} {s₀ s₁ : L.St} {N₁ N₂ : Nat}
-    {Q : L.Mem → List L.Word → Prop} (hrun : RunsTo prog ss s₀ .normal s₁) (hfr : Frame st.next N₁ s₀ s₁)
-    (h : DestRes prog st d ts s₁ N₂ Q) : DestRes prog st d (ss ++ ts) s₀ (N₁ + N₂) Q := by
+theorem DestResW.after {D : Nat → Prop} {st : St N} {d : Dest} {ss ts : List L.Stmt} {s₀ s₁ : L.St} {N₁ N₂ : Nat}
+    {Q : L.Mem → List L.Word → Prop} (hrun : RunsTo prog ss s₀ .normal s₁) (hfr : FrameW D st.next N₁ s₀ s₁)
+    (h : DestResW prog D st d ts s₁ N₂ Q) : DestResW prog D st d (ss ++ ts) s₀ (N₁ + N₂) Q := by
   cases d with
   | ret =>
     obtain ⟨s₂, ws, h₂, hm, ht, hq⟩ := h
@@ -92,12 +98,12 @@ theorem DestRes.after {st : St N} {d : Dest} {ss ts : List L.Stmt} {s₀ s₁ : 
       fun x hx hxl => (hout x hx hxl).trans (hfr.2.2 x hx), hq⟩
   | discard =>
     obtain ⟨s₂, h₂, hfr₂⟩ := h
-    exact ⟨s₂, RunsTo.append hrun h₂, Frame.trans hfr hfr₂ (Nat.le_refl _)⟩
+    exact ⟨s₂, RunsTo.append hrun h₂, FrameW.trans hfr hfr₂ (Nat.le_refl _)⟩
 
 omit [TypeNames N] [Repr N] in
-theorem DestRes.mono {st st' : St N} {d : Dest} {ss : List L.Stmt} {s₀ : L.St} {Nb : Nat}
-    {Q : L.Mem → List L.Word → Prop} (hst : st.next ≤ st'.next) (h : DestRes prog st' d ss s₀ Nb Q) :
-    DestRes prog st d ss s₀ Nb Q := by
+theorem DestResW.mono {D : Nat → Prop} {st st' : St N} {d : Dest} {ss : List L.Stmt} {s₀ : L.St} {Nb : Nat}
+    {Q : L.Mem → List L.Word → Prop} (hst : st.next ≤ st'.next) (h : DestResW prog D st' d ss s₀ Nb Q) :
+    DestResW prog D st d ss s₀ Nb Q := by
   cases d with
   | ret => exact h
   | locals ls =>
@@ -109,9 +115,9 @@ theorem DestRes.mono {st st' : St N} {d : Dest} {ss : List L.Stmt} {s₀ : L.St}
 
 omit [TypeNames N] [Repr N] in
 /-- A larger bound, a weaker relation -/
-theorem DestRes.weaken {st : St N} {d : Dest} {ss : List L.Stmt} {s₀ : L.St} {Nb Nb' : Nat}
+theorem DestResW.weaken {D : Nat → Prop} {st : St N} {d : Dest} {ss : List L.Stmt} {s₀ : L.St} {Nb Nb' : Nat}
     {Q Q' : L.Mem → List L.Word → Prop} (hN : Nb ≤ Nb') (hQ : ∀ m ws, Q m ws → Q' m ws)
-    (h : DestRes prog st d ss s₀ Nb Q) : DestRes prog st d ss s₀ Nb' Q' := by
+    (h : DestResW prog D st d ss s₀ Nb Q) : DestResW prog D st d ss s₀ Nb' Q' := by
   cases d with
   | ret =>
     obtain ⟨s₂, ws, h₂, hm, ht, hq⟩ := h
@@ -124,9 +130,9 @@ theorem DestRes.weaken {st : St N} {d : Dest} {ss : List L.Stmt} {s₀ : L.St} {
     exact ⟨s₂, h₂, hfr₂.1, by have := hfr₂.2.1; omega, hfr₂.2.2⟩
 
 omit [TypeNames N] [Repr N] in
-theorem DestRes.ite_true {st : St N} {d : Dest} {cnd : L.Cond} (hc : pureC cnd = true) {t e : List L.Stmt}
+theorem DestResW.ite_true {D : Nat → Prop} {st : St N} {d : Dest} {cnd : L.Cond} (hc : pureC cnd = true) {t e : List L.Stmt}
     {s₀ : L.St} {Nb : Nat} {Q : L.Mem → List L.Word → Prop} (hcv : cval s₀.loc cnd = true)
-    (h : DestRes prog st d t s₀ Nb Q) : DestRes prog st d [.ite cnd (seqOf t) (seqOf e)] s₀ Nb Q := by
+    (h : DestResW prog D st d t s₀ Nb Q) : DestResW prog D st d [.ite cnd (seqOf t) (seqOf e)] s₀ Nb Q := by
   cases d with
   | ret =>
     obtain ⟨s₂, ws, h₂, hm⟩ := h; exact ⟨s₂, ws, RunsTo.single (RunsTo.ite_true hc hcv h₂), hm⟩
@@ -136,9 +142,9 @@ theorem DestRes.ite_true {st : St N} {d : Dest} {cnd : L.Cond} (hc : pureC cnd =
   | discard => obtain ⟨s₂, h₂, hfr₂⟩ := h; exact ⟨s₂, RunsTo.single (RunsTo.ite_true hc hcv h₂), hfr₂⟩
 
 omit [TypeNames N] [Repr N] in
-theorem DestRes.ite_false {st : St N} {d : Dest} {cnd : L.Cond} (hc : pureC cnd = true) {t e : List L.Stmt}
+theorem DestResW.ite_false {D : Nat → Prop} {st : St N} {d : Dest} {cnd : L.Cond} (hc : pureC cnd = true) {t e : List L.Stmt}
     {s₀ : L.St} {Nb : Nat} {Q : L.Mem → List L.Word → Prop} (hcv : cval s₀.loc cnd = false)
-    (h : DestRes prog st d e s₀ Nb Q) : DestRes prog st d [.ite cnd (seqOf t) (seqOf e)] s₀ Nb Q := by
+    (h : DestResW prog D st d e s₀ Nb Q) : DestResW prog D st d [.ite cnd (seqOf t) (seqOf e)] s₀ Nb Q := by
   cases d with
   | ret =>
     obtain ⟨s₂, ws, h₂, hm⟩ := h; exact ⟨s₂, ws, RunsTo.single (RunsTo.ite_false hc hcv h₂), hm⟩
@@ -150,22 +156,22 @@ theorem DestRes.ite_false {st : St N} {d : Dest} {cnd : L.Cond} (hc : pureC cnd 
 omit [TypeNames N] [Repr N] in
 /-- `yield`: pure values which read the context or locals at or above the state go to the
 destination, the memory unchanged -/
-theorem yield_ok {ctx : Ctx} {st : St N} {l : Layout} {d : Dest} (hd : DestOK ctx st l d) (vals : List L.Expr)
+theorem yield_ok {D : Nat → Prop} {ctx : Ctx} {st : St N} {l : Layout} {d : Dest} (hd : DestOK ctx st l d) (vals : List L.Expr)
     (hi : Nat) (hp : vals.all pureE = true) (hr : ∀ e ∈ vals, readsIn ctx st.next hi e)
     (hlen : ∀ ls, d = .locals ls → vals.length = l.size) (s₀ : L.St) (hok : ArenaOK s₀.mem)
     (Q : L.Mem → List L.Word → Prop)
     (hq : Q s₀.mem (vals.map (pval s₀.loc))) :
-    DestRes prog st d (yield d vals) s₀ 0 Q := by
+    DestResW prog D st d (yield d vals) s₀ 0 Q := by
   cases d with
-  | ret => exact ⟨s₀, _, RunsTo.single ⟨1, exec_ret prog 0 vals hp s₀⟩, MemExt.refl hok, by omega, hq⟩
-  | discard => exact ⟨s₀, RunsTo.nil _ _, Frame.refl _ _ hok⟩
+  | ret => exact ⟨s₀, _, RunsTo.single ⟨1, exec_ret prog 0 vals hp s₀⟩, MemExtW.refl hok, by omega, hq⟩
+  | discard => exact ⟨s₀, RunsTo.nil _ _, FrameW.refl _ _ hok⟩
   | locals ls =>
     obtain ⟨hnd, hlsl, hls⟩ := hd
     obtain ⟨s₁, hrun, hm, hout, hmap⟩ := RunsTo.sets prog ls vals (by rw [hlsl, hlen ls rfl]) hnd hp s₀
       (fun loc hloc e he => pval_frame ctx st.next hi s₀.loc loc
         (fun ls' hls' x hx => hloc x (fun hxl => (hls x hxl).2 ls' hls' hx))
         (fun x hx1 _ => hloc x (fun hxl => by have := (hls x hxl).1; omega)) e (hr e he))
-    refine ⟨s₁, hrun, by rw [hm]; exact MemExt.refl hok, by rw [hm]; omega, fun x _ hxl => hout x hxl, ?_⟩
+    refine ⟨s₁, hrun, by rw [hm]; exact MemExtW.refl hok, by rw [hm]; omega, fun x _ hxl => hout x hxl, ?_⟩
     rw [hmap, hm]; exact hq
 
 /-! ## The callees of a statement -/
@@ -689,7 +695,7 @@ theorem StmtRes.ofRun {Γ : List (Ty N)} {τ : Ty N} {st st' : St N} {ctx : Ctx}
   obtain ⟨Nb, hrun⟩ := hrun env v hv
   refine ⟨Nb, fun s₀ hc hfree => ?_⟩
   obtain ⟨s₁, hrun₁, hfr, hw⟩ := hrun s₀ hc hfree
-  have := DestRes.after prog hrun₁ hfr (yield_ok prog hd vals _ hp hr
+  have := DestResW.after prog hrun₁ hfr (yield_ok prog hd vals _ hp hr
     (fun ls hls => by rw [← List.length_map (f := pval s₁.loc)]; exact hlen ls hls _ _ _ hw) s₁ hfr.1.ok
     (fun m ws => Rep (W₀.instW R C) m l τ.value v ws) hw)
   rw [Nat.add_zero] at this
@@ -803,12 +809,12 @@ theorem exec_brk (p : L.Prog) (n : Nat) (s : L.St) : (L.exec p (n + 1) .brk).run
 
 omit [TypeNames N] [Repr N] [DecidableEq N] in
 /-- An iteration of the loop which continues: the body, the update, then the loop again -/
-theorem DestRes.while_cont_iter {st : St N} {d : Dest} {c cnd : L.Cond} (hc : pureC c = true) (hcnd : pureC cnd = true)
+theorem DestResW.while_cont_iter {D : Nat → Prop} {st : St N} {d : Dest} {c cnd : L.Cond} (hc : pureC c = true) (hcnd : pureC cnd = true)
     {sb upd dn : List L.Stmt} {s₀ s₁ s₂ : L.St} {N₁ N₂ : Nat} {Q : L.Mem → List L.Word → Prop}
     (hcv : cval s₀.loc c = true) (hsb : RunsTo prog sb s₀ .normal s₁) (hcf : cval s₁.loc cnd = true)
-    (hupd : RunsTo prog upd s₁ .normal s₂) (hfr : Frame st.next N₁ s₀ s₂)
-    (h : DestRes prog st d [.while c (seqOf (sb ++ [.ite cnd (seqOf upd) (seqOf dn)]))] s₂ N₂ Q) :
-    DestRes prog st d [.while c (seqOf (sb ++ [.ite cnd (seqOf upd) (seqOf dn)]))] s₀ (N₁ + N₂) Q := by
+    (hupd : RunsTo prog upd s₁ .normal s₂) (hfr : FrameW D st.next N₁ s₀ s₂)
+    (h : DestResW prog D st d [.while c (seqOf (sb ++ [.ite cnd (seqOf upd) (seqOf dn)]))] s₂ N₂ Q) :
+    DestResW prog D st d [.while c (seqOf (sb ++ [.ite cnd (seqOf upd) (seqOf dn)]))] s₀ (N₁ + N₂) Q := by
   have hbody : RunsTo prog (sb ++ [.ite cnd (seqOf upd) (seqOf dn)]) s₀ .normal s₂ :=
     RunsTo.append hsb (RunsTo.single (RunsTo.ite_true hcnd hcf hupd))
   cases d with
@@ -821,15 +827,15 @@ theorem DestRes.while_cont_iter {st : St N} {d : Dest} {c cnd : L.Cond} (hc : pu
       fun y hy hyl => (hout y hy hyl).trans (hfr.2.2 y hy), hq⟩
   | discard =>
     obtain ⟨s₃, h₃, hfr₃⟩ := h
-    exact ⟨s₃, RunsTo.while_cont hc hcv hbody h₃, Frame.trans hfr hfr₃ (Nat.le_refl _)⟩
+    exact ⟨s₃, RunsTo.while_cont hc hcv hbody h₃, FrameW.trans hfr hfr₃ (Nat.le_refl _)⟩
 
 omit [TypeNames N] [Repr N] [DecidableEq N] in
 /-- The last iteration of the loop: the body, then the value to the destination and `break` -/
-theorem DestRes.while_done {st : St N} {d : Dest} {c cnd : L.Cond} (hc : pureC c = true) (hcnd : pureC cnd = true)
+theorem DestResW.while_done {D : Nat → Prop} {st : St N} {d : Dest} {c cnd : L.Cond} (hc : pureC c = true) (hcnd : pureC cnd = true)
     {sb upd dn : List L.Stmt} {s₀ s₁ : L.St} {N₁ N₂ : Nat} {Q : L.Mem → List L.Word → Prop}
     (hcv : cval s₀.loc c = true) (hsb : RunsTo prog sb s₀ .normal s₁) (hcf : cval s₁.loc cnd = false)
-    (hfr : Frame st.next N₁ s₀ s₁) (h : DestRes prog st d dn s₁ N₂ Q) :
-    DestRes prog st d [.while c (seqOf (sb ++ [.ite cnd (seqOf upd) (seqOf (dn ++ [.brk]))]))] s₀ (N₁ + N₂) Q := by
+    (hfr : FrameW D st.next N₁ s₀ s₁) (h : DestResW prog D st d dn s₁ N₂ Q) :
+    DestResW prog D st d [.while c (seqOf (sb ++ [.ite cnd (seqOf upd) (seqOf (dn ++ [.brk]))]))] s₀ (N₁ + N₂) Q := by
   cases d with
   | ret =>
     obtain ⟨s₂, ws, h₂, hm, ht, hq⟩ := h
@@ -848,7 +854,7 @@ theorem DestRes.while_done {st : St N} {d : Dest} {c cnd : L.Cond} (hc : pureC c
     have hbody : RunsTo prog (sb ++ [.ite cnd (seqOf upd) (seqOf (dn ++ [.brk]))]) s₀ .brk s₂ :=
       RunsTo.append hsb (RunsTo.single (RunsTo.ite_false hcnd hcf
         (RunsTo.append h₂ (RunsTo.single ⟨1, exec_brk prog 0 s₂⟩))))
-    exact ⟨s₂, RunsTo.while_brk hc hcv hbody, Frame.trans hfr hfr₂ (Nat.le_refl _)⟩
+    exact ⟨s₂, RunsTo.while_brk hc hcv hbody, FrameW.trans hfr hfr₂ (Nat.le_refl _)⟩
 
 omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
 /-- The layout of a `ControlFlow` -/
@@ -951,7 +957,7 @@ theorem loop_run {Γ : List (Ty N)} {α β : Ty N} {Δ : List (Ty N)} {st st₁ 
     have hfr₂ : Frame st.next NB s₀ s₂ := ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun y hy =>
       (hout₂ y (fun hyl => by have := (hstlr y hyl).1; omega)).trans (hfr₁.2.2 y hy)⟩
     have hc₂ : CtxRel (W₀.instW R C) st.resolve ctx env s₂ := CtxRel_frame W₀ R C hW hctxb hfr₂ hc
-    refine DestRes.while_cont_iter prog rfl rfl (hcv₀ s₀) hrun₁ ?_ hrun₂ hfr₂
+    refine DestResW.while_cont_iter prog rfl rfl (hcv₀ s₀) hrun₁ ?_ hrun₂ hfr₂
       (hR s₂ hc₂ (by have := hfr₂.free_le; omega) hstl₂)
     simp only [cval, pval, L.Cmp.eval, word]
     rw [show (c₀ :: cf').head! = c₀ from rfl, hc₀v]
@@ -986,7 +992,7 @@ theorem loop_run {Γ : List (Ty N)} {α β : Ty N} {Δ : List (Ty N)} {st st₁ 
         simpa [vars] using this
       · rw [vars_map_pval, hdrop]; exact hwb
     rw [show 1 + la.size = la.size + 1 by omega, List.drop_succ_cons, ← Nat.add_zero NB]
-    refine DestRes.while_done prog rfl rfl (hcv₀ s₀) hrun₁ ?_ hfr₁ hy
+    refine DestResW.while_done prog rfl rfl (hcv₀ s₀) hrun₁ ?_ hfr₁ hy
     simp only [cval, pval, L.Cmp.eval, word]
     rw [show (c₀ :: cf').head! = c₀ from rfl, hc₀v]
     decide
@@ -1756,7 +1762,7 @@ theorem switch_case {n : Nat} (ihb : BranchesP (F := F) (G := G) W₀ R C prog n
     (hout₂ x (fun hxl => by have := (hrange x hxl).1; have := hsA.1; omega)).trans (hfr₁.2.2 x hx)⟩
   have hc₂ : CtxRel (W₀.instW R C) st₁.resolve ctx env s₂ := by
     rw [hst₁'.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₂ hc
-  refine DestRes.after prog (RunsTo.append hrun₁ hrun₂) hfr₂ (DestRes.mono prog hst₁'.1 ?_)
+  refine DestResW.after prog (RunsTo.append hrun₁ hrun₂) hfr₂ (DestResW.mono prog hst₁'.1 ?_)
   -- the words of the scrutinee, in its locals
   simp only [Rel] at hw₁
   rw [← hmap₂, ← hm₂] at hw₁
@@ -1904,7 +1910,7 @@ theorem loop_case {n : Nat} (ih : StmtP (F := F) (G := G) W₀ R C prog n) {st :
   have hc₂ : CtxRel (W₀.instW R C) st.resolve ctx env s₂ := CtxRel_frame W₀ R C hW hctxb hfr₂ hc
   have hstl₂ : Rep (W₀.instW R C) s₂.mem la α (init.denote env) (stl.map s₂.loc) := by
     rw [hmap₂, hm₂]; exact hw₁
-  exact DestRes.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
+  exact DestResW.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
     (hloop s₂ hc₂ (by have := hfr₂.free_le; omega) hstl₂)
 
 /-! ### The primitives of the statements
@@ -3646,8 +3652,8 @@ theorem borrow_finish {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) 
     · exact (bindPat_ctx W₀ R C (hst₃'.res hres)).1 p ls vs hvs hpα lα (by rw [hst₃'.2.1]; exact hlα) xr s₂
         hfr₂.1.ok hrep₂
     · rw [hst₃'.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₂ hc
-  exact DestRes.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
-    (DestRes.mono prog hst₃'.1 (hK' s₂ hc₂ (by have := hfr₂.free_le; omega)))
+  exact DestResW.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
+    (DestResW.mono prog hst₃'.1 (hK' s₂ hc₂ (by have := hfr₂.free_le; omega)))
 
 include hplat hW hal in
 theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {st : St N}
@@ -4359,8 +4365,8 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                       rw [hmap₂, hm₂]; exact hw₁
                     · rw [hst₁'.2.1]
                       exact CtxRel_frame W₀ R C hW hctxb hfr₂ hc
-                  exact DestRes.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
-                    (DestRes.mono prog hst₁'.1 (hK' s₂ hc₂ (by have := hfr₂.free_le; omega)))
+                  exact DestResW.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
+                    (DestResW.mono prog hst₁'.1 (hK' s₂ hc₂ (by have := hfr₂.free_le; omega)))
       | letStmt s p k =>
           rename_i α Δ hα
           simp only [Stmt.std] at hstd
@@ -4427,8 +4433,8 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                       exact (Rep_ofValue _ _ _ hα x _).mpr hmap₁
                     · rw [hst₂.2.1]
                       exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc
-                  exact DestRes.after prog hrun₁ hfr₁
-                    (DestRes.mono prog hst₂.1 (hK' s₁ hc₂ (by have := hfr₁.free_le; omega)))
+                  exact DestResW.after prog hrun₁ hfr₁
+                    (DestResW.mono prog hst₂.1 (hK' s₁ hc₂ (by have := hfr₁.free_le; omega)))
       | bindStmt s p k =>
           rename_i α τ' Δ
           simp only [Stmt.std] at hstd
@@ -4492,8 +4498,8 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                         x s₁ hm₁.ok hmap₁
                     · rw [hst₂.2.1]
                       exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc
-                  exact DestRes.after prog hrun₁ hfr₁
-                    (DestRes.mono prog hst₂.1 (hK' s₁ hc₂ (by have := hfr₁.free_le; omega)))
+                  exact DestResW.after prog hrun₁ hfr₁
+                    (DestResW.mono prog hst₂.1 (hK' s₁ hc₂ (by have := hfr₁.free_le; omega)))
       | call f targs cargs inputs τ' h₁ h₂ args =>
           cases f with
           | prim p =>
@@ -4627,17 +4633,17 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                   obtain ⟨NT, hT'⟩ := hT.2 env v hv
                   refine ⟨NC + NT, fun s₀ hc hfree => ?_⟩
                   obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC s₀ hc (by omega)
-                  refine DestRes.after prog hrun₁ hfr₁ ?_
-                  refine DestRes.ite_true prog hpC (by rw [hcv]; exact @decide_eq_true _ (c.denote env).dec hp) ?_
-                  exact DestRes.mono prog hsC.1 (hT' s₁ (by rw [hsC.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
+                  refine DestResW.after prog hrun₁ hfr₁ ?_
+                  refine DestResW.ite_true prog hpC (by rw [hcv]; exact @decide_eq_true _ (c.denote env).dec hp) ?_
+                  exact DestResW.mono prog hsC.1 (hT' s₁ (by rw [hsC.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
                     (by have := hfr₁.free_le; omega))
                 · rw [ite_eq_right_of_eq_false _ _ (eq_false hp)] at hv
                   obtain ⟨NE, hE'⟩ := hE.2 env v hv
                   refine ⟨NC + NE, fun s₀ hc hfree => ?_⟩
                   obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC s₀ hc (by omega)
-                  refine DestRes.after prog hrun₁ hfr₁ ?_
-                  refine DestRes.ite_false prog hpC (by rw [hcv]; exact @decide_eq_false _ (c.denote env).dec hp) ?_
-                  exact DestRes.mono prog hst₂.1 (hE' s₁ (by rw [hst₂.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
+                  refine DestResW.after prog hrun₁ hfr₁ ?_
+                  refine DestResW.ite_false prog hpC (by rw [hcv]; exact @decide_eq_false _ (c.denote env).dec hp) ?_
+                  exact DestResW.mono prog hst₂.1 (hE' s₁ (by rw [hst₂.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
                     (by have := hfr₁.free_le; omega))
       | switch T targs cargs shape hs scrut brs =>
           rename_i inst
@@ -4704,7 +4710,7 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                   exact hv
                 obtain ⟨Nb, hbr⟩ := hbranch xs₀ env v hv'
                 refine ⟨Nb, fun s₀ hc hfree htagv hlen hcf => ?_⟩
-                refine DestRes.ite_true prog rfl ?_ (hbr s₀ hc hfree hlen hcf)
+                refine DestResW.ite_true prog rfl ?_ (hbr s₀ hc hfree hlen hcf)
                 simp only [cval, pval, L.Cmp.eval, htagv htag, word, Nat.add_zero, beq_self_eq_true]
               | succ k =>
                 simp only [SBranches.execU, Alts.getV] at hv
@@ -4714,7 +4720,7 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                 have := hrest' s₀ (by rw [hB.1.2.1]; exact hc) hfree
                   (fun ht => by rw [htagv ht]; congr 1; omega) (by rw [show i + 1 + k = i + (k + 1) by omega]; exact hlen)
                   (by rw [hB.1.2.1, show i + 1 + k = i + (k + 1) by omega]; exact hcf)
-                refine DestRes.ite_false prog rfl ?_ (DestRes.mono prog hB.1.1 this)
+                refine DestResW.ite_false prog rfl ?_ (DestResW.mono prog hB.1.1 this)
                 simp only [cval, pval, L.Cmp.eval, htagv htag, word, beq_eq_false_iff_ne, ne_eq]
                 intro heq
                 have h1 := congrArg UInt64.toNat heq

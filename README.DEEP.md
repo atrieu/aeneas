@@ -41,7 +41,7 @@
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
    an arena (a bump allocator, value semantics by copying). The proofs
-   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Expr,Ops,Stmt,Crate}.lean`, ≈ 15,400 lines, no
+   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Expr,Ops,Stmt,Crate}.lean`, ≈ 15,700 lines, no
    `sorry`) give `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if
    `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
    some fuel runs the L function `f` on words representing `args` to words representing

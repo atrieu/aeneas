@@ -192,6 +192,24 @@ theorem CtxRel_frame {ctx : Ctx} {n Nb : Nat} (hctx : CtxBelow ctx n) {s₀ s₁
   rw [this]
   exact Rep_mono (instW_mono W₀ hW R C) hfr.1 hw
 
+/-- The context relation survives a frame with a write set which avoids footprints of
+the representations of its variables (phase L.5) -/
+theorem CtxRel_frameW {D : Nat → Prop} {ctx : Ctx} {n Nb : Nat} (hctx : CtxBelow ctx n) {s₀ s₁ : L.St}
+    (hfr : FrameW D n Nb s₀ s₁) {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {resolve : Ty N → Ty N}
+    (hfp : ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), layout resolve τ = .ok l →
+      ∃ ls S, ctx[v.toNat]? = some ls ∧ Fp (W₀.instW R C) s₀.mem l τ (v.get env) (ls.map s₀.loc) S ∧
+        ∀ a, D a → ¬ S a) :
+    CtxRel (W₀.instW R C) resolve ctx env s₁ := by
+  refine ⟨hfr.1.ok, fun τ v l hl => ?_⟩
+  obtain ⟨ls, S, hls, hw, hD⟩ := hfp τ v l hl
+  refine ⟨ls, hls, ?_⟩
+  have : ls.map s₁.loc = ls.map s₀.loc := by
+    apply List.map_congr_left
+    intro x hx
+    exact hfr.2.2 x (hctx ls (List.mem_of_getElem? hls) x hx)
+  rw [this]
+  exact hw D s₁.mem hfr.1 hD
+
 /-- What the compilation of an expression establishes: the state grew, the values are
 pure and read the context or the fresh locals, and, for every environment, an arena
 bound `Nb` such that from any state related to the environment with `Nb` free words, the

@@ -168,34 +168,66 @@ theorem cval_of_frame {ctx : Ctx} {lo hi n : Nat} (hctx : CtxBelow ctx n) (hhi :
 
 /-! ## Frames and runs -/
 
-/-- The frame of a run: the memory extended (`MemExt`) by at most `N` words of the arena,
-the locals below `n` unchanged -/
-def Frame (n N : Nat) (s₀ s₁ : L.St) : Prop :=
-  MemExt s₀.mem s₁.mem ∧ top s₁.mem ≤ top s₀.mem + N ∧ ∀ x, x < n → s₁.loc x = s₀.loc x
+/-- The frame of a run with the write set `D`: the memory extended except on `D`
+(`MemExtW`) by at most `N` words of the arena, the locals below `n` unchanged -/
+def FrameW (D : Nat → Prop) (n N : Nat) (s₀ s₁ : L.St) : Prop :=
+  MemExtW D s₀.mem s₁.mem ∧ top s₁.mem ≤ top s₀.mem + N ∧ ∀ x, x < n → s₁.loc x = s₀.loc x
 
-theorem Frame.refl (n : Nat) (s : L.St) (h : ArenaOK s.mem) : Frame n 0 s s :=
-  ⟨MemExt.refl h, Nat.le_refl _, fun _ _ => rfl⟩
+/-- The frame of a run which writes nothing below the old `TOP` (the empty write set) -/
+abbrev Frame (n N : Nat) (s₀ s₁ : L.St) : Prop := FrameW (fun _ => False) n N s₀ s₁
 
-theorem Frame.trans {n m N₁ N₂ : Nat} {s₀ s₁ s₂ : L.St} (h₁ : Frame n N₁ s₀ s₁) (h₂ : Frame m N₂ s₁ s₂)
-    (hnm : n ≤ m) : Frame n (N₁ + N₂) s₀ s₂ :=
+section
+variable {D : Nat → Prop}
+
+theorem FrameW.refl (n : Nat) (s : L.St) (h : ArenaOK s.mem) : FrameW D n 0 s s :=
+  ⟨MemExtW.refl h, Nat.le_refl _, fun _ _ => rfl⟩
+
+theorem FrameW.trans {n m N₁ N₂ : Nat} {s₀ s₁ s₂ : L.St} (h₁ : FrameW D n N₁ s₀ s₁) (h₂ : FrameW D m N₂ s₁ s₂)
+    (hnm : n ≤ m) : FrameW D n (N₁ + N₂) s₀ s₂ :=
   ⟨h₁.1.trans h₂.1, by have := h₁.2.1; have := h₂.2.1; omega,
    fun x hx => (h₂.2.2 x (by omega)).trans (h₁.2.2 x hx)⟩
 
-theorem Frame.mono_N {n N N' : Nat} {s₀ s₁ : L.St} (h : Frame n N s₀ s₁) (hN : N ≤ N') : Frame n N' s₀ s₁ :=
+theorem FrameW.mono_N {n N N' : Nat} {s₀ s₁ : L.St} (h : FrameW D n N s₀ s₁) (hN : N ≤ N') :
+    FrameW D n N' s₀ s₁ :=
   ⟨h.1, by have := h.2.1; omega, h.2.2⟩
 
-theorem Frame.mono {n N n' : Nat} {s₀ s₁ : L.St} (h : Frame n N s₀ s₁) (hn : n' ≤ n) : Frame n' N s₀ s₁ :=
+theorem FrameW.mono {n N n' : Nat} {s₀ s₁ : L.St} (h : FrameW D n N s₀ s₁) (hn : n' ≤ n) : FrameW D n' N s₀ s₁ :=
   ⟨h.1, h.2.1, fun x hx => h.2.2 x (by omega)⟩
 
+/-- A larger write set -/
+theorem FrameW.mono_W {D' : Nat → Prop} {n N : Nat} {s₀ s₁ : L.St} (h : FrameW D n N s₀ s₁)
+    (hD : ∀ a, D a → D' a) : FrameW D' n N s₀ s₁ :=
+  ⟨h.1.mono hD, h.2.1, h.2.2⟩
+
 /-- A run which changes only locals -/
-theorem Frame.ofLoc {n : Nat} {s₀ s₁ : L.St} (hm : s₁.mem = s₀.mem) (h : ArenaOK s₀.mem)
-    (hl : ∀ x, x < n → s₁.loc x = s₀.loc x) : Frame n 0 s₀ s₁ :=
-  ⟨by rw [hm]; exact MemExt.refl h, by rw [hm]; exact Nat.le_refl _, hl⟩
+theorem FrameW.ofLoc {n : Nat} {s₀ s₁ : L.St} (hm : s₁.mem = s₀.mem) (h : ArenaOK s₀.mem)
+    (hl : ∀ x, x < n → s₁.loc x = s₀.loc x) : FrameW D n 0 s₀ s₁ :=
+  ⟨by rw [hm]; exact MemExtW.refl h, by rw [hm]; exact Nat.le_refl _, hl⟩
 
 /-- The free words after a frame: at least the free words before, less the bound -/
-theorem Frame.free_le {n N : Nat} {s₀ s₁ : L.St} (h : Frame n N s₀ s₁) : free s₀.mem ≤ free s₁.mem + N := by
+theorem FrameW.free_le {n N : Nat} {s₀ s₁ : L.St} (h : FrameW D n N s₀ s₁) : free s₀.mem ≤ free s₁.mem + N := by
   have := h.1.size; have := h.2.1; unfold free; omega
 
+end
+
+/-! The same on the empty write set -/
+
+theorem Frame.refl (n : Nat) (s : L.St) (h : ArenaOK s.mem) : Frame n 0 s s := FrameW.refl n s h
+
+theorem Frame.trans {n m N₁ N₂ : Nat} {s₀ s₁ s₂ : L.St} (h₁ : Frame n N₁ s₀ s₁) (h₂ : Frame m N₂ s₁ s₂)
+    (hnm : n ≤ m) : Frame n (N₁ + N₂) s₀ s₂ := FrameW.trans h₁ h₂ hnm
+
+theorem Frame.mono_N {n N N' : Nat} {s₀ s₁ : L.St} (h : Frame n N s₀ s₁) (hN : N ≤ N') : Frame n N' s₀ s₁ :=
+  FrameW.mono_N h hN
+
+theorem Frame.mono {n N n' : Nat} {s₀ s₁ : L.St} (h : Frame n N s₀ s₁) (hn : n' ≤ n) : Frame n' N s₀ s₁ :=
+  FrameW.mono h hn
+
+theorem Frame.ofLoc {n : Nat} {s₀ s₁ : L.St} (hm : s₁.mem = s₀.mem) (h : ArenaOK s₀.mem)
+    (hl : ∀ x, x < n → s₁.loc x = s₀.loc x) : Frame n 0 s₀ s₁ := FrameW.ofLoc hm h hl
+
+theorem Frame.free_le {n N : Nat} {s₀ s₁ : L.St} (h : Frame n N s₀ s₁) : free s₀.mem ≤ free s₁.mem + N :=
+  FrameW.free_le h
 
 /-- A run of the statements with some fuel, ending with the signal `sig` -/
 def RunsTo (p : L.Prog) (ss : List L.Stmt) (s₀ : L.St) (sig : L.Sig) (s₁ : L.St) : Prop :=
@@ -584,7 +616,7 @@ theorem MemExt.of_writeAbove {m₀ m₁ m₂ : L.Mem} (h₁ : MemExt m₀ m₁) 
    fun g hg => by rw [h₂.glob]; exact h₁.glob g hg, h₂.size.trans h₁.size,
    by rw [h₂.top_eq]; exact h₁.le_top,
    ⟨by rw [h₂.top_eq, h₂.size]; exact h₁.ok.1, by rw [h₂.size]; exact h₁.ok.2⟩,
-   fun i hi => (h₂.below i hi).trans (h₁.below i hi)⟩
+   fun i hi hw => (h₂.below i hi).trans (h₁.below i hi hw)⟩
 
 /-- The allocation: `TOP` moved past the block -/
 theorem MemExt.alloc (m : L.Mem) (hok : ArenaOK m) (n : L.Word) (hn : n.toNat ≤ free m) :
@@ -594,7 +626,7 @@ theorem MemExt.alloc (m : L.Mem) (hok : ArenaOK m) (n : L.Word) (hn : n.toNat �
     show ((m.glob TOP).toNat + n.toNat) % 2 ^ 64 = (m.glob TOP).toNat + n.toNat
     exact Nat.mod_eq_of_lt (by unfold top at h1 hn; omega)
   have h1 := hok.1; have h2 := hok.2; unfold free at hn
-  refine ⟨rfl, fun _ _ => rfl, fun g hg => glob_setG_ne m TOP g _ hg, rfl, ?_, ?_, fun _ _ => rfl⟩
+  refine ⟨rfl, fun _ _ => rfl, fun g hg => glob_setG_ne m TOP g _ hg, rfl, ?_, ?_, fun _ _ _ => rfl⟩
   · rw [top_setG, hsum]; omega
   · refine ⟨?_, ?_⟩
     · rw [top_setG, hsum, heap_setG]; omega
@@ -924,6 +956,27 @@ theorem exec_storeWords (p : L.Prog) (base i : L.Expr) (hb : pureE base = true) 
   refine ⟨m', ?_, by simpa using hw, by simpa [hlen] using hwords, fun j hj => habove j (by omega)⟩
   simp only [storeWords, List.range_eq_range', hlen] at hrun ⊢
   exact hrun
+
+/-- A write at or above `lo` and below `lo + k` extends the memory with the write set
+`[lo, lo + k)` (a store in place, phase L.5) -/
+theorem MemExtW.of_write {lo k : Nat} {m m' : L.Mem} (hok : ArenaOK m) (hw : WriteAbove lo m m')
+    (habove : ∀ j, lo + k ≤ j → (heap m')[j]? = (heap m)[j]?) : MemExtW (blockAt lo k) m m' :=
+  ⟨hw.bytes, hw.words, fun _ _ => by rw [hw.glob], hw.size, by rw [hw.top_eq],
+   ⟨by rw [hw.top_eq, hw.size]; exact hok.1, by rw [hw.size]; exact hok.2⟩,
+   fun i _ hi => if h : i < lo then hw.below i h else habove i (by simp only [blockAt] at hi; omega)⟩
+
+/-- The stores of the `k` words of an element in place (`storeWords` into a block below
+`TOP`, phase L.5): the memory changes only on the slot of the element, which holds the
+values -/
+theorem exec_storeIn (p : L.Prog) (base i : L.Expr) (hb : pureE base = true) (hi : pureE i = true) (k : Nat)
+    (hk : k < 2 ^ 64) (vs : List L.Expr) (hvs : vs.all pureE = true) (hlen : vs.length = k) (s : L.St) (off idx : Nat)
+    (hoff : pval s.loc base = UInt64.ofNat off) (hidx : pval s.loc i = UInt64.ofNat idx) (hidx' : idx < 2 ^ 64)
+    (hbound : off + idx * k + k ≤ top s.mem) (hok : ArenaOK s.mem) :
+    ∃ m', RunsTo p (storeWords base i k vs) s .normal { mem := m', loc := s.loc } ∧
+      MemExtW (blockAt (off + idx * k) k) s.mem m' ∧ heapWords m' (off + idx * k) k = vs.map (pval s.loc) := by
+  obtain ⟨m', hrun, hw, hwords, habove⟩ := exec_storeWords p base i hb hi k hk vs hvs hlen s off idx hoff hidx hidx'
+    (by have := hok.1; omega) hok.2
+  exact ⟨m', hrun, MemExtW.of_write hok hw habove, hwords⟩
 
 /-- The stores of `cnt` chunks of `k` words into the block at `off` held by the local `o`:
 the block holds the chunks, the memory below it unchanged -/
