@@ -277,6 +277,92 @@ theorem Rep_set_vec (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (v : alloc
     rw [hothers j hj' (Ne.symm hij)]
     exact hel j hj'
 
+/-! ### The stores in place (phase L.5) -/
+
+/-- The elements of a block after a store in place of `x` at the index `i`: the memory
+changed only on the slot `i`, which holds the words of `x`; the footprints of the other
+elements and of `x` avoid the slot -/
+theorem elems_set_in {W : WEnv N} {le : Layout} {τ : Ty N} {m m' : L.Mem} {S : Nat → Prop}
+    (xs : List (τ.denote W.env)) (off i : Nat) (hoff : off + xs.length * le.size ≤ top m)
+    (hel : ∀ (j : Nat) (hj : j < xs.length), j ≠ i → Fp W m le τ xs[j] (heapWords m (off + j * le.size) le.size) S)
+    (x : τ.denote W.env) (wx : List L.Word) (hx : Fp W m le τ x wx S)
+    (hS : ∀ a, S a → ¬ blockAt (off + i * le.size) le.size a)
+    (hm : MemExtW (blockAt (off + i * le.size) le.size) m m') (hw : heapWords m' (off + i * le.size) le.size = wx) :
+    ∀ (j : Nat) (hj : j < (xs.set i x).length),
+      Rep W m' le τ (xs.set i x)[j] (heapWords m' (off + j * le.size) le.size) := by
+  intro j hj
+  have hj' : j < xs.length := by simpa using hj
+  simp only [List.getElem_set]
+  by_cases hij : i = j
+  · subst hij; simp only [↓reduceIte]; rw [hw]
+    exact hx _ m' hm (fun a ha hs => hS a hs ha)
+  · simp only [hij, ↓reduceIte]
+    have hle : (j + 1) * le.size ≤ xs.length * le.size := Nat.mul_le_mul_right _ hj'
+    rw [Nat.succ_mul] at hle
+    have hdis : ∀ a, off + j * le.size ≤ a → a < off + j * le.size + le.size →
+        ¬ blockAt (off + i * le.size) le.size a := by
+      intro a h1 h2 ⟨h3, h4⟩
+      rcases Nat.lt_or_gt_of_ne hij with h | h
+      · have : (i + 1) * le.size ≤ j * le.size := Nat.mul_le_mul_right _ h
+        rw [Nat.succ_mul] at this; omega
+      · have : (j + 1) * le.size ≤ i * le.size := Nat.mul_le_mul_right _ h
+        rw [Nat.succ_mul] at this; omega
+    rw [heapWords_extW hm (by omega) hdis]
+    exact hel j hj' (Ne.symm hij) _ m' hm (fun a ha hs => hS a hs ha)
+
+/-- The store in place at an index of an array (the update or the setter of a borrow,
+applied): the block of the array holds the value at the index -/
+theorem Rep_set_array_in (W : WEnv N) (m m' : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (v : (Ty.array T K).denote W.env) (i : Usize) (off : Nat) (hlen : (Std.Array.val v).length = n)
+    (hoff : off + n * le.size ≤ top m) {S : Nat → Prop}
+    (hel : ∀ (j : Nat) (hj : j < (Std.Array.val v).length), j ≠ i.val →
+      Fp W m le T (Std.Array.val v)[j] (heapWords m (off + j * le.size) le.size) S)
+    (x : T.denote W.env) (wx : List L.Word) (hx : Fp W m le T x wx S)
+    (hS : ∀ a, S a → ¬ blockAt (off + i.val * le.size) le.size a)
+    (hm : MemExtW (blockAt (off + i.val * le.size) le.size) m m')
+    (hw : heapWords m' (off + i.val * le.size) le.size = wx) :
+    Rep W m' (.block le n) (.array T K) (Std.Array.set v i x) [UInt64.ofNat off] := by
+  rw [Rep_block]
+  refine ⟨off, rfl, by simp [Std.Array.set_val_eq, hlen], Nat.le_trans hoff hm.le_top, fun j hj => ?_⟩
+  have hj' : j < ((Std.Array.val v).set i.val x).length := by simpa [Std.Array.set_val_eq] using hj
+  have h := elems_set_in _ off i.val (by rw [hlen]; exact hoff) hel x wx hx hS hm hw j hj'
+  simp only [Std.Array.set_val_eq]; exact h
+
+/-- The store in place at an index of a slice -/
+theorem Rep_set_slice_in (W : WEnv N) (m m' : L.Mem) (le : Layout) (T : Ty N) (v : Slice (T.denote W.env))
+    (i : Usize) (off : Nat) (hoff : off + (Slice.val v).length * le.size ≤ top m) {S : Nat → Prop}
+    (hel : ∀ (j : Nat) (hj : j < (Slice.val v).length), j ≠ i.val →
+      Fp W m le T (Slice.val v)[j] (heapWords m (off + j * le.size) le.size) S)
+    (x : T.denote W.env) (wx : List L.Word) (hx : Fp W m le T x wx S)
+    (hS : ∀ a, S a → ¬ blockAt (off + i.val * le.size) le.size a)
+    (hm : MemExtW (blockAt (off + i.val * le.size) le.size) m m')
+    (hw : heapWords m' (off + i.val * le.size) le.size = wx) :
+    Rep W m' (.slice le) (.slice T) (Slice.set v i x) [UInt64.ofNat off, UInt64.ofNat (Slice.val v).length] := by
+  rw [Rep_slice]
+  refine ⟨off, by simp [Slice.set_val_eq], by simpa [Slice.set_val_eq] using Nat.le_trans hoff hm.le_top,
+    fun j hj => ?_⟩
+  have hj' : j < ((Slice.val v).set i.val x).length := by simpa [Slice.set_val_eq] using hj
+  have h := elems_set_in _ off i.val hoff hel x wx hx hS hm hw j hj'
+  simp only [Slice.set_val_eq]; exact h
+
+/-- The store in place at an index of a vector -/
+theorem Rep_set_vec_in (W : WEnv N) (m m' : L.Mem) (le : Layout) (T : Ty N) (v : alloc.vec.Vec (T.denote W.env))
+    (i : Usize) (off : Nat) (hoff : off + (alloc.vec.Vec.val v).length * le.size ≤ top m) {S : Nat → Prop}
+    (hel : ∀ (j : Nat) (hj : j < (alloc.vec.Vec.val v).length), j ≠ i.val →
+      Fp W m le T (alloc.vec.Vec.val v)[j] (heapWords m (off + j * le.size) le.size) S)
+    (x : T.denote W.env) (wx : List L.Word) (hx : Fp W m le T x wx S)
+    (hS : ∀ a, S a → ¬ blockAt (off + i.val * le.size) le.size a)
+    (hm : MemExtW (blockAt (off + i.val * le.size) le.size) m m')
+    (hw : heapWords m' (off + i.val * le.size) le.size = wx) :
+    Rep W m' (.slice le) (.adt (.builtin .vec) [T] []) (alloc.vec.Vec.set v i x)
+      [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val v).length] := by
+  rw [Rep_vec]
+  refine ⟨off, by simp [alloc.vec.Vec.set_val_eq],
+    by simpa [alloc.vec.Vec.set_val_eq] using Nat.le_trans hoff hm.le_top, fun j hj => ?_⟩
+  have hj' : j < ((alloc.vec.Vec.val v).set i.val x).length := by simpa [alloc.vec.Vec.set_val_eq] using hj
+  have h := elems_set_in _ off i.val hoff hel x wx hx hS hm hw j hj'
+  simp only [alloc.vec.Vec.set_val_eq]; exact h
+
 /-- A vector with a value pushed: a fresh block holding the elements of the vector and the
 value after them -/
 theorem Rep_vec_push (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (v r : alloc.vec.Vec (T.denote W.env))

@@ -550,7 +550,10 @@ instance as the compiler substitutes them), and proves the lemmas on it: the
 representation at an instance is the representation of the substituted descriptor at the
 base (`Rep_subst`, for plain descriptors), it is preserved by an extension of the memory
 (`Rep_mono`, `MemExt`: the same outside the arena, the arena grown, nothing below its old
-top written), the words have the size of the layout (`Rep_length`).
+top written), the words have the size of the layout (`Rep_length`). For the stores in
+place (phase L.5, in progress), `MemExtW D` allows writes below the old top on the write
+set `D` (`MemExt` is the empty one), and a footprint `Fp … S` of a representation is a set
+`S` such that every extension that writes outside `S` keeps it.
 `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of a
 load-free expression as a function of the locals) and the scalar lemmas: the word of a
 scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of the IR
