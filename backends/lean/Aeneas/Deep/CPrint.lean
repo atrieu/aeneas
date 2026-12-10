@@ -1038,9 +1038,22 @@ partial def program (fns : List (AnyDeep N F G)) (externals : List (String × St
 
 end
 
-/-! Computable stand-ins for the tables of a crate, which the printer never consults: the
-driver substitutes them for the instances of the deep terms, whose implementations may be
-noncomputable (a crate with axiomatized external functions). -/
+/-! Computable stand-ins for the tables of a crate: the driver substitutes them for the
+instances of the deep terms, whose implementations may be noncomputable (a crate with
+axiomatized external functions). The C printer never consults the tables (it reads the
+signatures from the call nodes); the L compiler reads the signatures of the callees, so the
+driver gives it the crate's own signatures (read off its instances by reduction) when it
+can, and the dummies below otherwise. Neither printer evaluates an implementation. -/
+
+set_option warn.classDefReducibility false in
+/-- A function table with the given signatures and no implementations -/
+unsafe def sigFunNames (F N : Type) [TypeNames N] (sig : F → Sig N) : FunNames F N :=
+  ⟨fun f => ⟨sig f, fun _ => unsafeCast ()⟩⟩
+
+set_option warn.classDefReducibility false in
+/-- A global table with the given types and no values -/
+unsafe def sigGlobalNames (G N : Type) [TypeNames N] (ty : G → Ty N) : GlobalNames G N :=
+  ⟨fun g => ⟨ty g, fun _ => unsafeCast ()⟩⟩
 
 set_option warn.classDefReducibility false in
 def dummyFunNames (F N : Type) [TypeNames N] : FunNames F N :=

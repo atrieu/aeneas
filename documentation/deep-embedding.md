@@ -437,8 +437,10 @@ function reaches. The command evaluates the printer with the Lean interpreter
 (`evalExpr`), which needs the generated enumerations to derive `Repr` (the printer
 derives the C names of the functions, globals and types from the names of their
 constructors; `-deep` emits the `deriving`); the tables of the crate (`FunNames`,
-`GlobalNames`), which may be noncomputable, are never consulted by the printer and are
-replaced by stand-ins.
+`GlobalNames`) may be noncomputable (a crate with axiomatized external functions): the C
+printer never consults them, and the L compiler (`#deep_l`) only reads the signatures of
+the callees, so the driver replaces a noncomputable table by its signatures, read off the
+instance by reduction, with no implementations (`sigFunNamesOf`, `sigGlobalNamesOf`).
 
 The printer renders the *unchecked* semantics of the IR, `Stmt.execU`
 (`Aeneas/Deep/Unchecked.lean`), clause for clause. Its contract: on an environment where

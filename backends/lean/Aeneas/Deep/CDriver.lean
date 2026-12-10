@@ -21,7 +21,9 @@ The deep terms are packaged as `AnyDeep` values: a generic term is instantiated 
 for its type parameters and `0` for its const generics (the printer only reads the
 descriptors), and the tables of the crate (parameters of the type of the terms, possibly
 noncomputable) are replaced by computable stand-ins through `unsafeCast`, which is sound
-because the constructors of the terms do not store them. The C name of a definition is
+because the constructors of the terms do not store them: the crate's own instances when
+they are computable, otherwise their signatures read off by reduction with no
+implementations (the printers never evaluate one). The C name of a definition is
 derived from its Lean name as the printer of the deep terms derives the constructors of
 `FunName` (so that the definitions and the call sites agree): the crate namespace is
 dropped, and every byte which is not an identifier character becomes `_`. -/
@@ -124,28 +126,78 @@ structure Packaged where
   skipped : Array String
   nc : Array String
 
+/-- A computable copy of the table `t : T → α` of an enumeration `T` (an inductive type whose
+constructors have no fields), as a `casesOn` on the constructors whose entries are the
+values of `t` reduced at each constructor (`entry`); `none` if `T` is not an enumeration -/
+meta def enumTable (T α : Lean.Expr) (entry : Lean.Expr → MetaM Lean.Expr) : MetaM (Option Lean.Expr) := do
+  let .const Tn us := T | return none
+  let some (.inductInfo iv) := (← getEnv).find? Tn | return none
+  unless iv.numParams == 0 && iv.numIndices == 0 do return none
+  let mut minors := #[]
+  for c in iv.ctors do
+    unless (← getConstInfoCtor c).numFields == 0 do return none
+    minors := minors.push (← entry (Lean.mkConst c us))
+  let u ← getLevel α
+  withLocalDeclD `x T fun x => do
+    let motive := Lean.mkLambda `_ .default T α
+    mkLambdaFVars #[x] (mkAppN (Lean.mkConst (Tn ++ `casesOn) (u :: us)) (#[motive, x] ++ minors))
+
+/-- The computable stand-ins for the function and global tables of a crate whose instances
+are noncomputable: the signatures (types) of the instance `inst`, read off by reduction,
+with no implementations (`CPrint.sigFunNames`/`sigGlobalNames`); `none` if the names are
+not an enumeration or a signature does not reduce to a structure -/
+meta def sigFunNamesOf (F N instN inst : Lean.Expr) : MetaM (Option Lean.Expr) := do
+  let sigTy := mkApp (Lean.mkConst ``Aeneas.Deep.Sig) N
+  let entry (c : Lean.Expr) : MetaM Lean.Expr := do
+    let e ← whnfD (← mkAppOptM ``Aeneas.Deep.FunNames.sig #[F, N, instN, inst, c])
+    unless e.isAppOfArity ``Aeneas.Deep.Sig.mk 3 do throwError "the signature does not reduce: {e}"
+    instantiateMVars e
+  try
+    let some table ← enumTable F sigTy entry | return none
+    return some (← mkAppOptM ``CPrint.sigFunNames #[F, N, instN, table])
+  catch _ => return none
+
+meta def sigGlobalNamesOf (G N instN inst : Lean.Expr) : MetaM (Option Lean.Expr) := do
+  let tyTy := mkApp (Lean.mkConst ``Aeneas.Deep.Ty) N
+  let entry (c : Lean.Expr) : MetaM Lean.Expr := do
+    let e ← whnfD (← mkAppOptM ``Aeneas.Deep.GlobalNames.ty #[G, N, instN, inst, c])
+    unless e.getAppFn.isConst && (← isConstructorApp e) do throwError "the type does not reduce: {e}"
+    instantiateMVars e
+  try
+    let some table ← enumTable G tyTy entry | return none
+    return some (← mkAppOptM ``CPrint.sigGlobalNames #[G, N, instN, table])
+  catch _ => return none
+
 meta def packageDeepTerms (terms : Array (Name × String)) : TermElabM Packaged := do
   -- the crate parameters, from the first term
   let args ← deepTypeArgs terms[0]!.1
   unless args.size == 9 do throwError "unexpected type of {terms[0]!.1}"
   let (N, F, G, instN) := (args[0]!, args[1]!, args[2]!, args[3]!)
   -- the function and global tables of the crate: the crate's instances when they are
-  -- computable (the L compiler reads the signatures of the callees from them), the dummy
-  -- instances otherwise (a crate with axiomatized externals; the C printer reads the
-  -- signatures from the call nodes)
-  let realInst (cls : Name) (a b : Lean.Expr) : TermElabM (Option Lean.Expr) := do
+  -- computable (the L compiler reads the signatures of the callees from them); otherwise
+  -- (a crate with axiomatized externals) their signatures without the implementations,
+  -- read off the instances by reduction; the dummy instances if that fails (the C printer
+  -- reads the signatures from the call nodes)
+  let realInst (cls : Name) (a b : Lean.Expr) : TermElabM (Option (Lean.Expr × Bool)) := do
     try
       let inst ← synthInstance (← mkAppOptM cls #[a, b, instN])
       let inst ← instantiateMVars inst
       let some c := inst.getAppFn.constName? | return none
-      if isNoncomputable (← getEnv) c then return none
-      return some inst
+      return some (inst, !isNoncomputable (← getEnv) c)
     catch _ => return none
   let dF ← match ← realInst ``Aeneas.Deep.FunNames F N with
-    | some i => pure i
+    | some (i, true) => pure i
+    | some (i, false) => do
+      match ← sigFunNamesOf F N instN i with
+      | some d => pure d
+      | none => mkAppOptM ``CPrint.dummyFunNames #[F, N, instN]
     | none => mkAppOptM ``CPrint.dummyFunNames #[F, N, instN]
   let dG ← match ← realInst ``Aeneas.Deep.GlobalNames G N with
-    | some i => pure i
+    | some (i, true) => pure i
+    | some (i, false) => do
+      match ← sigGlobalNamesOf G N instN i with
+      | some d => pure d
+      | none => mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
     | none => mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
   let anyTy := mkAppN (Lean.mkConst ``CPrint.AnyDeep) #[N, F, G, instN, dF, dG]
   let mut elems := #[]
