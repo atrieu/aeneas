@@ -41,7 +41,7 @@
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
    an arena (a bump allocator, value semantics by copying). The proofs
-   (`CompileL{Correct,Scalars,Run,Prim,Expr,Ops,Stmt,Crate}.lean`, ≈ 12,800 lines, no
+   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Expr,Ops,Stmt,Crate}.lean`, ≈ 15,400 lines, no
    `sorry`) give `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if
    `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
    some fuel runs the L function `f` on words representing `args` to words representing
@@ -97,13 +97,14 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
 - **L.** Scalars, tuples, ADTs, control flow, calls, division via two routines (`__udiv64`,
   `__urem64`, assumed correct: `DivOK`), arrays, slices and vectors in the arena (index,
   update, push, length, repeat, literals, `to_slice`/`from_slice`, the borrows of
-  `index_mut`), the `usize` range iterators and the slice iterators. Not yet: `step_by`,
-  in-place stores, recursion, 128-bit scalars. The modinv example compiles 6/6 functions
+  `index_mut`), the `usize` range iterators and the slice iterators, 128-bit scalars as two
+  words (generic `n`-limb arithmetic). Not yet: `step_by`, in-place stores, recursion,
+  128-bit division and shifts by a variable amount. The modinv example compiles 6/6 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
   `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
-  Dalek: 1,177/1,582 instances; of the others, 275 do not compile to the IR, 85 use the
-  opaque `subtle::Choice`, 20 128-bit scalars, 10 `step_by`, 9 other types with no layout,
-  6 take closures. (Dalek's crate tables are noncomputable: the
+  Dalek: 1,197/1,582 instances, including the field and scalar multiplications of the
+  64-bit backend; of the others, 275 do not compile to the IR, 85 use the opaque
+  `subtle::Choice`, 10 `step_by`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
 
 ## What the C looks like

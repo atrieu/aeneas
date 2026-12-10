@@ -149,6 +149,93 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 #guard runA "slice_iter_next" [1, 3, 2] [9, 10, 20, 30] == some ([1, 30, 1, 3, 3], [9, 10, 20, 30])
 #guard runA "slice_iter_next" [1, 3, 3] [9, 10, 20, 30] == some ([0, 0, 1, 3, 3], [9, 10, 20, 30])
 
+/-! ## Scalars wider than a word
+
+A `u128` or an `i128` is two words, the least significant first. -/
+
+local notation "U32W" => Ty.scalar (ScalarTy.u Aeneas.Std.UScalarTy.U32)
+local notation "U64W" => Ty.scalar (ScalarTy.u Aeneas.Std.UScalarTy.U64)
+local notation "I64W" => Ty.scalar (ScalarTy.i Aeneas.Std.IScalarTy.I64)
+local notation "U128W" => Ty.scalar (ScalarTy.u Aeneas.Std.UScalarTy.U128)
+local notation "I128W" => Ty.scalar (ScalarTy.i Aeneas.Std.IScalarTy.I128)
+local notation "Deep" => Expr TypeName FunName GlobalName ⟨[], []⟩
+
+/-- `(x as u128) * (y as u128)` (dalek's `m`) -/
+def wmul.deep : Deep [U64W, U64W] (.result U128W) :=
+  .scalarBinop .mul (.u .U128) (.cast (.u .U64) (.u .U128) (.var .zero)) (.cast (.u .U64) (.u .U128) (.var (.succ .zero)))
+def wadd.deep : Deep [U128W, U128W] (.result U128W) := .scalarBinop .add (.u .U128) (.var .zero) (.var (.succ .zero))
+def wsub.deep : Deep [U128W, U128W] (.result U128W) := .scalarBinop .sub (.u .U128) (.var .zero) (.var (.succ .zero))
+/-- `(a >> 51) as u64` -/
+def wshr.deep : Deep [U128W] (.result U64W) :=
+  .bind (.scalarBinop (.shr (.i .I32)) (.u .U128) (.var .zero) (.iscalarLit .I32 51 (by decide))) .var
+    (.ok (.cast (.u .U128) (.u .U64) (.var .zero)))
+def wshl.deep : Deep [U128W] (.result U128W) :=
+  .scalarBinop (.shl (.u .U32)) (.u .U128) (.var .zero) (.uscalarLit .U32 70 (by decide))
+def wsar.deep : Deep [I128W] (.result I128W) :=
+  .scalarBinop (.shr (.u .U32)) (.i .I128) (.var .zero) (.uscalarLit .U32 70 (by decide))
+def wsar5.deep : Deep [I128W] (.result I128W) :=
+  .scalarBinop (.shr (.u .U32)) (.i .I128) (.var .zero) (.uscalarLit .U32 5 (by decide))
+def wneg.deep : Deep [I128W] (.result I128W) := .neg .I128 (.var .zero)
+def wlt.deep : Deep [U128W, U128W] (.result .bool) := .ok (.decide (.lt (.var .zero) (.var (.succ .zero))))
+def wslt.deep : Deep [I128W, I128W] (.result .bool) := .ok (.decide (.lt (.var .zero) (.var (.succ .zero))))
+def wle.deep : Deep [I128W, I128W] (.result .bool) := .ok (.decide (.le (.var .zero) (.var (.succ .zero))))
+def weq.deep : Deep [U128W, U128W] (.result .bool) := .ok (.decide (.eq (.var .zero) (.var (.succ .zero))))
+def wlit.deep : Deep [] (.result U128W) := .ok (.uscalarLit .U128 (2 ^ 100 + 5) (by decide))
+def wilit.deep : Deep [] (.result I128W) := .ok (.iscalarLit .I128 (-3) (by decide))
+def wxor.deep : Deep [U128W, U128W] (.result U128W) :=
+  .ok (.scalarBitop .xor (.u .U128) (.var .zero) (.var (.succ .zero)))
+def wnot.deep : Deep [U128W] (.result U128W) := .ok (.bitNot (.u .U128) (.var .zero))
+def wext.deep : Deep [I64W] (.result I128W) := .ok (.cast (.i .I64) (.i .I128) (.var .zero))
+def wtrunc.deep : Deep [U128W] (.result U32W) := .ok (.cast (.u .U128) (.u .U32) (.var .zero))
+
+def fnsW : List (Option (String × _root_.L.FunDecl)) := [
+  compileTo "wmul" wmul.deep, compileTo "wadd" wadd.deep, compileTo "wsub" wsub.deep,
+  compileTo "wshr" wshr.deep, compileTo "wshl" wshl.deep, compileTo "wsar" wsar.deep,
+  compileTo "wsar5" wsar5.deep, compileTo "wneg" wneg.deep, compileTo "wlt" wlt.deep,
+  compileTo "wslt" wslt.deep, compileTo "wle" wle.deep, compileTo "weq" weq.deep,
+  compileTo "wlit" wlit.deep, compileTo "wilit" wilit.deep, compileTo "wxor" wxor.deep,
+  compileTo "wnot" wnot.deep, compileTo "wext" wext.deep, compileTo "wtrunc" wtrunc.deep]
+
+#guard fnsW.all (·.isSome)
+
+def progW : _root_.L.Prog := fnsW.filterMap id
+
+#guard roundTrip progW
+
+def runW (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word) :=
+  match _root_.L.run progW 10000 f args {} with
+  | .ok (r, _) => some r
+  | .error _ => none
+
+-- `(2^64 - 1)^2 = 2^128 - 2^65 + 1`
+#guard runW "wmul" [18446744073709551615, 18446744073709551615] == some [1, 18446744073709551614]
+-- the carry, and the borrow
+#guard runW "wadd" [18446744073709551615, 0, 1, 0] == some [0, 1]
+#guard runW "wsub" [0, 0, 1, 0] == some [18446744073709551615, 18446744073709551615]
+#guard runW "wsub" [0, 5, 1, 0] == some [18446744073709551615, 4]
+-- `(2^100 + 5) >> 51 = 2^49`, truncated to a `u64`
+#guard runW "wshr" [5, 68719476736] == some [562949953421312]
+-- `3 << 70`
+#guard runW "wshl" [3, 0] == some [0, 192]
+-- `-2^100 >> 70 = -2^30`, `-2^100 >> 5 = -2^95`
+#guard runW "wsar" [0, 18446744004990074880] == some [18446744072635809792, 18446744073709551615]
+#guard runW "wsar5" [0, 18446744004990074880] == some [0, 18446744071562067968]
+#guard runW "wneg" [5, 0] == some [18446744073709551611, 18446744073709551615]
+-- unsigned: `1 < 2^64`; signed: `-1 < 1`, `1 ≤ -1` is false
+#guard runW "wlt" [1, 0, 0, 1] == some [1]
+#guard runW "wlt" [0, 1, 1, 0] == some [0]
+#guard runW "wslt" [18446744073709551615, 18446744073709551615, 1, 0] == some [1]
+#guard runW "wle" [1, 0, 18446744073709551615, 18446744073709551615] == some [0]
+#guard runW "weq" [7, 9, 7, 9] == some [1]
+#guard runW "weq" [7, 9, 7, 8] == some [0]
+#guard runW "wlit" [] == some [5, 68719476736]
+#guard runW "wilit" [] == some [18446744073709551613, 18446744073709551615]
+#guard runW "wxor" [12, 3, 10, 5] == some [6, 6]
+#guard runW "wnot" [0, 18446744073709551615] == some [18446744073709551615, 0]
+-- `-1i64 as i128`, `(2^33 + 7 + 9·2^64) as u32`
+#guard runW "wext" [18446744073709551615] == some [18446744073709551615, 18446744073709551615]
+#guard runW "wtrunc" [8589934599, 9] == some [7]
+
 /-! ## The signature tables of the driver
 
 The driver compiles a crate whose function or global instance is noncomputable (axiomatized
