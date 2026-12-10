@@ -1,5 +1,6 @@
 module
 public import Aeneas.Deep.CompileLScalars
+public import Aeneas.Deep.CompileLLimbs
 public import Aeneas.Deep.Unchecked
 @[expose] public section
 
@@ -405,6 +406,152 @@ theorem scalarWord_neg (t : IScalarTy) (h : bitsOf (.i t) < 128) (x v : IScalar 
   rw [bv_neg_i _ hw']
   simp only [normBV, isSigned, ← hb', ↓reduceIte]
   rcases hw' with h | h | h | h <;> (simp [h]; try bv_decide)
+
+
+/-! ### The wide scalars
+
+The checked operations of the IR on the 128-bit scalars, which return, as the operations on
+their limbs (`addW`, `mulW`, `shlW`, …: `Aeneas.Deep.CompileLCorrect` in `CompileLLimbs`). -/
+
+theorem wide_add (ty : ScalarTy) (hw : wide ty = true) (x y v : ty.denote)
+    (hv : ScalarBinop.denoteU .add ty x y = some v) :
+    limbsOf 2 (scalarNat ty v) = addW (limbsOf 2 (scalarNat ty x)) (limbsOf 2 (scalarNat ty y)) (UInt64.ofNat 0) := by
+  rw [addW_limbsOf 2 _ _ 0 (Nat.zero_le _), Nat.add_zero]
+  rcases wide_cases ty hw with rfl | rfl
+  · simp only [ScalarBinop.denoteU, Option.some.injEq] at hv
+    subst hv
+    show limbsOf 2 (x.bv + y.bv).toNat = _
+    rw [BitVec.toNat_add]; exact limbsOf_mod 2 _
+  · simp only [ScalarBinop.denoteU, Option.some.injEq] at hv
+    subst hv
+    show limbsOf 2 (x.bv + y.bv).toNat = _
+    rw [BitVec.toNat_add]; exact limbsOf_mod 2 _
+
+theorem wide_sub (ty : ScalarTy) (hw : wide ty = true) (x y v : ty.denote)
+    (hv : ScalarBinop.denoteU .sub ty x y = some v) :
+    limbsOf 2 (scalarNat ty v) = addW (limbsOf 2 (scalarNat ty x)) (notW (limbsOf 2 (scalarNat ty y))) 1 := by
+  rw [subW_limbsOf 2 _ _ (scalarNat_lt ty hw y)]
+  rcases wide_cases ty hw with rfl | rfl
+  · simp only [ScalarBinop.denoteU, Option.some.injEq] at hv
+    subst hv
+    show limbsOf 2 (x.bv - y.bv).toNat = _
+    rw [BitVec.toNat_sub]; exact limbsOf_mod 2 _
+  · simp only [ScalarBinop.denoteU, Option.some.injEq] at hv
+    subst hv
+    show limbsOf 2 (x.bv - y.bv).toNat = _
+    rw [BitVec.toNat_sub]; exact limbsOf_mod 2 _
+
+theorem wide_mul (ty : ScalarTy) (hw : wide ty = true) (x y v : ty.denote)
+    (hv : ScalarBinop.denoteU .mul ty x y = some v) :
+    limbsOf 2 (scalarNat ty v) = mulW (limbsOf 2 (scalarNat ty x)) (limbsOf 2 (scalarNat ty y)) := by
+  rw [mulW_limbsOf]
+  rcases wide_cases ty hw with rfl | rfl
+  · simp only [ScalarBinop.denoteU, Option.some.injEq] at hv
+    subst hv
+    show limbsOf 2 (x.bv * y.bv).toNat = _
+    rw [BitVec.toNat_mul]; exact limbsOf_mod 2 _
+  · simp only [ScalarBinop.denoteU, Option.some.injEq] at hv
+    subst hv
+    show limbsOf 2 (x.bv * y.bv).toNat = _
+    rw [BitVec.toNat_mul]; exact limbsOf_mod 2 _
+
+/-- The amount of a shift of a wide scalar: below `128`, the value of the word of the
+amount -/
+theorem wide_amount (r : ScalarTy) (hr : bitsOf r < 128) (y : r.denote) (s : Nat) (h : amountR r y = some s) :
+    (scalarWord r y).toNat = s := by
+  rw [← UInt64.toNat_toBitVec]; exact amount_word hplat r hr y s h
+
+theorem wide_shl (ty r : ScalarTy) (hw : wide ty = true) (hr : bitsOf r < 128) (x : ty.denote) (y : r.denote)
+    (v : ty.denote) (hv : ScalarBinop.denoteU (.shl r) ty x y = some v) :
+    (scalarWord r y).toNat < 128 ∧
+      limbsOf 2 (scalarNat ty v) = shlW (scalarWord r y).toNat (limbsOf 2 (scalarNat ty x)) := by
+  rcases wide_cases ty hw with rfl | rfl
+  · simp only [ScalarBinop.denoteU, shl_u_eq] at hv
+    cases ha : amountR r y with
+    | none => rw [ha] at hv; simp only [ofResult_fail] at hv; cases hv
+    | some s =>
+      rw [ha] at hv
+      simp only [UScalar.shiftLeft] at hv
+      split at hv
+      · rename_i hlt
+        rw [ofResult_eq_some, Result.ok.injEq] at hv
+        subst hv
+        rw [wide_amount hplat r hr y s ha]
+        exact ⟨hlt, limbs_shl x.bv s hlt⟩
+      · rw [ofResult_fail] at hv; cases hv
+  · simp only [ScalarBinop.denoteU, shl_i_eq] at hv
+    cases ha : amountR r y with
+    | none => rw [ha] at hv; simp only [ofResult_fail] at hv; cases hv
+    | some s =>
+      rw [ha] at hv
+      simp only [IScalar.shiftLeft] at hv
+      split at hv
+      · rename_i hlt
+        rw [ofResult_eq_some, Result.ok.injEq] at hv
+        subst hv
+        rw [wide_amount hplat r hr y s ha]
+        exact ⟨hlt, limbs_shl x.bv s hlt⟩
+      · rw [ofResult_fail] at hv; cases hv
+
+theorem wide_shr (ty r : ScalarTy) (hw : wide ty = true) (hr : bitsOf r < 128) (x : ty.denote) (y : r.denote)
+    (v : ty.denote) (hv : ScalarBinop.denoteU (.shr r) ty x y = some v) :
+    (scalarWord r y).toNat < 128 ∧
+      limbsOf 2 (scalarNat ty v) = (if isSigned ty then sarW else shrW) (scalarWord r y).toNat
+        (limbsOf 2 (scalarNat ty x)) := by
+  rcases wide_cases ty hw with rfl | rfl
+  · simp only [ScalarBinop.denoteU, shr_u_eq] at hv
+    cases ha : amountR r y with
+    | none => rw [ha] at hv; simp only [ofResult_fail] at hv; cases hv
+    | some s =>
+      rw [ha] at hv
+      simp only [UScalar.shiftRight] at hv
+      split at hv
+      · rename_i hlt
+        rw [ofResult_eq_some, Result.ok.injEq] at hv
+        subst hv
+        rw [wide_amount hplat r hr y s ha]
+        exact ⟨hlt, limbs_shr x.bv s hlt⟩
+      · rw [ofResult_fail] at hv; cases hv
+  · simp only [ScalarBinop.denoteU, shr_i_eq] at hv
+    cases ha : amountR r y with
+    | none => rw [ha] at hv; simp only [ofResult_fail] at hv; cases hv
+    | some s =>
+      rw [ha] at hv
+      simp only [IScalar.shiftRight] at hv
+      split at hv
+      · rename_i hlt
+        rw [ofResult_eq_some, Result.ok.injEq] at hv
+        subst hv
+        rw [wide_amount hplat r hr y s ha]
+        exact ⟨hlt, limbs_sar x.bv s hlt⟩
+      · rw [ofResult_fail] at hv; cases hv
+
+theorem wide_neg (t : IScalarTy) (hw : wide (.i t) = true) (x v : IScalar t)
+    (hv : Option.ofResult (-. x) = some v) :
+    limbsOf 2 (scalarNat (.i t) v) = addW (limbsOf 2 0) (notW (limbsOf 2 (scalarNat (.i t) x))) 1 := by
+  rw [subW_limbsOf 2 _ _ (scalarNat_lt _ hw x), Nat.add_zero]
+  rcases wide_cases _ hw with h | h <;> cases h
+  change Option.ofResult (IScalar.neg x) = some v at hv
+  simp only [IScalar.neg] at hv
+  rw [ofResult_eq_some] at hv
+  have hmk := IScalar.tryMk_eq .I128 (-x.val)
+  rw [hv, Result.match.ok] at hmk
+  obtain ⟨hval, hin⟩ := hmk
+  simp only [IScalar.inBounds] at hin
+  have hmin : x.bv ≠ BitVec.intMin IScalarTy.I128.numBits := by
+    intro heq
+    have := congrArg BitVec.toInt heq
+    rw [BitVec.toInt_intMin_of_pos (by decide)] at this
+    have hx : x.val = x.bv.toInt := rfl
+    simp only [IScalar.min, IScalarTy.numBits] at hin this
+    omega
+  have hbv : v.bv = -x.bv := by
+    apply BitVec.toInt_inj.mp
+    rw [BitVec.toInt_neg_of_ne_intMin hmin]
+    exact hval
+  show limbsOf 2 v.bv.toNat = _
+  rw [hbv, BitVec.toNat_neg]
+  exact limbsOf_mod 2 _
 
 end
 

@@ -1231,177 +1231,323 @@ theorem scalarBinop_case (hdiv : DivOK prog) {st : St N} (hres : st.resolve = su
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.scalarBinop op ty a b).execU := by
   simp only [Ty.value] at hl
   rw [layout_eq R C st hres] at hl
-  obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
-  simp only [stmt, Bind.bind, Except.bind] at h
-  split at h
-  · cases h
-  · rename_i hc
-    have hb := check64_ok _ hc
+  by_cases hw : wide ty = true
+  · -- a wide scalar: the operation on the limbs
+    rw [show subst R C (Ty.scalar ty) = Ty.scalar ty from rfl, layoutAt_scalar_wide _ _ (by simpa [wide] using hw)] at hl
+    cases hl
+    simp only [stmt, Bind.bind, Except.bind, hw, ↓reduceIte] at h
     split at h
     · cases h
-    · rename_i hcr
-      have hbr := check64_ok _ hcr
+    rename_i hcr
+    have hbr := check64_ok _ hcr
+    split at h
+    · cases h
+    rename_i va hva
+    have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb a hstd.1 hcal.1 va hva (.limbs 2)
+      (layout_wide R C st hres ty hw)
+    split at h
+    · cases h
+    rename_i vb hvb
+    split at h
+    · cases h
+    rename_i vs hvs
+    simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    have hlen : ∀ ls, d = .locals ls → ∀ m x ws,
+        Rep (W₀.instW R C) m (.limbs 2) (Ty.result (.scalar ty)).value x ws → ws.length = (Layout.limbs 2).size :=
+      fun _ _ m x ws h => by simp only [Ty.value, Rep_limbs] at h; subst h; simp [Layout.size]
+    have hwA : ExprRes W₀ R C prog st ctx va (fun env _ ws => ws = limbsOf 2 (scalarNat ty (a.denote env))) :=
+      ExprRes.congr W₀ R C prog hA (fun env m loc hw => by simpa only [Rel, Rep_limbs] using hw)
+    -- the operation, on the values of the operands
+    have hfin : ∀ (Q : Env N (W₀.instW R C).env Γ → L.Mem → List L.Word → Prop)
+        (hQ : ∀ env m m' ws, MemExt m m' → Q env m ws → Q env m' ws)
+        (hB : ExprRes W₀ R C prog va.st ctx vb Q)
+        (hpv : va.vals.all pureE = true → vb.vals.all pureE = true → vs.all pureE = true)
+        (hrv : (∀ e' ∈ va.vals, readsIn ctx st.next vb.st.next e') → (∀ e' ∈ vb.vals, readsIn ctx st.next vb.st.next e') →
+          ∀ e' ∈ vs, readsIn ctx st.next vb.st.next e')
+        (hsem : ∀ env v, Stmt.execU (Stmt.scalarBinop op ty a b) env = some v → ∀ (loc : L.Locals),
+          va.vals.map (pval loc) = limbsOf 2 (scalarNat ty (a.denote env)) → ∀ m, Q env m (vb.vals.map (pval loc)) →
+          vs.map (pval loc) = limbsOf 2 (scalarNat ty v)),
+        StmtRes W₀ R C prog st ctx d (va.stmts ++ vb.stmts ++ yield d vs) vb.st (.limbs 2)
+          (Stmt.scalarBinop op ty a b).execU := by
+      intro Q hQ hB hpv hrv hsem
+      have hseq := ExprRes.seq W₀ R C prog hW hctxb (fun _ _ _ _ _ h => h) hwA hB
+      refine StmtRes.ofRun W₀ R C prog hd _ vs hseq.1 (hpv hA.2.1 hB.2.1) (hrv hseq.2.1 hseq.2.2.1) hlen
+        (fun env v hv => ?_)
+      obtain ⟨Nb, hseq'⟩ := hseq.2.2.2 env
+      refine ⟨Nb, fun s₀ hc hfree => ?_⟩
+      obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hseq' s₀ hc hfree
+      refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+      simp only [Ty.value, Rep_limbs]
+      exact hsem env v hv s₁.loc hwa s₁.mem hwb
+    cases op with
+    | add | sub | mul =>
+      have hB := expr_correct W₀ R C prog hW hal hplat va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+        hstd.2 hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+      have hwB : ExprRes W₀ R C prog va.st ctx vb (fun env _ ws => ws = limbsOf 2 (scalarNat ty (b.denote env))) :=
+        ExprRes.congr W₀ R C prog hB (fun env m loc hw => by simpa only [Rel, Rep_limbs] using hw)
+      simp only [wideOp, Pure.pure, Except.pure, Except.ok.injEq] at hvs
+      subst hvs
+      refine hfin _ (fun _ _ _ _ _ h => h) hwB ?_ ?_ ?_
+      · intro hpa hpb
+        first
+          | exact List.all_eq_true.mpr (addL_closed closed_pure _ _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb) rfl)
+          | exact List.all_eq_true.mpr (subL_closed closed_pure _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb))
+          | exact List.all_eq_true.mpr (mulL_closed closed_pure _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb))
+      · intro hra hrb
+        first
+          | exact addL_closed (closed_reads _ _ _) _ _ _ hra hrb trivial
+          | exact subL_closed (closed_reads _ _ _) _ _ hra hrb
+          | exact mulL_closed (closed_reads _ _ _) _ _ hra hrb
+      · intro env v hv loc hwa m hwb
+        simp only [Stmt.execU] at hv
+        first
+          | (rw [pval_addL, hwa, hwb, pval_word]; exact (wide_add hplat ty hw _ _ v hv).symm)
+          | (rw [pval_subL, hwa, hwb]; exact (wide_sub hplat ty hw _ _ v hv).symm)
+          | (have hla : va.vals.length = 2 := by simpa using congrArg List.length hwa
+             have hlb : vb.vals.length = 2 := by simpa using congrArg List.length hwb
+             rw [pval_mulL loc _ _ hla hlb, hwa, hwb]; exact (wide_mul hplat ty hw _ _ v hv).symm)
+    | div | rem => simp [wideOp] at hvs
+    | shl r =>
+      have hB := expr_correct W₀ R C prog hW hal hplat va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+        hstd.2 hcal.2 vb hvb .word (by rw [layout_eq R C va.st (hA.1.res hres)]; exact layoutAt_scalar_ok _ _ hbr)
+      have hwB : ExprRes W₀ R C prog va.st ctx vb (fun env _ ws => ws = [scalarWord r (b.denote env)]) :=
+        ExprRes.congr W₀ R C prog hB (fun env m loc hw => by simpa only [Rel, Rep_scalar] using hw)
+      generalize hbv : vb.vals = bvs at hvs
+      rcases bvs with _ | ⟨e, _ | ⟨e', es⟩⟩
+      · simp [wideOp] at hvs
+      · cases e
+        case const k =>
+          simp only [wideOp] at hvs
+          split at hvs
+          · simp only [Pure.pure, Except.pure, Except.ok.injEq] at hvs
+            subst hvs
+            refine hfin _ (fun _ _ _ _ _ h => h) hwB ?_ ?_ ?_
+            · intro hpa _
+              have hla := List.all_eq_true.mp hpa
+              exact List.all_eq_true.mpr ((shiftL_closed closed_pure _ _ hla).1)
+            · intro hra _
+              exact (shiftL_closed (closed_reads _ _ _) _ _ hra).1
+            · intro env v hv loc hwa m hwb
+              simp only [Stmt.execU] at hv
+              rw [hbv] at hwb
+              simp only [List.map, pval, List.cons.injEq, and_true] at hwb
+              have hla : va.vals.length = 2 := by simpa using congrArg List.length hwa
+              obtain ⟨-, he⟩ := wide_shl hplat ty r hw hbr _ _ v hv
+              rw [(pval_shiftL loc _ _ hla).1, hwa, he, ← hwb]
+          · cases hvs
+        all_goals simp [wideOp] at hvs
+      · simp [wideOp] at hvs
+    | shr r =>
+      have hB := expr_correct W₀ R C prog hW hal hplat va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+        hstd.2 hcal.2 vb hvb .word (by rw [layout_eq R C va.st (hA.1.res hres)]; exact layoutAt_scalar_ok _ _ hbr)
+      have hwB : ExprRes W₀ R C prog va.st ctx vb (fun env _ ws => ws = [scalarWord r (b.denote env)]) :=
+        ExprRes.congr W₀ R C prog hB (fun env m loc hw => by simpa only [Rel, Rep_scalar] using hw)
+      generalize hbv : vb.vals = bvs at hvs
+      rcases bvs with _ | ⟨e, _ | ⟨e', es⟩⟩
+      · simp [wideOp] at hvs
+      · cases e
+        case const k =>
+          simp only [wideOp] at hvs
+          split at hvs
+          · simp only [Pure.pure, Except.pure, Except.ok.injEq] at hvs
+            subst hvs
+            refine hfin _ (fun _ _ _ _ _ h => h) hwB ?_ ?_ ?_
+            · intro hpa _
+              have hla := List.all_eq_true.mp hpa
+              split
+              · exact List.all_eq_true.mpr ((shiftL_closed closed_pure _ _ hla).2.2)
+              · exact List.all_eq_true.mpr ((shiftL_closed closed_pure _ _ hla).2.1)
+            · intro hra _
+              split
+              · exact (shiftL_closed (closed_reads _ _ _) _ _ hra).2.2
+              · exact (shiftL_closed (closed_reads _ _ _) _ _ hra).2.1
+            · intro env v hv loc hwa m hwb
+              simp only [Stmt.execU] at hv
+              rw [hbv] at hwb
+              simp only [List.map, pval, List.cons.injEq, and_true] at hwb
+              have hla : va.vals.length = 2 := by simpa using congrArg List.length hwa
+              obtain ⟨-, he⟩ := wide_shr hplat ty r hw hbr _ _ v hv
+              rw [he, ← hwb]
+              split
+              · rw [(pval_shiftL loc _ _ hla).2.2, hwa]
+              · rw [(pval_shiftL loc _ _ hla).2.1, hwa]
+          · cases hvs
+        all_goals simp [wideOp] at hvs
+      · simp [wideOp] at hvs
+  · have hb₀ : bitsOf ty < 128 := not_wide ty (by simpa using hw)
+    obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb₀
+    simp only [Bool.not_eq_true] at hw
+    simp only [stmt, Bind.bind, Except.bind, hw, Bool.false_eq_true, ↓reduceIte] at h
+    split at h
+    · cases h
+    · rename_i hc
+      have hb := check64_ok _ hc
       split at h
       · cases h
-      · rename_i va hva
-        have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb a hstd.1 hcal.1 va hva .word
-          (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
+      · rename_i hcr
+        have hbr := check64_ok _ hcr
         split at h
         · cases h
-        · rename_i vb hvb
-          have hB := expr_correct W₀ R C prog hW hal hplat va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-            hstd.2 hcal.2 vb hvb .word (by rw [layout_eq R C va.st (hA.1.res hres)]; exact layoutAt_scalar_ok _ _ hbr)
+        · rename_i va hva
+          have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb a hstd.1 hcal.1 va hva .word
+            (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
           split at h
           · cases h
-          · rename_i r hr
-            obtain ⟨a', b', st₁, ss₁⟩ := r
-            obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-            have hwA : ExprRes W₀ R C prog st ctx va (fun env _ ws => ws = [scalarWord ty (a.denote env)]) :=
-              ExprRes.congr W₀ R C prog hA (fun env m loc hw => by simpa only [Rel, Rep_scalar] using hw)
-            have hwB : ExprRes W₀ R C prog va.st ctx vb (fun env _ ws => ws = [scalarWord (op.rhsTy ty) (b.denote env)]) :=
-              ExprRes.congr W₀ R C prog hB (fun env m loc hw => by simpa only [Rel, Rep_scalar] using hw)
-            have hlen : ∀ ls, d = .locals ls → ∀ m x ws,
-                Rep (W₀.instW R C) m Layout.word (Ty.result (.scalar ty)).value x ws → ws.length = Layout.word.size :=
-              fun _ _ m x ws h => by simp only [Ty.value, Rep_scalar] at h; subst h; rfl
-            have hseq := ExprRes.seq W₀ R C prog hW hctxb (fun _ _ _ _ _ h => h) hwA hwB
-            have hvals : ∀ env, ∃ Nb, ∀ (s : L.St), CtxRel (W₀.instW R C) st.resolve ctx env s → Nb ≤ free s.mem →
-                ∃ s₁, RunsTo prog (va.stmts ++ vb.stmts) s .normal s₁ ∧ Frame st.next Nb s s₁ ∧
-                  pval s₁.loc a' = scalarWord ty (a.denote env) ∧
-                  pval s₁.loc b' = scalarWord (op.rhsTy ty) (b.denote env) := by
-              intro env
-              obtain ⟨Nb, hseq'⟩ := hseq.2.2.2 env
-              refine ⟨Nb, fun s hc hfree => ?_⟩
-              obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hseq' s hc hfree
-              rw [ha'] at hwa; rw [hb'] at hwb
-              simp only [List.map, List.cons.injEq, and_true] at hwa hwb
-              exact ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩
-            have hst := hseq.1
-            have hra : readsIn ctx st.next vb.st.next a' := by
-              have := hseq.2.1; rw [ha'] at this; exact this a' (List.mem_singleton_self _)
-            have hrb : readsIn ctx st.next vb.st.next b' := by
-              have := hseq.2.2.1; rw [hb'] at this; exact this b' (List.mem_singleton_self _)
-            have hpa : pureE a' = true := by have := hA.2.1; rw [ha'] at this; simpa using this
-            have hpb : pureE b' = true := by have := hB.2.1; rw [hb'] at this; simpa using this
-            have h128 : ¬ (bitsOf ty ≥ 128) := by omega
-            cases op with
-            | add =>
-              simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
-              cases h
-              refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .add a' b')] hst
-                (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
-                (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
-              obtain ⟨Nb, hvals'⟩ := hvals env
-              refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-              obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
-              refine ⟨s₁, hrun₁, hfr₁, ?_⟩
-              simp only [Stmt.execU] at hv
-              simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
-              simp only [Ty.value, Rep_scalar]
-              rw [← scalarWord_add hplat ty hb, hv]; rfl
-            | sub =>
-              simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
-              cases h
-              refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .sub a' b')] hst
-                (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
-                (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
-              obtain ⟨Nb, hvals'⟩ := hvals env
-              refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-              obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
-              refine ⟨s₁, hrun₁, hfr₁, ?_⟩
-              simp only [Stmt.execU] at hv
-              simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
-              simp only [Ty.value, Rep_scalar]
-              rw [← scalarWord_sub hplat ty hb, hv]; rfl
-            | mul =>
-              simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
-              cases h
-              refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .mul a' b')] hst
-                (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
-                (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
-              obtain ⟨Nb, hvals'⟩ := hvals env
-              refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-              obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
-              refine ⟨s₁, hrun₁, hfr₁, ?_⟩
-              simp only [Stmt.execU] at hv
-              simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
-              simp only [Ty.value, Rep_scalar]
-              rw [← scalarWord_mul hplat ty hb, hv]; rfl
-            | div =>
-              simp only [divCall] at h
-              cases ty with
-              | i t => simp [isSigned] at h
-              | u t =>
-                simp only [isSigned, Bool.false_eq_true, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
-                generalize hf : fresh vb.st 1 = q at h
-                obtain ⟨ls, st₂⟩ := q
-                simp only at h
+          · rename_i vb hvb
+            have hB := expr_correct W₀ R C prog hW hal hplat va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+              hstd.2 hcal.2 vb hvb .word (by rw [layout_eq R C va.st (hA.1.res hres)]; exact layoutAt_scalar_ok _ _ hbr)
+            split at h
+            · cases h
+            · rename_i r hr
+              obtain ⟨a', b', st₁, ss₁⟩ := r
+              obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+              have hwA : ExprRes W₀ R C prog st ctx va (fun env _ ws => ws = [scalarWord ty (a.denote env)]) :=
+                ExprRes.congr W₀ R C prog hA (fun env m loc hw => by simpa only [Rel, Rep_scalar] using hw)
+              have hwB : ExprRes W₀ R C prog va.st ctx vb (fun env _ ws => ws = [scalarWord (op.rhsTy ty) (b.denote env)]) :=
+                ExprRes.congr W₀ R C prog hB (fun env m loc hw => by simpa only [Rel, Rep_scalar] using hw)
+              have hlen : ∀ ls, d = .locals ls → ∀ m x ws,
+                  Rep (W₀.instW R C) m Layout.word (Ty.result (.scalar ty)).value x ws → ws.length = Layout.word.size :=
+                fun _ _ m x ws h => by simp only [Ty.value, Rep_scalar] at h; subst h; rfl
+              have hseq := ExprRes.seq W₀ R C prog hW hctxb (fun _ _ _ _ _ h => h) hwA hwB
+              have hvals : ∀ env, ∃ Nb, ∀ (s : L.St), CtxRel (W₀.instW R C) st.resolve ctx env s → Nb ≤ free s.mem →
+                  ∃ s₁, RunsTo prog (va.stmts ++ vb.stmts) s .normal s₁ ∧ Frame st.next Nb s s₁ ∧
+                    pval s₁.loc a' = scalarWord ty (a.denote env) ∧
+                    pval s₁.loc b' = scalarWord (op.rhsTy ty) (b.denote env) := by
+                intro env
+                obtain ⟨Nb, hseq'⟩ := hseq.2.2.2 env
+                refine ⟨Nb, fun s hc hfree => ?_⟩
+                obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hseq' s hc hfree
+                rw [ha'] at hwa; rw [hb'] at hwb
+                simp only [List.map, List.cons.injEq, and_true] at hwa hwb
+                exact ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩
+              have hst := hseq.1
+              have hra : readsIn ctx st.next vb.st.next a' := by
+                have := hseq.2.1; rw [ha'] at this; exact this a' (List.mem_singleton_self _)
+              have hrb : readsIn ctx st.next vb.st.next b' := by
+                have := hseq.2.2.1; rw [hb'] at this; exact this b' (List.mem_singleton_self _)
+              have hpa : pureE a' = true := by have := hA.2.1; rw [ha'] at this; simpa using this
+              have hpb : pureE b' = true := by have := hB.2.1; rw [hb'] at this; simpa using this
+              have h128 : ¬ (bitsOf ty ≥ 128) := by omega
+              cases op with
+              | add =>
+                simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
                 cases h
-                refine StmtRes.divcall W₀ R C prog hW hctxb hd hwA hwB ha' hb' "__udiv64" (· / ·) hdiv.1 hf ?_ hlen
-                intro env v hv
-                simp only [Stmt.execU] at hv
-                obtain ⟨hne, hw⟩ := scalarWord_div hplat t hb _ _ v hv
-                exact ⟨hne, fun m => by simp only [Ty.value, Rep_scalar]; rw [hw]⟩
-            | rem =>
-              simp only [divCall] at h
-              cases ty with
-              | i t => simp [isSigned] at h
-              | u t =>
-                simp only [isSigned, Bool.false_eq_true, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
-                generalize hf : fresh vb.st 1 = q at h
-                obtain ⟨ls, st₂⟩ := q
-                simp only at h
-                cases h
-                refine StmtRes.divcall W₀ R C prog hW hctxb hd hwA hwB ha' hb' "__urem64" (· % ·) hdiv.2 hf ?_ hlen
-                intro env v hv
-                simp only [Stmt.execU] at hv
-                obtain ⟨hne, hw⟩ := scalarWord_rem hplat t hb _ _ v hv
-                exact ⟨hne, fun m => by simp only [Ty.value, Rep_scalar]; rw [hw]⟩
-            | shl rhs =>
-              simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
-              cases h
-              refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .shl a' b')] hst
-                (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
-                (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
-              obtain ⟨Nb, hvals'⟩ := hvals env
-              refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-              obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
-              refine ⟨s₁, hrun₁, hfr₁, ?_⟩
-              simp only [Stmt.execU] at hv
-              simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
-              simp only [Ty.value, Rep_scalar]
-              rw [scalarWord_shl hplat ty rhs hb hbr _ _ v hv]
-            | shr rhs =>
-              simp only [divCall, scalarOp, eq_false h128, ↓reduceIte] at h
-              cases ty with
-              | u t =>
-                simp only [isSigned, Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine StmtRes.ofRun W₀ R C prog hd _ [.bin .shr a' b'] hst
-                  (by simp [pureE, hpa, hpb]) (mem_single (readsIn_bin _ _ _ hra hrb)) hlen (fun env v hv => ?_)
+                refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .add a' b')] hst
+                  (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
+                  (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
                 obtain ⟨Nb, hvals'⟩ := hvals env
                 refine ⟨Nb, fun s₀ hc hfree => ?_⟩
                 obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
                 refine ⟨s₁, hrun₁, hfr₁, ?_⟩
                 simp only [Stmt.execU] at hv
-                simp only [List.map, pval, L.BinOp.eval, hwa, hwb]
+                simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
                 simp only [Ty.value, Rep_scalar]
-                rw [scalarWord_shr_u hplat t rhs hb hbr _ _ v hv]
-              | i t =>
-                simp only [isSigned, ↓reduceIte, Pure.pure, Except.pure] at h
+                rw [← scalarWord_add hplat ty hb, hv]; rfl
+              | sub =>
+                simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
                 cases h
-                refine StmtRes.ofRun W₀ R C prog hd _
-                  [.bin .sub (.bin .shr (.bin .add a' (word (2 ^ 63))) b') (.bin .shr (word (2 ^ 63)) b')] hst
-                  (by simp [pureE, pureE_word, hpa, hpb])
-                  (mem_single (readsIn_bin _ _ _ (readsIn_bin _ _ _ (readsIn_bin _ _ _ hra (readsIn_word _ _ _ _)) hrb)
-                    (readsIn_bin _ _ _ (readsIn_word _ _ _ _) hrb))) hlen (fun env v hv => ?_)
+                refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .sub a' b')] hst
+                  (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
+                  (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
                 obtain ⟨Nb, hvals'⟩ := hvals env
                 refine ⟨Nb, fun s₀ hc hfree => ?_⟩
                 obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
                 refine ⟨s₁, hrun₁, hfr₁, ?_⟩
                 simp only [Stmt.execU] at hv
-                simp only [List.map, pval, L.BinOp.eval, pval_word, hwa, hwb]
+                simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
                 simp only [Ty.value, Rep_scalar]
-                rw [scalarWord_shr_i hplat t rhs hb hbr _ _ v hv]
+                rw [← scalarWord_sub hplat ty hb, hv]; rfl
+              | mul =>
+                simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
+                cases h
+                refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .mul a' b')] hst
+                  (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
+                  (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
+                obtain ⟨Nb, hvals'⟩ := hvals env
+                refine ⟨Nb, fun s₀ hc hfree => ?_⟩
+                obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
+                refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+                simp only [Stmt.execU] at hv
+                simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
+                simp only [Ty.value, Rep_scalar]
+                rw [← scalarWord_mul hplat ty hb, hv]; rfl
+              | div =>
+                simp only [divCall] at h
+                cases ty with
+                | i t => simp [isSigned] at h
+                | u t =>
+                  simp only [isSigned, Bool.false_eq_true, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
+                  generalize hf : fresh vb.st 1 = q at h
+                  obtain ⟨ls, st₂⟩ := q
+                  simp only at h
+                  cases h
+                  refine StmtRes.divcall W₀ R C prog hW hctxb hd hwA hwB ha' hb' "__udiv64" (· / ·) hdiv.1 hf ?_ hlen
+                  intro env v hv
+                  simp only [Stmt.execU] at hv
+                  obtain ⟨hne, hw⟩ := scalarWord_div hplat t hb _ _ v hv
+                  exact ⟨hne, fun m => by simp only [Ty.value, Rep_scalar]; rw [hw]⟩
+              | rem =>
+                simp only [divCall] at h
+                cases ty with
+                | i t => simp [isSigned] at h
+                | u t =>
+                  simp only [isSigned, Bool.false_eq_true, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
+                  generalize hf : fresh vb.st 1 = q at h
+                  obtain ⟨ls, st₂⟩ := q
+                  simp only at h
+                  cases h
+                  refine StmtRes.divcall W₀ R C prog hW hctxb hd hwA hwB ha' hb' "__urem64" (· % ·) hdiv.2 hf ?_ hlen
+                  intro env v hv
+                  simp only [Stmt.execU] at hv
+                  obtain ⟨hne, hw⟩ := scalarWord_rem hplat t hb _ _ v hv
+                  exact ⟨hne, fun m => by simp only [Ty.value, Rep_scalar]; rw [hw]⟩
+              | shl rhs =>
+                simp only [divCall, scalarOp, eq_false h128, ↓reduceIte, Pure.pure, Except.pure] at h
+                cases h
+                refine StmtRes.ofRun W₀ R C prog hd _ [norm ty (.bin .shl a' b')] hst
+                  (by simp only [List.all_cons, List.all_nil, Bool.and_true]; exact pureE_norm _ _ (by simp [pureE, hpa, hpb]))
+                  (mem_single (readsIn_norm _ _ (readsIn_bin _ _ _ hra hrb))) hlen (fun env v hv => ?_)
+                obtain ⟨Nb, hvals'⟩ := hvals env
+                refine ⟨Nb, fun s₀ hc hfree => ?_⟩
+                obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
+                refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+                simp only [Stmt.execU] at hv
+                simp only [List.map, pval_norm, pval, L.BinOp.eval, hwa, hwb]
+                simp only [Ty.value, Rep_scalar]
+                rw [scalarWord_shl hplat ty rhs hb hbr _ _ v hv]
+              | shr rhs =>
+                simp only [divCall, scalarOp, eq_false h128, ↓reduceIte] at h
+                cases ty with
+                | u t =>
+                  simp only [isSigned, Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine StmtRes.ofRun W₀ R C prog hd _ [.bin .shr a' b'] hst
+                    (by simp [pureE, hpa, hpb]) (mem_single (readsIn_bin _ _ _ hra hrb)) hlen (fun env v hv => ?_)
+                  obtain ⟨Nb, hvals'⟩ := hvals env
+                  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
+                  obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
+                  refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+                  simp only [Stmt.execU] at hv
+                  simp only [List.map, pval, L.BinOp.eval, hwa, hwb]
+                  simp only [Ty.value, Rep_scalar]
+                  rw [scalarWord_shr_u hplat t rhs hb hbr _ _ v hv]
+                | i t =>
+                  simp only [isSigned, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine StmtRes.ofRun W₀ R C prog hd _
+                    [.bin .sub (.bin .shr (.bin .add a' (word (2 ^ 63))) b') (.bin .shr (word (2 ^ 63)) b')] hst
+                    (by simp [pureE, pureE_word, hpa, hpb])
+                    (mem_single (readsIn_bin _ _ _ (readsIn_bin _ _ _ (readsIn_bin _ _ _ hra (readsIn_word _ _ _ _)) hrb)
+                      (readsIn_bin _ _ _ (readsIn_word _ _ _ _) hrb))) hlen (fun env v hv => ?_)
+                  obtain ⟨Nb, hvals'⟩ := hvals env
+                  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
+                  obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hvals' s₀ hc hfree
+                  refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+                  simp only [Stmt.execU] at hv
+                  simp only [List.map, pval, L.BinOp.eval, pval_word, hwa, hwb]
+                  simp only [Ty.value, Rep_scalar]
+                  rw [scalarWord_shr_i hplat t rhs hb hbr _ _ v hv]
 
 
 include hplat hW hal in
@@ -1414,8 +1560,37 @@ theorem neg_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolve
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.neg ty a).execU := by
   simp only [Ty.value] at hl
   rw [layout_eq R C st hres] at hl
-  obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
-  simp only [stmt, Bind.bind, Except.bind] at h
+  by_cases hw : wide (.i ty) = true
+  · -- a wide scalar: `0 - x` on the limbs
+    rw [show subst R C (Ty.scalar (.i ty)) = Ty.scalar (.i ty) from rfl,
+      layoutAt_scalar_wide _ _ (by simpa [wide] using hw)] at hl
+    cases hl
+    simp only [stmt, Bind.bind, Except.bind, hw, ↓reduceIte] at h
+    split at h
+    · cases h
+    rename_i va hva
+    simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb a hstd hcal va hva (.limbs 2)
+      (layout_wide R C st hres _ hw)
+    refine StmtRes.ofRun W₀ R C prog hd va.stmts _ hA.1
+      (List.all_eq_true.mpr (subL_closed closed_pure _ _ (litL_closed closed_pure 2 0) (List.all_eq_true.mp hA.2.1)))
+      (subL_closed (closed_reads _ _ _) _ _ (litL_closed (closed_reads _ _ _) 2 0) hA.2.2.1)
+      (fun _ _ m x ws h => by simp only [Ty.value, Rep_limbs] at h; subst h; simp [Layout.size])
+      (fun env v hv => ?_)
+    obtain ⟨Nb, hrunA⟩ := hA.2.2.2 env
+    refine ⟨Nb, fun s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw'⟩ := hrunA s₀ hc hfree
+    simp only [Rel, Rep_limbs] at hw'
+    refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+    simp only [Stmt.execU] at hv
+    simp only [Ty.value, Rep_limbs]
+    rw [pval_subL, pval_litL, hw']
+    exact (wide_neg hplat ty hw _ v hv).symm
+  have hb₀ : bitsOf (.i ty) < 128 := not_wide _ (by simpa using hw)
+  obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb₀
+  simp only [Bool.not_eq_true] at hw
+  simp only [stmt, Bind.bind, Except.bind, hw, Bool.false_eq_true, ↓reduceIte] at h
   split at h
   · cases h
   · rename_i hc
@@ -2015,7 +2190,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     subst hr₄
     obtain ⟨off, rfl, hlenx, htop, hel⟩ := Eq.mp (Rep_block (W₀.instW R C) s₁.mem w₁ l nn (targs.getD 0 .unit)
       (cargs.getD 0 (.lit 0 (Nat.zero_le _))) x₁) hr₁
-    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
     have hr₃' := Eq.mp (Rep_scalar (W₀.instW R C) s₁.mem w₃ (.u .Usize) x₂) hr₃
     rw [scalarWord_usize hplat x₂] at hr₃'
     subst hr₃'
@@ -2105,7 +2280,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     subst hr₄
     obtain ⟨off, hw₁, htop, hel⟩ := Eq.mp (Rep_slice (W₀.instW R C) s₁.mem w₁ l (targs.getD 0 .unit) x₁) hr₁
     subst hw₁
-    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
     have hr₃' := Eq.mp (Rep_scalar (W₀.instW R C) s₁.mem w₃ (.u .Usize) x₂) hr₃
     rw [scalarWord_usize hplat x₂] at hr₃'
     subst hr₃'
@@ -2199,7 +2374,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     subst hr₄
     obtain ⟨off, hw₁, htop, hel⟩ := Eq.mp (Rep_vec (W₀.instW R C) s₁.mem w₁ l (targs.getD 0 .unit) x₁) hr₁
     subst hw₁
-    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
     have hr₃' := Eq.mp (Rep_scalar (W₀.instW R C) s₁.mem w₃ (.u .Usize) x₂) hr₃
     rw [scalarWord_usize hplat x₂] at hr₃'
     subst hr₃'
@@ -2329,7 +2504,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
       subst hr₆
       obtain ⟨off, rfl, hlenx, htop, hel⟩ := Eq.mp (Rep_block (W₀.instW R C) m w₁ l₃ nn (targs.getD 0 .unit)
         (cargs.getD 0 (.lit 0 (Nat.zero_le _))) x₁) hr₁
-      obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+      obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
       have hr₃' := Eq.mp (Rep_scalar (W₀.instW R C) m w₃ (.u .Usize) x₂) hr₃
       rw [scalarWord_usize hplat x₂] at hr₃'
       subst hr₃'
@@ -2456,7 +2631,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
           as.vals.map (pval loc) = w₁ ++ w₂ := hw
       subst hr₆
       obtain ⟨off, rfl, htop, hel⟩ := Eq.mp (Rep_slice (W₀.instW R C) m w₁ l₃ (targs.getD 0 .unit) x₁) hr₁
-      obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+      obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
       have hr₃' := Eq.mp (Rep_scalar (W₀.instW R C) m w₃ (.u .Usize) x₂) hr₃
       rw [scalarWord_usize hplat x₂] at hr₃'
       subst hr₃'
@@ -3578,7 +3753,7 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
     rw [hle] at hle'
     have hlele : le₀ = le := by injection hle'
     subst hlele
-    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
     simp only [FunRef.sig, FunRef.def, Prim.def, MutIndex.prim, subst, substs, hsc, Ty.result.injEq] at hout'
     have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
     have hlα : layout st.resolve α = .ok (.tuple [le₀, .setter (.block le₀ nn)]) := by
@@ -3717,7 +3892,7 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
     rw [hle] at hle'
     have hlele : le₀ = le := by injection hle'
     subst hlele
-    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
     simp only [FunRef.sig, FunRef.def, Prim.def, MutIndex.prim, subst, substs, hsc, Ty.result.injEq] at hout'
     have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
     have hlα : layout st.resolve α = .ok (.tuple [le₀, .setter (.slice le₀)]) := by
@@ -3862,7 +4037,7 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
     rw [hle] at hle'
     have hlele : le₀ = le := by injection hle'
     subst hlele
-    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂
+    obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
     simp only [FunRef.sig, FunRef.def, Prim.def, MutIndex.prim, subst, substs, hsc, Ty.result.injEq] at hout'
     have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
     have hlα : layout st.resolve α = .ok (.tuple [le₀, .setter (.slice le₀)]) := by

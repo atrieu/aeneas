@@ -373,6 +373,235 @@ theorem readsInC_cmp {ctx : Ctx} {lo hi : Nat} (c : L.Cmp) (a b : L.Expr) (ha : 
 theorem readsInC_not {ctx : Ctx} {lo hi : Nat} (c : L.Cond) (hc : readsInC ctx lo hi c) :
     readsInC ctx lo hi (.not c) := hc
 
+/-! ### The values of the wide operations
+
+The builders of the operations on wide scalars combine their inputs with constants, `bin`
+and `cmpw`: they preserve any property of expressions closed under those, in particular
+being pure and reading the context (`Closed`). -/
+
+theorem cmpWideC_eq (sg : Bool) (as bs : List L.Expr) : cmpWideC sg "eq" as bs = eqC as bs := rfl
+theorem cmpWideC_lt (sg : Bool) (as bs : List L.Expr) :
+    cmpWideC sg "lt" as bs = ltC (if sg then .slt else .ult) as bs := rfl
+theorem cmpWideC_le (sg : Bool) (as bs : List L.Expr) :
+    cmpWideC sg "le" as bs = .not (ltC (if sg then .slt else .ult) bs as) := rfl
+theorem cmpWideW_eq (sg : Bool) (as bs : List L.Expr) : cmpWideW sg "eq" as bs = eqW as bs := rfl
+theorem cmpWideW_lt (sg : Bool) (as bs : List L.Expr) :
+    cmpWideW sg "lt" as bs = ltW (if sg then .slt else .ult) as bs := rfl
+theorem cmpWideW_le (sg : Bool) (as bs : List L.Expr) :
+    cmpWideW sg "le" as bs = .bin .xor (ltW (if sg then .slt else .ult) bs as) (word 1) := rfl
+theorem cmpWideW_ne (sg : Bool) (as bs : List L.Expr) :
+    cmpWideW sg "ne" as bs = .bin .xor (eqW as bs) (word 1) := rfl
+
+structure Closed (P : L.Expr → Prop) : Prop where
+  const : ∀ w, P (.const w)
+  bin : ∀ op a b, P a → P b → P (.bin op a b)
+  cmpw : ∀ c a b, P a → P b → P (.cmpw c a b)
+
+theorem closed_pure : Closed (fun e => pureE e = true) :=
+  ⟨fun _ => rfl, fun _ _ _ ha hb => by simp [pureE, ha, hb], fun _ _ _ ha hb => by simp [pureE, ha, hb]⟩
+
+theorem closed_reads (ctx : Ctx) (lo hi : Nat) : Closed (readsIn ctx lo hi) :=
+  ⟨fun _ => trivial, fun _ _ _ ha hb => ⟨ha, hb⟩, fun _ _ _ ha hb => ⟨ha, hb⟩⟩
+
+/-- The lift of a property of expressions to the conditions -/
+def condP (P : L.Expr → Prop) : L.Cond → Prop
+  | .cmp _ a b => P a ∧ P b
+  | .and p q | .or p q => condP P p ∧ condP P q
+  | .not p => condP P p
+
+theorem condP_pure : ∀ (c : L.Cond), condP (fun e => pureE e = true) c → pureC c = true
+  | .cmp _ a b, ⟨ha, hb⟩ => by simp [pureC, ha, hb]
+  | .and p q, ⟨hp, hq⟩ => by simp [pureC, condP_pure p hp, condP_pure q hq]
+  | .or p q, ⟨hp, hq⟩ => by simp [pureC, condP_pure p hp, condP_pure q hq]
+  | .not p, hp => by simp [pureC, condP_pure p hp]
+
+theorem condP_reads (ctx : Ctx) (lo hi : Nat) : ∀ (c : L.Cond), condP (readsIn ctx lo hi) c → readsInC ctx lo hi c
+  | .cmp _ a b, ⟨ha, hb⟩ => ⟨ha, hb⟩
+  | .and p q, ⟨hp, hq⟩ => ⟨condP_reads ctx lo hi p hp, condP_reads ctx lo hi q hq⟩
+  | .or p q, ⟨hp, hq⟩ => ⟨condP_reads ctx lo hi p hp, condP_reads ctx lo hi q hq⟩
+  | .not p, hp => condP_reads ctx lo hi p hp
+
+section
+variable {P : L.Expr → Prop} (hP : Closed P)
+include hP
+
+theorem word_closed (n : Nat) : P (word n) := hP.const _
+
+theorem litL_closed : ∀ (n v : Nat), ∀ e ∈ litL n v, P e
+  | 0, _ => by simp [litL]
+  | n + 1, v => by
+    intro e he
+    simp only [litL, List.mem_cons] at he
+    rcases he with rfl | he
+    · exact hP.const _
+    · exact litL_closed n _ e he
+
+theorem bitL_closed (op : L.BinOp) : ∀ (as bs : List L.Expr), (∀ e ∈ as, P e) → (∀ e ∈ bs, P e) →
+    ∀ e ∈ bitL op as bs, P e
+  | a :: as, b :: bs, ha, hb => by
+    intro e he
+    simp only [bitL, List.mem_cons] at he
+    rcases he with rfl | he
+    · exact hP.bin _ _ _ (ha a (by simp)) (hb b (by simp))
+    · exact bitL_closed op as bs (fun e h => ha e (by simp [h])) (fun e h => hb e (by simp [h])) e he
+  | [], _, _, _ => by simp [bitL]
+  | _ :: _, [], _, _ => by simp [bitL]
+
+theorem notL_closed (as : List L.Expr) (ha : ∀ e ∈ as, P e) : ∀ e ∈ notL as, P e := by
+  intro e he
+  simp only [notL, List.mem_map] at he
+  obtain ⟨a, ha', rfl⟩ := he
+  exact hP.bin _ _ _ (ha a ha') (hP.const _)
+
+theorem carryE_closed (a b c : L.Expr) (ha : P a) (hb : P b) (hc : P c) : P (carryE a b c) :=
+  hP.bin _ _ _ (hP.cmpw _ _ _ (hP.bin _ _ _ ha hb) ha)
+    (hP.cmpw _ _ _ (hP.bin _ _ _ (hP.bin _ _ _ ha hb) hc) (hP.bin _ _ _ ha hb))
+
+theorem addL_closed : ∀ (as bs : List L.Expr) (c : L.Expr), (∀ e ∈ as, P e) → (∀ e ∈ bs, P e) → P c →
+    ∀ e ∈ addL as bs c, P e
+  | a :: as, b :: bs, c, ha, hb, hc => by
+    intro e he
+    have ha₀ := ha a (by simp)
+    have hb₀ := hb b (by simp)
+    simp only [addL, List.mem_cons] at he
+    rcases he with rfl | he
+    · exact hP.bin _ _ _ (hP.bin _ _ _ ha₀ hb₀) hc
+    · exact addL_closed as bs _ (fun e h => ha e (by simp [h])) (fun e h => hb e (by simp [h]))
+        (carryE_closed hP a b c ha₀ hb₀ hc) e he
+  | [], _, _, _, _, _ => by simp [addL]
+  | _ :: _, [], _, _, _, _ => by simp [addL]
+
+theorem subL_closed (as bs : List L.Expr) (ha : ∀ e ∈ as, P e) (hb : ∀ e ∈ bs, P e) : ∀ e ∈ subL as bs, P e :=
+  addL_closed hP as (notL bs) (word 1) ha (notL_closed hP bs hb) (hP.const _)
+
+theorem mulL_closed (as bs : List L.Expr) (ha : ∀ e ∈ as, P e) (hb : ∀ e ∈ bs, P e) : ∀ e ∈ mulL as bs, P e := by
+  match as, bs with
+  | [a₀, a₁], [b₀, b₁] =>
+    have h₀ := ha a₀ (by simp); have h₁ := ha a₁ (by simp)
+    have g₀ := hb b₀ (by simp); have g₁ := hb b₁ (by simp)
+    intro e he
+    simp only [mulL, List.mem_cons, List.mem_nil_iff, or_false] at he
+    rcases he with rfl | rfl
+    · exact hP.bin _ _ _ h₀ g₀
+    · exact hP.bin _ _ _ (hP.bin _ _ _ (hP.bin _ _ _ h₀ g₀) (hP.bin _ _ _ h₀ g₁)) (hP.bin _ _ _ h₁ g₀)
+  | [], _ => simp [mulL]
+  | [_], _ => simp [mulL]
+  | _ :: _ :: _ :: _, _ => simp [mulL]
+  | [_, _], [] => simp [mulL]
+  | [_, _], [_] => simp [mulL]
+  | [_, _], _ :: _ :: _ :: _ => simp [mulL]
+
+theorem sarE_closed (a : L.Expr) (j : Nat) (ha : P a) : P (sarE a j) :=
+  hP.bin _ _ _ (hP.bin _ _ _ (hP.bin _ _ _ ha (hP.const _)) (hP.const _)) (hP.const _)
+
+theorem shiftL_closed (k : Nat) (as : List L.Expr) (ha : ∀ e ∈ as, P e) :
+    (∀ e ∈ shlL k as, P e) ∧ (∀ e ∈ shrL k as, P e) ∧ (∀ e ∈ sarL k as, P e) := by
+  match as with
+  | [a₀, a₁] =>
+    have h₀ := ha a₀ (by simp); have h₁ := ha a₁ (by simp)
+    refine ⟨?_, ?_, ?_⟩ <;> intro e he <;> simp only [shlL, shrL, sarL] at he <;>
+      (split at he <;> [skip; split at he]) <;>
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at he <;>
+      rcases he with rfl | rfl <;>
+      first
+        | exact h₀ | exact h₁ | exact hP.const _
+        | exact hP.bin _ _ _ h₀ (hP.const _) | exact hP.bin _ _ _ h₁ (hP.const _)
+        | exact hP.bin _ _ _ (hP.bin _ _ _ h₁ (hP.const _)) (hP.bin _ _ _ h₀ (hP.const _))
+        | exact hP.bin _ _ _ (hP.bin _ _ _ h₀ (hP.const _)) (hP.bin _ _ _ h₁ (hP.const _))
+        | exact sarE_closed hP _ _ h₁
+  | [] => simp [shlL, shrL, sarL]
+  | [_] => simp [shlL, shrL, sarL]
+  | _ :: _ :: _ :: _ => simp [shlL, shrL, sarL]
+
+theorem extL_closed (signed : Bool) (a : L.Expr) (ha : P a) : ∀ e ∈ extL signed 2 a, P e := by
+  intro e he
+  cases signed <;> simp only [extL, List.mem_cons, Nat.add_one_sub_one, List.replicate, List.mem_nil_iff,
+    or_false, Bool.false_eq_true, ↓reduceIte] at he <;> rcases he with rfl | rfl
+  · exact ha
+  · exact hP.const _
+  · exact ha
+  · exact hP.bin _ _ _ (hP.const _) (hP.bin _ _ _ ha (hP.const _))
+
+theorem eqW_closed : ∀ (as bs : List L.Expr), (∀ e ∈ as, P e) → (∀ e ∈ bs, P e) → P (eqW as bs)
+  | [a], [b], ha, hb => hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp))
+  | a :: a' :: as, b :: b' :: bs, ha, hb => hP.bin _ _ _ (hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp)))
+      (eqW_closed (a' :: as) (b' :: bs) (fun e h => ha e (List.mem_cons_of_mem _ h))
+        (fun e h => hb e (List.mem_cons_of_mem _ h)))
+  | [], _, _, _ => hP.const _
+  | [_], [], _, _ => hP.const _
+  | [a], b :: b' :: bs, ha, hb => by
+    show P (.bin .and (.cmpw .eq a b) (eqW [] (b' :: bs)))
+    exact hP.bin _ _ _ (hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp))) (hP.const _)
+  | _ :: _ :: _, [], _, _ => hP.const _
+  | a :: a' :: as, [b], ha, hb => by
+    show P (.bin .and (.cmpw .eq a b) (eqW (a' :: as) []))
+    exact hP.bin _ _ _ (hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp))) (by cases as <;> exact hP.const _)
+
+theorem ltW_closed (top : L.Cmp) : ∀ (as bs : List L.Expr), (∀ e ∈ as, P e) → (∀ e ∈ bs, P e) → P (ltW top as bs)
+  | [a], [b], ha, hb => hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp))
+  | a :: a' :: as, b :: b' :: bs, ha, hb => hP.bin _ _ _
+      (ltW_closed top (a' :: as) (b' :: bs) (fun e h => ha e (List.mem_cons_of_mem _ h))
+        (fun e h => hb e (List.mem_cons_of_mem _ h)))
+      (hP.bin _ _ _ (eqW_closed hP (a' :: as) (b' :: bs) (fun e h => ha e (List.mem_cons_of_mem _ h))
+        (fun e h => hb e (List.mem_cons_of_mem _ h))) (hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp))))
+  | [], _, _, _ => hP.const _
+  | [_], [], _, _ => hP.const _
+  | [a], b :: b' :: bs, ha, hb => by
+    show P (.bin .or (ltW top [] (b' :: bs)) (.bin .and (eqW [] (b' :: bs)) (.cmpw .ult a b)))
+    exact hP.bin _ _ _ (hP.const _) (hP.bin _ _ _ (hP.const _) (hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp))))
+  | _ :: _ :: _, [], _, _ => hP.const _
+  | a :: a' :: as, [b], ha, hb => by
+    show P (.bin .or (ltW top (a' :: as) []) (.bin .and (eqW (a' :: as) []) (.cmpw .ult a b)))
+    exact hP.bin _ _ _ (by cases as <;> exact hP.const _)
+      (hP.bin _ _ _ (by cases as <;> exact hP.const _) (hP.cmpw _ _ _ (ha a (by simp)) (hb b (by simp))))
+
+theorem cmpWideW_closed (signed : Bool) (c : String) (as bs : List L.Expr) (ha : ∀ e ∈ as, P e)
+    (hb : ∀ e ∈ bs, P e) : P (cmpWideW signed c as bs) := by
+  simp only [cmpWideW]
+  split
+  · exact ltW_closed hP _ as bs ha hb
+  · exact hP.bin _ _ _ (ltW_closed hP _ bs as hb ha) (hP.const _)
+  · exact hP.bin _ _ _ (eqW_closed hP as bs ha hb) (hP.const _)
+  · exact eqW_closed hP as bs ha hb
+
+theorem eqC_closed : ∀ (as bs : List L.Expr), (∀ e ∈ as, P e) → (∀ e ∈ bs, P e) → condP P (eqC as bs)
+  | [a], [b], ha, hb => ⟨ha a (by simp), hb b (by simp)⟩
+  | a :: a' :: as, b :: b' :: bs, ha, hb => ⟨⟨ha a (by simp), hb b (by simp)⟩,
+      eqC_closed (a' :: as) (b' :: bs) (fun e h => ha e (List.mem_cons_of_mem _ h))
+        (fun e h => hb e (List.mem_cons_of_mem _ h))⟩
+  | [], _, _, _ => ⟨hP.const _, hP.const _⟩
+  | [_], [], _, _ => ⟨hP.const _, hP.const _⟩
+  | [a], _ :: _ :: _, ha, hb => ⟨⟨ha a (by simp), hb _ (by simp)⟩, ⟨hP.const _, hP.const _⟩⟩
+  | _ :: _ :: _, [], _, _ => ⟨hP.const _, hP.const _⟩
+  | a :: _ :: as, [b], ha, hb => ⟨⟨ha a (by simp), hb b (by simp)⟩, by cases as <;> exact ⟨hP.const _, hP.const _⟩⟩
+
+theorem ltC_closed (top : L.Cmp) : ∀ (as bs : List L.Expr), (∀ e ∈ as, P e) → (∀ e ∈ bs, P e) →
+    condP P (ltC top as bs)
+  | [a], [b], ha, hb => ⟨ha a (by simp), hb b (by simp)⟩
+  | a :: a' :: as, b :: b' :: bs, ha, hb =>
+    ⟨ltC_closed top (a' :: as) (b' :: bs) (fun e h => ha e (List.mem_cons_of_mem _ h))
+        (fun e h => hb e (List.mem_cons_of_mem _ h)),
+      eqC_closed hP (a' :: as) (b' :: bs) (fun e h => ha e (List.mem_cons_of_mem _ h))
+        (fun e h => hb e (List.mem_cons_of_mem _ h)), ha a (by simp), hb b (by simp)⟩
+  | [], _, _, _ => ⟨hP.const _, hP.const _⟩
+  | [_], [], _, _ => ⟨hP.const _, hP.const _⟩
+  | [a], _ :: _ :: _, ha, hb => ⟨⟨hP.const _, hP.const _⟩, ⟨hP.const _, hP.const _⟩, ha a (by simp), hb _ (by simp)⟩
+  | _ :: _ :: _, [], _, _ => ⟨hP.const _, hP.const _⟩
+  | a :: _ :: as, [b], ha, hb => ⟨by cases as <;> exact ⟨hP.const _, hP.const _⟩,
+      by cases as <;> exact ⟨hP.const _, hP.const _⟩, ha a (by simp), hb b (by simp)⟩
+
+theorem cmpWideC_closed (signed : Bool) (c : String) (as bs : List L.Expr) (ha : ∀ e ∈ as, P e)
+    (hb : ∀ e ∈ bs, P e) : condP P (cmpWideC signed c as bs) := by
+  simp only [cmpWideC]
+  split
+  · exact ltC_closed hP _ as bs ha hb
+  · exact ltC_closed hP _ bs as hb ha
+  · exact eqC_closed hP as bs ha hb
+  · exact eqC_closed hP as bs ha hb
+
+end
+
+
 theorem readsIn_ctorVals {ctx : Ctx} {lo hi : Nat} (tagged : Bool) (vs : List (List Layout)) (v : Nat)
     (fields : List L.Expr) (hr : ∀ e' ∈ fields, readsIn ctx lo hi e') :
     ∀ e' ∈ ctorVals tagged vs v fields, readsIn ctx lo hi e' := by
@@ -1103,6 +1332,15 @@ theorem rel_scalar {Γ : List (Ty N)} (ty : ScalarTy) (val : Env N (W₀.instW R
     Rel W₀ R C .word (.scalar ty) val env m [w] ↔ w = scalarWord ty (val env) := by
   simp only [Rel, Rep_scalar, List.cons.injEq, and_true]
 
+theorem rel_limbs {Γ : List (Ty N)} (ty : ScalarTy) (val : Env N (W₀.instW R C).env Γ → ty.denote)
+    (env : Env N (W₀.instW R C).env Γ) (m : L.Mem) (ws : List L.Word) :
+    Rel W₀ R C (.limbs 2) (.scalar ty) val env m ws ↔ ws = limbsOf 2 (scalarNat ty (val env)) := by
+  simp only [Rel, Rep_limbs]
+
+theorem layout_wide (st : St N) (hres : st.resolve = subst R C) (ty : ScalarTy) (hw : wide ty = true) :
+    layout st.resolve (.scalar ty) = .ok (.limbs 2) := by
+  rw [layout_eq R C st hres]; exact layoutAt_scalar_wide _ _ (by simpa [wide] using hw)
+
 theorem rel_bool {Γ : List (Ty N)} (val : Env N (W₀.instW R C).env Γ → Bool)
     (env : Env N (W₀.instW R C).env Γ) (m : L.Mem) (w : L.Word) :
     Rel W₀ R C .word .bool val env m [w] ↔ w = boolWord (val env) := by
@@ -1148,33 +1386,57 @@ theorem expr_correct_aux : ∀ (n : Nat),
       | uscalarLit ty n hn =>
           simp only [expr, Bind.bind, Except.bind] at h
           split at h
-          · cases h
-          · rename_i hc
+          · rename_i hw
             simp only [Pure.pure, Except.pure] at h
             cases h
-            have hb := check64_ok _ hc
-            rw [layout_eq R C st hres] at hl
-            obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
-            refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
+            rw [layout_wide R C st hres _ hw] at hl
+            cases hl
+            refine ExprRes.pure W₀ R C prog st ctx _ (List.all_eq_true.mpr (litL_closed closed_pure 2 n))
+              (litL_closed (closed_reads _ _ _) 2 n) ?_
             intro env s _
-            simp only [List.map]
-            rw [rel_scalar]
-            simp only [pval_word, IExpr.denote, scalarWord_uscalarLit hplat ty hb n hn]
+            rw [rel_limbs, pval_litL]
+            simp only [IExpr.denote]
+            exact (limbs_uLit ty hw n hn).symm
+          · split at h
+            · cases h
+            · rename_i hc
+              simp only [Pure.pure, Except.pure] at h
+              cases h
+              have hb := check64_ok _ hc
+              rw [layout_eq R C st hres] at hl
+              obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb
+              refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
+              intro env s _
+              simp only [List.map]
+              rw [rel_scalar]
+              simp only [pval_word, IExpr.denote, scalarWord_uscalarLit hplat ty hb n hn]
       | iscalarLit ty n hn =>
           simp only [expr, Bind.bind, Except.bind] at h
           split at h
-          · cases h
-          · rename_i hc
+          · rename_i hw
             simp only [Pure.pure, Except.pure] at h
             cases h
-            have hb := check64_ok _ hc
-            rw [layout_eq R C st hres] at hl
-            obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
-            refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
+            rw [layout_wide R C st hres _ hw] at hl
+            cases hl
+            refine ExprRes.pure W₀ R C prog st ctx _ (List.all_eq_true.mpr (litL_closed closed_pure 2 _))
+              (litL_closed (closed_reads _ _ _) 2 _) ?_
             intro env s _
-            simp only [List.map]
-            rw [rel_scalar]
-            simp only [pval_word, IExpr.denote, scalarWord_iscalarLit hplat ty hb n hn]
+            rw [rel_limbs, pval_litL]
+            simp only [IExpr.denote]
+            exact (limbs_iLit ty hw n hn).symm
+          · split at h
+            · cases h
+            · rename_i hc
+              simp only [Pure.pure, Except.pure] at h
+              cases h
+              have hb := check64_ok _ hc
+              rw [layout_eq R C st hres] at hl
+              obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb
+              refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
+              intro env s _
+              simp only [List.map]
+              rw [rel_scalar]
+              simp only [pval_word, IExpr.denote, scalarWord_iscalarLit hplat ty hb n hn]
       | boolLit b =>
           simp only [expr, Pure.pure, Except.pure] at h
           cases h
@@ -1198,89 +1460,95 @@ theorem expr_correct_aux : ∀ (n : Nat),
           simp only [IExpr.callees] at hcal
           simp only [expr, Bind.bind, Except.bind] at h
           split at h
-          · cases h
-          · rename_i hc
-            have hb := check64_ok _ hc
+          · rename_i hw
             split at h
             · cases h
             · rename_i va hva
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd.1 hcal.1 va hva .word
-                (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd.1 hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               split at h
               · cases h
               · rename_i vb hvb
                 have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                  (by simp at hsz; omega) hstd.2 hcal.2 vb hvb .word
-                  (by rw [layout_eq R C va.st (hA.1.res hres)]; exact layoutAt_scalar_ok _ _ hb)
+                  (by simp at hsz; omega) hstd.2 hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+                simp only [Pure.pure, Except.pure] at h
+                cases h
+                rw [layout_wide R C st hres ty hw] at hl
+                cases hl
+                refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                · intro hpa hpb
+                  exact List.all_eq_true.mpr (bitL_closed closed_pure _ _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb))
+                · intro hra hrb
+                  exact bitL_closed (closed_reads _ _ _) _ _ _ hra hrb
+                · intro env m loc hwa hwb
+                  rw [rel_limbs] at hwa hwb ⊢
+                  rw [pval_bitL, hwa, hwb, limbs_bitop]
+                  simp only [IExpr.denote]
+          · split at h
+            · cases h
+            · rename_i hc
+              have hb := check64_ok _ hc
+              split at h
+              · cases h
+              · rename_i va hva
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd.1 hcal.1 va hva .word
+                  (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
                 split at h
                 · cases h
-                · rename_i r hr
-                  obtain ⟨a', b', st', ss⟩ := r
-                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st' ss hr
-                  simp only [Pure.pure, Except.pure] at h
-                  cases h
-                  rw [layout_eq R C st hres] at hl
-                  obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
-                  refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                  · rw [ha', hb']; intro hpa hpb
-                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                    simp [pureE, hpa, hpb]
-                  · rw [ha', hb']; intro hra hrb
-                    exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                  · rw [ha', hb']; intro env m loc hwa hwb
-                    simp only [List.map] at hwa hwb ⊢
-                    rw [rel_scalar] at hwa hwb; rw [rel_scalar]
-                    simp only [pval, hwa, hwb, IExpr.denote, scalarWord_bitop hplat op ty hb]
+                · rename_i vb hvb
+                  have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                    (by simp at hsz; omega) hstd.2 hcal.2 vb hvb .word
+                    (by rw [layout_eq R C va.st (hA.1.res hres)]; exact layoutAt_scalar_ok _ _ hb)
+                  split at h
+                  · cases h
+                  · rename_i r hr
+                    obtain ⟨a', b', st', ss⟩ := r
+                    obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st' ss hr
+                    simp only [Pure.pure, Except.pure] at h
+                    cases h
+                    rw [layout_eq R C st hres] at hl
+                    obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb
+                    refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                    · rw [ha', hb']; intro hpa hpb
+                      simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                      simp [pureE, hpa, hpb]
+                    · rw [ha', hb']; intro hra hrb
+                      exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
+                    · rw [ha', hb']; intro env m loc hwa hwb
+                      simp only [List.map] at hwa hwb ⊢
+                      rw [rel_scalar] at hwa hwb; rw [rel_scalar]
+                      simp only [pval, hwa, hwb, IExpr.denote, scalarWord_bitop hplat op ty hb]
       | bitNot ty a =>
           simp only [IExpr.std] at hstd
           simp only [IExpr.callees] at hcal
           simp only [expr, Bind.bind, Except.bind] at h
           split at h
-          · cases h
-          · rename_i hc
-            have hb := check64_ok _ hc
+          · rename_i hw
             split at h
             · cases h
             · rename_i va hva
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal va hva .word
-                (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
-              split at h
-              · cases h
-              · rename_i r hr
-                obtain ⟨a', st', ss⟩ := r
-                obtain ⟨ha', rfl, rfl⟩ := one_ok va a' st' ss hr
-                simp only [Pure.pure, Except.pure] at h
-                cases h
-                rw [layout_eq R C st hres] at hl
-                obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
-                refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
-                · rw [ha']; intro hpa
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa
-                  simp [pureE, hpa, pureE_word]
-                · rw [ha']; intro hra
-                  exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (readsIn_word ..))
-                · rw [ha']; intro env m loc hwa
-                  simp only [List.map] at hwa ⊢
-                  rw [rel_scalar] at hwa; rw [rel_scalar]
-                  simp only [pval, hwa, pval_word, IExpr.denote, scalarWord_bitNot hplat ty hb]
-                  rfl
-      | cast src tgt a =>
-          simp only [IExpr.std] at hstd
-          simp only [IExpr.callees] at hcal
-          simp only [expr, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          · rename_i hcs
-            have hbs := check64_ok _ hcs
-            split at h
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
+              simp only [Pure.pure, Except.pure] at h
+              cases h
+              rw [layout_wide R C st hres ty hw] at hl
+              cases hl
+              refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
+              · intro hpa; exact List.all_eq_true.mpr (notL_closed closed_pure _ (List.all_eq_true.mp hpa))
+              · intro hra; exact notL_closed (closed_reads _ _ _) _ hra
+              · intro env m loc hwa
+                rw [rel_limbs] at hwa ⊢
+                rw [pval_notL, hwa, limbs_bitNot ty hw]
+                simp only [IExpr.denote]
+          · split at h
             · cases h
-            · rename_i hct
-              have hbt := check64_ok _ hct
+            · rename_i hc
+              have hb := check64_ok _ hc
               split at h
               · cases h
               · rename_i va hva
                 have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal va hva .word
-                  (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hbs)
+                  (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
                 split at h
                 · cases h
                 · rename_i r hr
@@ -1289,36 +1557,180 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   simp only [Pure.pure, Except.pure] at h
                   cases h
                   rw [layout_eq R C st hres] at hl
-                  obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
+                  obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb
                   refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
                   · rw [ha']; intro hpa
                     simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa
-                    simp [pureE_norm _ _ hpa]
+                    simp [pureE, hpa, pureE_word]
                   · rw [ha']; intro hra
-                    exact mem_single (readsIn_norm _ _ (hra _ (List.mem_singleton_self _)))
+                    exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (readsIn_word ..))
                   · rw [ha']; intro env m loc hwa
                     simp only [List.map] at hwa ⊢
                     rw [rel_scalar] at hwa; rw [rel_scalar]
-                    simp only [pval_norm, hwa, IExpr.denote, scalarWord_cast hplat src tgt hbs hbt]
+                    simp only [pval, hwa, pval_word, IExpr.denote, scalarWord_bitNot hplat ty hb]
+                    rfl
+      | cast src tgt a =>
+          simp only [IExpr.std] at hstd
+          simp only [IExpr.callees] at hcal
+          simp only [expr, Bind.bind, Except.bind] at h
+          split at h
+          · rename_i hws
+            split at h
+            · cases h
+            · rename_i va hva
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal va hva (.limbs 2)
+                (layout_wide R C st hres src hws)
+              split at h
+              · rename_i hwt
+                simp only [Pure.pure, Except.pure] at h
+                cases h
+                rw [layout_wide R C st hres tgt hwt] at hl
+                cases hl
+                refine ExprRes.congr W₀ R C prog hA ?_
+                intro env m loc hwa
+                rw [rel_limbs] at hwa ⊢
+                simp only [IExpr.denote]
+                rw [hwa, limbs_cast_ww src tgt hws hwt]
+              · rename_i hwt
+                split at h
+                · cases h
+                · rename_i hct
+                  have hbt := check64_ok _ hct
+                  split at h
+                  · rename_i a₀ rest hvals
+                    simp only [Pure.pure, Except.pure] at h
+                    cases h
+                    rw [layout_eq R C st hres] at hl
+                    obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hbt
+                    refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
+                    · rw [hvals]; intro hpa
+                      simp only [List.all_cons, Bool.and_eq_true] at hpa
+                      simp [pureE_norm _ _ hpa.1]
+                    · rw [hvals]; intro hra
+                      exact mem_single (readsIn_norm _ _ (hra _ List.mem_cons_self))
+                    · rw [hvals]; intro env m loc hwa
+                      rw [rel_limbs] at hwa
+                      simp only [List.map] at hwa ⊢
+                      rw [rel_scalar, pval_norm]
+                      have h0 : pval loc a₀ = UInt64.ofNat (scalarNat src (a.denote env)) := by
+                        have := congrArg (fun l => l.headD 0) hwa
+                        simpa [limbsOf] using this
+                      rw [h0]
+                      simp only [IExpr.denote]
+                      exact (word_cast_wn hplat src tgt hws hbt _).symm
+                  · cases h
+          · split at h
+            · rename_i hwt
+              split at h
+              · cases h
+              · rename_i hcs
+                have hbs := check64_ok _ hcs
+                split at h
+                · cases h
+                · rename_i va hva
+                  split at h
+                  · cases h
+                  · rename_i r hr
+                    obtain ⟨a', st', ss⟩ := r
+                    obtain ⟨ha', rfl, rfl⟩ := one_ok va a' st' ss hr
+                    simp only [Pure.pure, Except.pure] at h
+                    cases h
+                    have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal va hva .word
+                      (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hbs)
+                    rw [layout_wide R C st hres tgt hwt] at hl
+                    cases hl
+                    refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
+                    · rw [ha']; intro hpa
+                      simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa
+                      exact List.all_eq_true.mpr (extL_closed closed_pure _ _ hpa)
+                    · rw [ha']; intro hra
+                      exact extL_closed (closed_reads _ _ _) _ _ (hra _ (List.mem_singleton_self _))
+                    · rw [ha']; intro env m loc hwa
+                      simp only [List.map] at hwa
+                      rw [rel_scalar] at hwa
+                      rw [rel_limbs, pval_extL, hwa]
+                      simp only [IExpr.denote]
+                      rw [limbs_cast_nw hplat src tgt hbs hwt]
+            · split at h
+              · cases h
+              · rename_i hcs
+                have hbs := check64_ok _ hcs
+                split at h
+                · cases h
+                · rename_i hct
+                  have hbt := check64_ok _ hct
+                  split at h
+                  · cases h
+                  · rename_i va hva
+                    have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal va hva .word
+                      (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hbs)
+                    split at h
+                    · cases h
+                    · rename_i r hr
+                      obtain ⟨a', st', ss⟩ := r
+                      obtain ⟨ha', rfl, rfl⟩ := one_ok va a' st' ss hr
+                      simp only [Pure.pure, Except.pure] at h
+                      cases h
+                      rw [layout_eq R C st hres] at hl
+                      obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hbt
+                      refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
+                      · rw [ha']; intro hpa
+                        simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa
+                        simp [pureE_norm _ _ hpa]
+                      · rw [ha']; intro hra
+                        exact mem_single (readsIn_norm _ _ (hra _ (List.mem_singleton_self _)))
+                      · rw [ha']; intro env m loc hwa
+                        simp only [List.map] at hwa ⊢
+                        rw [rel_scalar] at hwa; rw [rel_scalar]
+                        simp only [pval_norm, hwa, IExpr.denote, scalarWord_cast hplat src tgt hbs hbt]
       | castFromBool tgt a =>
           simp only [IExpr.std] at hstd
           simp only [IExpr.callees] at hcal
           simp only [expr, Bind.bind, Except.bind] at h
           split at h
-          · cases h
-          · rename_i hct
-            have hbt := check64_ok _ hct
-            have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal v h .word
-              (by rw [layout_eq R C st hres]; rfl)
-            rw [layout_eq R C st hres] at hl
-            obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl
-            refine ExprRes.congr W₀ R C prog hA ?_
-            intro env m loc hwa
-            have hlen := rep_len W₀ R C (hA.1.res hres) rfl (by rw [hA.1.2.1, layout_eq R C st hres]; rfl) hwa
-            obtain ⟨w, hw⟩ := List.length_eq_one_iff.mp hlen
-            rw [hw] at hwa ⊢
-            rw [rel_bool] at hwa; rw [rel_scalar]
-            simp only [hwa, IExpr.denote, scalarWord_castFromBool hplat tgt hbt]
+          · rename_i hwt
+            split at h
+            · cases h
+            · rename_i va hva
+              split at h
+              · cases h
+              · rename_i r hr
+                obtain ⟨b', st', ss⟩ := r
+                obtain ⟨hb', rfl, rfl⟩ := one_ok va b' st' ss hr
+                simp only [Pure.pure, Except.pure] at h
+                cases h
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal va hva .word
+                  (by rw [layout_eq R C st hres]; rfl)
+                rw [layout_wide R C st hres tgt hwt] at hl
+                cases hl
+                refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
+                · rw [hb']; intro hpa
+                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa
+                  exact List.all_eq_true.mpr (extL_closed closed_pure _ _ hpa)
+                · rw [hb']; intro hra
+                  exact extL_closed (closed_reads _ _ _) _ _ (hra _ (List.mem_singleton_self _))
+                · rw [hb']; intro env m loc hwa
+                  simp only [List.map] at hwa
+                  rw [rel_bool] at hwa
+                  rw [rel_limbs, pval_extL, hwa]
+                  simp only [IExpr.denote]
+                  rw [limbs_castFromBool tgt hwt]
+                  rfl
+          · split at h
+            · cases h
+            · rename_i hct
+              have hbt := check64_ok _ hct
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstd hcal v h .word
+                (by rw [layout_eq R C st hres]; rfl)
+              rw [layout_eq R C st hres] at hl
+              obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hbt
+              refine ExprRes.congr W₀ R C prog hA ?_
+              intro env m loc hwa
+              have hlen := rep_len W₀ R C (hA.1.res hres) rfl (by rw [hA.1.2.1, layout_eq R C st hres]; rfl) hwa
+              obtain ⟨w, hw⟩ := List.length_eq_one_iff.mp hlen
+              rw [hw] at hwa ⊢
+              rw [rel_bool] at hwa; rw [rel_scalar]
+              simp only [hwa, IExpr.denote, scalarWord_castFromBool hplat tgt hbt]
       | boolBinop op a b =>
           simp only [IExpr.std] at hstd
           simp only [IExpr.callees] at hcal
@@ -1390,39 +1802,76 @@ theorem expr_correct_aux : ∀ (n : Nat),
           obtain ⟨hcmp, hbeq, hstda, hstdb⟩ := hstd
           simp only [expr, Bind.bind, Except.bind] at h
           split at h
-          · cases h
-          · rename_i sg hsg
-            have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+          · rename_i hwd
+            obtain ⟨ty, rfl, hw, -⟩ := cmpWide_ty R C st hres α hcmp hwd
             split at h
             · cases h
             · rename_i va hva
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               split at h
               · cases h
               · rename_i vb hvb
                 have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+                simp only [Pure.pure, Except.pure] at h
+                cases h
+                rw [layout_eq R C st hres] at hl
+                obtain rfl := layoutAt_bool _ _ hl
+                refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                · intro hpa hpb
+                  simp only [List.all_cons, List.all_nil, Bool.and_true]
+                  exact cmpWideW_closed closed_pure _ _ _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb)
+                · intro hra hrb
+                  exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                · intro env m loc hwa hwb
+                  rw [rel_limbs] at hwa hwb
+                  simp only [List.map]
+                  rw [rel_bool, cmpWideW_ne]
+                  have hlen : va.vals.length = vb.vals.length := by
+                    have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
+                    simp only [List.length_map, limbsOf_length] at h1 h2; omega
+                  have he : eqB (va.vals.map (pval loc)) (vb.vals.map (pval loc)) =
+                      @BEq.beq _ inst (a.denote env) (b.denote env) := by
+                    rw [hwa, hwb]; exact Bool.eq_iff_iff.mpr ((wide_eq ty hw _ _).trans (hbeq _ _).symm)
+                  simp only [pval, L.BinOp.eval, pval_word]
+                  rw [pval_eqW loc _ _ hlen, he]
+                  simp only [IExpr.denote]
+                  exact (boolWord_not _).symm
+          · split at h
+            · cases h
+            · rename_i sg hsg
+              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+              split at h
+              · cases h
+              · rename_i va hva
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
                 split at h
                 · cases h
-                · rename_i r hr
-                  obtain ⟨a', b', st', ss⟩ := r
-                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st' ss hr
-                  simp only [Pure.pure, Except.pure] at h
-                  cases h
-                  rw [layout_eq R C st hres] at hl
-                  obtain rfl := layoutAt_bool _ _ hl
-                  refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                  · rw [ha', hb']; intro hpa hpb
-                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                    simp [pureE, hpa, hpb]
-                  · rw [ha', hb']; intro hra hrb
-                    exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                  · rw [ha', hb']; intro env m loc hwa hwb
-                    simp only [List.map] at hwa hwb ⊢
-                    rw [rel_bool]
-                    simp only [pval, IExpr.denote]
-                    exact bne_words hplat W₀ R C st hres α hcmp inst hbeq sg hsg (a.denote env) (b.denote env)
-                      (pval loc a') (pval loc b') m hwa hwb
+                · rename_i vb hvb
+                  have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                    (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                  split at h
+                  · cases h
+                  · rename_i r hr
+                    obtain ⟨a', b', st', ss⟩ := r
+                    obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st' ss hr
+                    simp only [Pure.pure, Except.pure] at h
+                    cases h
+                    rw [layout_eq R C st hres] at hl
+                    obtain rfl := layoutAt_bool _ _ hl
+                    refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                    · rw [ha', hb']; intro hpa hpb
+                      simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                      simp [pureE, hpa, hpb]
+                    · rw [ha', hb']; intro hra hrb
+                      exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
+                    · rw [ha', hb']; intro env m loc hwa hwb
+                      simp only [List.map] at hwa hwb ⊢
+                      rw [rel_bool]
+                      simp only [pval, IExpr.denote]
+                      exact bne_words hplat W₀ R C st hres α hcmp inst hbeq sg hsg (a.denote env) (b.denote env)
+                        (pval loc a') (pval loc b') m hwa hwb
       | decide c =>
           simp only [IExpr.std] at hstd
           simp only [IExpr.callees] at hcal
@@ -2638,29 +3087,54 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpVals, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                first
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpa' hpb')
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpb' hpa')
+              · intro hra hrb
+                first
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                simp only [ICond.denote]
+                rw [cmpWideC_eq, cval_eqC, hwa, hwb]
+                exact wide_eq_words ty hw _ _ _ _ _ rfl rfl
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureC, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb
-                  simp only [cval, ICond.denote]
-                  exact cmp_eq_words hplat W₀ R C st hres α hcmp sg hsg _ _ _ _ _ m hwa hwb
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureC, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb
+                    simp only [cval, ICond.denote]
+                    exact cmp_eq_words hplat W₀ R C st hres α hcmp sg hsg _ _ _ _ _ m hwa hwb
       | lt a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -2674,29 +3148,54 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpVals, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                first
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpa' hpb')
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpb' hpa')
+              · intro hra hrb
+                first
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                simp only [ICond.denote]
+                rw [hsgn, cmpWideC_lt, cval_ltC, hwa, hwb]
+                exact wide_lt_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureC, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb
-                  simp only [cval, ICond.denote]
-                  exact cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureC, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb
+                    simp only [cval, ICond.denote]
+                    exact cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb
       | le a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -2710,29 +3209,56 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpVals, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                first
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpa' hpb')
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpb' hpa')
+              · intro hra hrb
+                first
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                simp only [ICond.denote]
+                rw [hsgn, cmpWideC_le]
+                simp only [cval]
+                rw [cval_ltC, hwa, hwb]
+                exact wide_le_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureC, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb
-                  simp only [cval, ICond.denote]
-                  exact cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureC, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb
+                    simp only [cval, ICond.denote]
+                    exact cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb
       | gt a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -2746,29 +3272,54 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpVals, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                first
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpa' hpb')
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpb' hpa')
+              · intro hra hrb
+                first
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                simp only [ICond.denote]
+                rw [hsgn, cmpWideC_lt, cval_ltC, hwa, hwb]
+                exact wide_lt_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureC, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact readsInC_cmp _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb
-                  simp only [cval, ICond.denote, GT.gt]
-                  exact cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureC, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact readsInC_cmp _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb
+                    simp only [cval, ICond.denote, GT.gt]
+                    exact cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa
       | ge a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -2782,29 +3333,56 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpVals, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                first
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpa' hpb')
+                  | exact condP_pure _ (cmpWideC_closed closed_pure _ _ _ _ hpb' hpa')
+              · intro hra hrb
+                first
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                simp only [ICond.denote]
+                rw [hsgn, cmpWideC_le]
+                simp only [cval]
+                rw [cval_ltC, hwa, hwb]
+                exact wide_le_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureC, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact readsInC_cmp _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb
-                  simp only [cval, ICond.denote, GE.ge]
-                  exact cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine CondRes.of2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureC, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact readsInC_cmp _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb
+                    simp only [cval, ICond.denote, GE.ge]
+                    exact cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa
     · intro st hres hresC ctx hctxb Γ c hsz hstd hcal e st' ss h
       cases c with
       | bool b =>
@@ -2865,29 +3443,57 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpW, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                simp only [List.all_cons, List.all_nil, Bool.and_true]
+                first
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpa' hpb'
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpb' hpa'
+              · intro hra hrb
+                first
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                have hlen : va.vals.length = vb.vals.length := by
+                  have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
+                  simp only [List.length_map, limbsOf_length] at h1 h2; omega
+                simp only [List.map, ICond.denote, List.cons.injEq, and_true]
+                rw [cmpWideW_eq, pval_eqW loc _ _ hlen, hwa, hwb]; exact congrArg boolWord (wide_eq_words ty hw _ _ _ _ _ rfl rfl)
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureE, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb ⊢
-                  simp only [pval, ICond.denote, evalW_eq_boolWord]
-                  rw [cmp_eq_words hplat W₀ R C st hres α hcmp sg hsg _ _ _ _ _ m hwa hwb]
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureE, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb ⊢
+                    simp only [pval, ICond.denote, evalW_eq_boolWord]
+                    rw [cmp_eq_words hplat W₀ R C st hres α hcmp sg hsg _ _ _ _ _ m hwa hwb]
       | lt a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -2901,29 +3507,57 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpW, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                simp only [List.all_cons, List.all_nil, Bool.and_true]
+                first
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpa' hpb'
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpb' hpa'
+              · intro hra hrb
+                first
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                have hlen : va.vals.length = vb.vals.length := by
+                  have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
+                  simp only [List.length_map, limbsOf_length] at h1 h2; omega
+                simp only [List.map, ICond.denote, List.cons.injEq, and_true]
+                rw [hsgn, cmpWideW_lt, pval_ltW loc _ _ _ hlen, hwa, hwb]; exact congrArg boolWord (wide_lt_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl)
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureE, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb ⊢
-                  simp only [pval, ICond.denote, evalW_eq_boolWord]
-                  rw [cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb]
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureE, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb ⊢
+                    simp only [pval, ICond.denote, evalW_eq_boolWord]
+                    rw [cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb]
       | le a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -2937,29 +3571,60 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpW, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                simp only [List.all_cons, List.all_nil, Bool.and_true]
+                first
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpa' hpb'
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpb' hpa'
+              · intro hra hrb
+                first
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                have hlen : va.vals.length = vb.vals.length := by
+                  have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
+                  simp only [List.length_map, limbsOf_length] at h1 h2; omega
+                simp only [List.map, ICond.denote, List.cons.injEq, and_true]
+                rw [hsgn, cmpWideW_le]
+                simp only [pval, L.BinOp.eval, pval_word]
+                rw [pval_ltW loc _ _ _ hlen.symm, hwa, hwb, show (UInt64.ofNat 1 : L.Word) = 1 from rfl, ← boolWord_not]
+                exact congrArg boolWord (wide_le_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl)
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureE, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb ⊢
-                  simp only [pval, ICond.denote, evalW_eq_boolWord]
-                  rw [cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb]
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureE, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb ⊢
+                    simp only [pval, ICond.denote, evalW_eq_boolWord]
+                    rw [cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa hwb]
       | gt a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -2973,29 +3638,57 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpW, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                simp only [List.all_cons, List.all_nil, Bool.and_true]
+                first
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpa' hpb'
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpb' hpa'
+              · intro hra hrb
+                first
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                have hlen : va.vals.length = vb.vals.length := by
+                  have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
+                  simp only [List.length_map, limbsOf_length] at h1 h2; omega
+                simp only [List.map, ICond.denote, List.cons.injEq, and_true]
+                rw [hsgn, cmpWideW_lt, pval_ltW loc _ _ _ hlen.symm, hwa, hwb]; exact congrArg boolWord (wide_lt_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl)
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureE, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact mem_single (readsIn_cmpw _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _)))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb ⊢
-                  simp only [pval, ICond.denote, GT.gt, evalW_eq_boolWord]
-                  rw [cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa]
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureE, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact mem_single (readsIn_cmpw _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _)))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb ⊢
+                    simp only [pval, ICond.denote, GT.gt, evalW_eq_boolWord]
+                    rw [cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa]
       | ge a b =>
         rename_i α ord inst
         simp only [ICond.callees] at hcal
@@ -3009,29 +3702,60 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · rename_i vb hvb
             simp only [cmpW, Bind.bind, Except.bind] at h
             split at h
-            · cases h
-            · rename_i sg hsg
-              have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+            · rename_i hwd
+              obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
+              have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+                (layout_wide R C st hres ty hw)
               have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
-                (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
-              split at h
+                (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
+              simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
+              cases h
+              refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+              · intro hpa hpb
+                have hpa' := List.all_eq_true.mp hpa
+                have hpb' := List.all_eq_true.mp hpb
+                simp only [List.all_cons, List.all_nil, Bool.and_true]
+                first
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpa' hpb'
+                  | exact cmpWideW_closed closed_pure _ _ _ _ hpb' hpa'
+              · intro hra hrb
+                first
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
+                  | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
+              · intro env m loc hwa hwb
+                rw [rel_limbs] at hwa hwb
+                have hlen : va.vals.length = vb.vals.length := by
+                  have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
+                  simp only [List.length_map, limbsOf_length] at h1 h2; omega
+                simp only [List.map, ICond.denote, List.cons.injEq, and_true]
+                rw [hsgn, cmpWideW_le]
+                simp only [pval, L.BinOp.eval, pval_word]
+                rw [pval_ltW loc _ _ _ hlen, hwa, hwb, show (UInt64.ofNat 1 : L.Word) = 1 from rfl, ← boolWord_not]
+                exact congrArg boolWord (wide_le_words W₀ R C ty hw ord hord _ _ _ _ _ rfl rfl)
+            · split at h
               · cases h
-              · rename_i r hr
-                obtain ⟨a', b', st₁, ss₁⟩ := r
-                obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
-                simp only [↓reduceIte, Pure.pure, Except.pure] at h
-                cases h
-                refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
-                · rw [ha', hb']; intro hpa hpb
-                  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                  simp [pureE, hpa, hpb]
-                · rw [ha', hb']; intro hra hrb
-                  exact mem_single (readsIn_cmpw _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _)))
-                · rw [ha', hb']; intro env m loc hwa hwb
-                  simp only [List.map] at hwa hwb ⊢
-                  simp only [pval, ICond.denote, GE.ge, evalW_eq_boolWord]
-                  rw [cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa]
+              · rename_i sg hsg
+                have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
+                have hA := ihe st hres hresC ctx hctxb a (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) b
+                  (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
+                split at h
+                · cases h
+                · rename_i r hr
+                  obtain ⟨a', b', st₁, ss₁⟩ := r
+                  obtain ⟨ha', hb', rfl, rfl⟩ := two_ok va vb a' b' st₁ ss₁ hr
+                  simp only [↓reduceIte, Pure.pure, Except.pure] at h
+                  cases h
+                  refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
+                  · rw [ha', hb']; intro hpa hpb
+                    simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+                    simp [pureE, hpa, hpb]
+                  · rw [ha', hb']; intro hra hrb
+                    exact mem_single (readsIn_cmpw _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _)))
+                  · rw [ha', hb']; intro env m loc hwa hwb
+                    simp only [List.map] at hwa hwb ⊢
+                    simp only [pval, ICond.denote, GE.ge, evalW_eq_boolWord]
+                    rw [cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb hwa]
 
 
 include hplat hW hal in

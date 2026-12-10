@@ -4,6 +4,7 @@ public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.CompileL
 public import Aeneas.Deep.CompileLScalars
+public import Aeneas.Deep.CompileLLimbs
 public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics
 @[expose] public section
@@ -177,7 +178,7 @@ mutual
   argument may differ from the element's, the compiler checks that they agree when it lays
   the closure out) the words of the container then the index, and that of the borrow of an
   array as a slice (`Array.from_slice`) the words of the array; a slice iterator the words
-  of its slice then its index, within the slice. -/
+  of its slice then its index, within the slice; a scalar wider than a word its limbs. -/
   def Rep (W : WEnv N) (m : L.Mem) : (l : Layout) → (τ : Ty N) → τ.denote W.env → List L.Word → Prop
     | l, .var i, x, ws => W.rep i l m x ws
     | .word, .scalar ty, x, ws => ws = [scalarWord ty x]
@@ -226,6 +227,7 @@ mutual
     | .back lb, .arrow _ (.array τ k), f, ws =>
       ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)),
         HEq f (Std.Array.from_slice a) ∧ Rep W m lb (.array τ k) a ws
+    | .limbs n, .scalar ty, x, ws => ws = limbsOf n (scalarNat ty x)
     | .iter le, .adt (.builtin .sliceIter) [τ] [], it, ws =>
       ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice it)).length,
           UInt64.ofNat (core.slice.iter.Iter.i it)] ∧
@@ -286,6 +288,8 @@ theorem Rep_scalar (ty : ScalarTy) (x : ty.denote) : Rep W m .word (.scalar ty) 
 theorem Rep_bool (b : Bool) : Rep W m .word .bool b ws = (ws = [boolWord b]) := by rw [Rep]
 theorem Rep_unit (u : Unit) : Rep W m .word .unit u ws = (ws = [0]) := by rw [Rep]
 theorem Rep_char (c : Char) : Rep W m .word .char c ws = (ws = [charWord c]) := by rw [Rep]
+theorem Rep_limbs (n : Nat) (ty : ScalarTy) (x : ty.denote) :
+    Rep W m (.limbs n) (.scalar ty) x ws = (ws = limbsOf n (scalarNat ty x)) := by rw [Rep]
 theorem Rep_tuple (ls : List Layout) (tys : List (Ty N)) (x : Tys.denoteTuple W.env tys) :
     Rep W m (.tuple ls) (.tuple tys) x ws = RepTuple W m ls tys x ws := by rw [Rep]
 theorem Rep_cont (la lb : Layout) (α β : Ty N) (a : α.denote W.env) :
@@ -515,7 +519,8 @@ macro "rep_trivial" hW:ident hm:ident hr:ident : tactic =>
     | (rw [Rep_scalar] at $hr:ident ⊢; exact $hr:ident)
     | (rw [Rep_bool] at $hr:ident ⊢; exact $hr:ident)
     | (rw [Rep_unit] at $hr:ident ⊢; exact $hr:ident)
-    | (rw [Rep_char] at $hr:ident ⊢; exact $hr:ident))
+    | (rw [Rep_char] at $hr:ident ⊢; exact $hr:ident)
+    | (rw [Rep_limbs] at $hr:ident ⊢; exact $hr:ident))
 
 theorem repAt_mono {σ : TyEnv} (f : Layout → (t : Ty N) → L.Mem → t.denote σ → List L.Word → Prop)
     (hf : FMono f) : ∀ (targs : List (Ty N)) (i : Nat) (l : Layout) (m m' : L.Mem)
@@ -1292,7 +1297,8 @@ theorem subst_aux : ∀ (n : Nat),
           | (rw [Rep_scalar, Rep_scalar]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl)
           | (rw [Rep_bool, Rep_bool]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl)
           | (rw [Rep_unit, Rep_unit]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl)
-          | (rw [Rep_char, Rep_char]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl))) <;>
+          | (rw [Rep_char, Rep_char]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl)
+          | (rw [Rep_limbs, Rep_limbs]; have e : x = x' := eq_of_heq hx; subst e; exact Iff.rfl))) <;>
         (try (simp only [Rep]; done))
       -- a tuple
       · rename_i ls tys
@@ -1502,8 +1508,22 @@ variable [Repr N] [DecidableEq N]
 
 /-! ### The inversion of the layouts -/
 
+/-- The layout of a scalar: a word, or two limbs for the 128-bit scalars -/
+theorem layoutAt_scalar' (p : Ty N → E Layout) (ty : ScalarTy) (l : Layout)
+    (h : layoutAt p (.scalar ty) = .ok l) :
+    (l = .word ∧ bitsOf ty < 128) ∨ (l = .limbs 2 ∧ bitsOf ty = 128) := by
+  cases ty with
+  | u ty => cases ty <;> simp_all [layoutAt, bitsOf, Pure.pure, Except.pure]
+  | i ty => cases ty <;> simp_all [layoutAt, bitsOf, Pure.pure, Except.pure]
+
 theorem layoutAt_scalar (p : Ty N → E Layout) (ty : ScalarTy) (l : Layout)
-    (h : layoutAt p (.scalar ty) = .ok l) : l = .word ∧ bitsOf ty < 128 := by
+    (h : layoutAt p (.scalar ty) = .ok l) (hb : bitsOf ty < 128) : l = .word ∧ bitsOf ty < 128 := by
+  rcases layoutAt_scalar' p ty l h with h' | ⟨-, h'⟩
+  · exact h'
+  · omega
+
+theorem layoutAt_scalar_wide (p : Ty N → E Layout) (ty : ScalarTy) (hb : 128 ≤ bitsOf ty) :
+    layoutAt p (.scalar ty) = .ok (.limbs 2) := by
   cases ty with
   | u ty => cases ty <;> simp_all [layoutAt, bitsOf, Pure.pure, Except.pure]
   | i ty => cases ty <;> simp_all [layoutAt, bitsOf, Pure.pure, Except.pure]
@@ -1884,8 +1904,9 @@ theorem length_aux : ∀ (n : Nat),
         cases φ with
         | var i => exact (layoutAt_var _ i l h).elim
         | scalar ty =>
-          obtain ⟨rfl, _⟩ := layoutAt_scalar _ ty l h
-          rw [Rep_scalar] at hr; subst hr; rfl
+          rcases layoutAt_scalar' _ ty l h with ⟨rfl, _⟩ | ⟨rfl, _⟩
+          · rw [Rep_scalar] at hr; subst hr; rfl
+          · rw [Rep_limbs] at hr; subst hr; simp [Layout.size]
         | bool => obtain rfl := layoutAt_bool _ l h; rw [Rep_bool] at hr; subst hr; rfl
         | unit => obtain rfl := layoutAt_unit _ l h; rw [Rep_unit] at hr; subst hr; rfl
         | char => obtain rfl := layoutAt_char _ l h; rw [Rep_char] at hr; subst hr; rfl
@@ -2644,6 +2665,58 @@ theorem cmp_le_words (α : Ty N) (hcmp : CmpTy α) (ord : LE (α.denote (W₀.in
     subst hp; subst hq
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [← char_le]; exact decide_eq_decide.mpr (hord x y).symm
+
+
+/-! ### The comparisons of the wide scalars -/
+
+include hres in
+theorem cmpWide_ty (α : Ty N) (hcmp : CmpTy α) (hw : wideT (st.resolve α) = true) :
+    ∃ ty, α = .scalar ty ∧ wide ty = true ∧ wideSigned (st.resolve α) = isSigned ty := by
+  rw [hres] at hw ⊢
+  cases α <;> simp only [CmpTy] at hcmp <;> simp_all [wideT, wideSigned, subst]
+
+theorem wide_eq_words (ty : ScalarTy) (hw : wide ty = true) (x y : ty.denote) (d : Decidable (x = y))
+    (ps qs : List L.Word) (hp : ps = limbsOf 2 (scalarNat ty x)) (hq : qs = limbsOf 2 (scalarNat ty y)) :
+    eqB ps qs = @decide (x = y) d := by
+  subst hp hq
+  apply Bool.eq_iff_iff.mpr
+  rw [wide_eq ty hw x y, @decide_eq_true_iff _ d]
+
+theorem wide_lt_words (ty : ScalarTy) (hw : wide ty = true) (ord : LT ty.denote)
+    (hord : StdLT (N := N) (σ := (W₀.instW R C).env) (.scalar ty) ord) (x y : ty.denote) (d : Decidable (@LT.lt _ ord x y))
+    (ps qs : List L.Word) (hp : ps = limbsOf 2 (scalarNat ty x)) (hq : qs = limbsOf 2 (scalarNat ty y)) :
+    ltB (if isSigned ty then .slt else .ult) ps qs = @decide (@LT.lt _ ord x y) d := by
+  subst hp hq
+  cases ty with
+  | u t =>
+    simp only [isSigned, Bool.false_eq_true, ↓reduceIte]
+    rw [wide_lt_u t hw x y]
+    exact decide_eq_decide.mpr (hord x y).symm
+  | i t =>
+    simp only [isSigned, ↓reduceIte]
+    rw [wide_lt_i t hw x y]
+    exact decide_eq_decide.mpr (hord x y).symm
+
+theorem wide_le_words (ty : ScalarTy) (hw : wide ty = true) (ord : LE ty.denote)
+    (hord : StdLE (N := N) (σ := (W₀.instW R C).env) (.scalar ty) ord) (x y : ty.denote) (d : Decidable (@LE.le _ ord x y))
+    (ps qs : List L.Word) (hp : ps = limbsOf 2 (scalarNat ty x)) (hq : qs = limbsOf 2 (scalarNat ty y)) :
+    (!ltB (if isSigned ty then .slt else .ult) qs ps) = @decide (@LE.le _ ord x y) d := by
+  subst hp hq
+  cases ty with
+  | u t =>
+    simp only [isSigned, Bool.false_eq_true, ↓reduceIte]
+    rw [wide_lt_u t hw y x]
+    rw [show (@decide (@LE.le _ ord x y) d) = decide (x.val ≤ y.val) from decide_eq_decide.mpr (hord x y)]
+    by_cases hyx : y.val < x.val
+    · rw [decide_eq_true hyx, decide_eq_false (Nat.not_le.mpr hyx)]; rfl
+    · rw [decide_eq_false hyx, decide_eq_true (Nat.le_of_not_lt hyx)]; rfl
+  | i t =>
+    simp only [isSigned, ↓reduceIte]
+    rw [wide_lt_i t hw y x]
+    rw [show (@decide (@LE.le _ ord x y) d) = decide (x.val ≤ y.val) from decide_eq_decide.mpr (hord x y)]
+    by_cases hyx : y.val < x.val
+    · rw [decide_eq_true hyx, decide_eq_false (Int.not_le.mpr hyx)]; rfl
+    · rw [decide_eq_false hyx, decide_eq_true (Int.not_lt.mp hyx)]; rfl
 
 end
 

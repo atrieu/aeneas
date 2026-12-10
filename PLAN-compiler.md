@@ -1800,3 +1800,66 @@ unchanged byte for byte. The 405 others: 275 do not compile to the IR, 85 use
 
 **Next.** `step_by` (10); a layout for the opaque types given by the user (85); `DivOK`;
 automate `hcal`; L.5.
+
+### L.4d Scalars wider than a word: generic limbs (2026-12-10)
+
+**The representation.** A scalar of `64 n` bits is `n` words, the least significant first,
+holding the two's complement of its value: a new layout `.limbs n` (the last constructor of
+`Layout` again) and a clause of `Rep`: `ws = limbsOf n (scalarNat ty x)`, where `limbsOf n v`
+is the `n` digits of `v` in base `2 ^ 64` and `scalarNat ty x` the natural number of the bit
+vector. `layoutAt` lays `u128` and `i128` out as `.limbs 2`. The lemmas on `Rep` gain the
+case, memory-independent like a word; `layoutAt_scalar` now takes the bound `bitsOf ty <
+128` (its 27 users pass the one the compiler checked) and `layoutAt_scalar'` is the
+two-way inversion.
+
+**The operations** (`CompileL.lean`): each arm of the compiler on scalars is now `if wide ty
+then <limbs> else <the word, unchanged>`, so the earlier proofs gain one split and keep
+their body. The builders: `litL` (a literal), `addL` (the carry chain: the carry out of `a
++ b + c` is `(a + b <u a) | (a + b + c <u a + b)`), `subL` (`as + ~bs + 1`), `bitL`, `notL`,
+`eqC`/`ltC` and `eqW`/`ltW` (lexicographic from the most significant limb, compared
+signed on it for a signed type), `mulL` (`[a₀ b₀, mulhi a₀ b₀ + a₀ b₁ + a₁ b₀]`),
+`shlL`/`shrL`/`sarL` by a constant amount (`k = 0`, `k < 64`, `k ≥ 64`; the arithmetic
+shift through the existing `((a + 2^63) >> j) - (2^63 >> j)`), `extL` (a word extended:
+zeros, or the sign word `0 - (a >> 63)`), the casts (identity between `u128` and `i128`,
+the normalised low limb to a narrower type). Refused: the division of 128-bit scalars, and
+their shifts by an amount which is not a constant (dalek only shifts by literals).
+
+**The proofs.** `CompileLLimbs.lean` (new), generic in the number of limbs: `limbsOf_mod`,
+`addW_limbsOf` (by induction, the carry lemma `carryW_ofNat`), `notW_limbsOf` (the
+complement is `2 ^ (64 n) - 1 - v`), `subW_limbsOf`, the bitwise operations (`bitW_limbsOf`
+from `Nat.and_div_two_pow` and friends), `eqB_limbsOf`, `ltB_limbsOf`; on two limbs, from
+the bridge `limbs2_bv` (the limbs of a 128-bit vector are its halves): `mulW_limbsOf` (on
+the naturals, `ring`), the shifts (`bv_decide`, stated with the `UInt64` shifts so that the
+counts are taken mod 64 as in L), the signed order (`bv_slt128`), the extensions and the
+truncations (`bv_decide` per width); and the semantic lemmas of the IR's operations
+(`limbs_uLit`, `scalarNat_bitop`, `limbs_bitNot`, `limbs_cast_*`, `wide_eq`, `wide_lt_u/i`;
+in `CompileLOps.lean`: `wide_add/sub/mul/shl/shr/neg`). The cases: the literals, the
+bitwise operations, the casts and `bne` in `CompileLExpr`, the ten comparisons (as
+conditions and as words), `scalarBinop_case` and `neg_case` in `CompileLStmt`. The values of
+the builders are pure and read the context by one lemma per builder over any property of
+expressions closed under the constants, `bin` and `cmpw` (`Closed`, `condP`).
+
+**Lessons.** `!a = b` parses as `!(a = b)`. A `bv_decide` lemma about shifts matches L only
+when stated with the `UInt64` shifts (counts mod 64), not the `BitVec` ones. `IExpr.denote`
+of a node does not unfold by `rfl` in a goal (`simp only [IExpr.denote]`). A rewrite with a
+lemma whose right side carries a `Decidable` instance as an argument leaves a metavariable:
+`exact congrArg …` instead. `UInt64.ofNat 1` and `1` do not match syntactically in a
+rewrite. Restructuring proofs by script: a block ends at the first line indented no deeper
+than its label, not at the next `|`.
+
+**Validation.** `Aeneas.Deep` builds, no `sorry`, the axioms unchanged (and the new
+`bv_decide` lemmas' native axioms); `Tests/L.lean` runs 21 new guards on the interpreter
+(dalek's `m`, the carry and the borrow, the shifts left, logical and arithmetic, under and
+over 64, the negation, the orders signed and unsigned, the literals, the casts).
+`tests/lean` builds (4,060 jobs). Dalek (`build/dalek-trial/pipeline-L4d.sh`): L
+**1,197/1,582** instances (1,177 in L.4c): the 20 functions of the 128-bit scalars all
+compile, among them the field multiplication and squaring of the 64-bit backend
+(`FieldElement51::mul`, `pow2k`, `square_limbs`, the helper `m`) and the scalar arithmetic
+(`Scalar52::mul_internal`, `montgomery_reduce`, `Scalar::reduce`); C unchanged byte for
+byte. (The report counts 18 more deep terms, 1,399/1,967: the test terms of
+`Tests/L.lean` are in the environment.) The 385 others: 275 do not compile to the IR, 85
+use `subtle::Choice`, 10 `step_by`, 9 builtin types with no layout, 6 take closures as
+parameters.
+
+**Next.** A layout for the opaque types given by the user (`subtle::Choice`, 85); `step_by`
+(10); the front end (the 275); `DivOK`; automate `hcal`; L.5.

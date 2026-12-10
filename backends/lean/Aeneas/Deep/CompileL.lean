@@ -81,6 +81,9 @@ inductive Layout where
   /-- A slice iterator (`slice::Iter<T>`): three words, the slice (the offset and the
   length) then the index of the next element -/
   | iter (elem : Layout)
+  /-- A scalar wider than a word (`u128`, `i128`): `n` words, the least significant first,
+  holding the two's complement of its value -/
+  | limbs (n : Nat)
   deriving Repr, Inhabited
 
 mutual
@@ -95,6 +98,7 @@ mutual
     | .setter c => c.size + 1
     | .back b => b.size
     | .iter _ => 3
+    | .limbs n => n
   def Layout.sizes : List Layout → Nat
     | [] => 0
     | l :: ls => l.size + Layout.sizes ls
@@ -154,7 +158,7 @@ mutual
   /-- The layout of a closed type, `prev` being the layout of the fields of an ADT (one
   level of nesting less) -/
   def layoutAt (prev : Ty N → E Layout) : Ty N → E Layout
-    | .scalar (.u .U128) | .scalar (.i .I128) => throw "128-bit scalars are not supported"
+    | .scalar (.u .U128) | .scalar (.i .I128) => pure (.limbs 2)
     | .scalar _ | .bool | .unit | .char => pure .word
     | .tuple tys => do pure (.tuple (← layoutsAt prev tys))
     | .controlFlow a b => do pure (.cf (← layoutAt prev a) (← layoutAt prev b))
@@ -284,6 +288,159 @@ def scalarOp (op : ScalarBinop) (ty : ScalarTy) (a b : L.Expr) : E L.Expr := do
       pure (.bin .sub (.bin .shr (.bin .add a h) b) (.bin .shr h b))
     else pure (.bin .shr a b)
   | .div | .rem => throw "division is a call"
+
+/-! ### Scalars wider than a word
+
+A scalar of `64 n` bits (`u128`, `i128`: `n = 2`) is `n` words, the least significant
+first, holding the two's complement of its value (`Layout.limbs`). Its operations are
+rendered over the lists of its limbs: the addition propagates a carry (the subtraction adds
+the complement and `1`), the bitwise operations act limb by limb, the comparisons are
+lexicographic from the most significant limb (compared signed for a signed type); the
+multiplication and the shifts by a constant are written for two limbs. -/
+
+/-- The scalars wider than a word -/
+def wide (ty : ScalarTy) : Bool := 128 ≤ bitsOf ty
+
+/-- The carry out of `a + b + c`, `c` being `0` or `1` -/
+def carryE (a b c : L.Expr) : L.Expr :=
+  .bin .or (.cmpw .ult (.bin .add a b) a) (.cmpw .ult (.bin .add (.bin .add a b) c) (.bin .add a b))
+
+/-- The limbs of `as + bs + c`, wrapping -/
+def addL : List L.Expr → List L.Expr → L.Expr → List L.Expr
+  | a :: as, b :: bs, c => .bin .add (.bin .add a b) c :: addL as bs (carryE a b c)
+  | _, _, _ => []
+
+/-- A bitwise operation, limb by limb -/
+def bitL (op : L.BinOp) : List L.Expr → List L.Expr → List L.Expr
+  | a :: as, b :: bs => .bin op a b :: bitL op as bs
+  | _, _ => []
+
+/-- The complement, limb by limb -/
+def notL (as : List L.Expr) : List L.Expr := as.map fun a => .bin .xor a (word (2 ^ 64 - 1))
+
+/-- `as - bs`, wrapping: `as + ~bs + 1` -/
+def subL (as bs : List L.Expr) : List L.Expr := addL as (notL bs) (word 1)
+
+/-- The `n` limbs of the constant `v` -/
+def litL : Nat → Nat → List L.Expr
+  | 0, _ => []
+  | n + 1, v => word v :: litL n (v / 2 ^ 64)
+
+/-- Equality, limb by limb, as a condition -/
+def eqC : List L.Expr → List L.Expr → L.Cond
+  | [a], [b] => .cmp .eq a b
+  | a :: as, b :: bs => .and (.cmp .eq a b) (eqC as bs)
+  | _, _ => .cmp .ne (word 0) (word 0)
+
+/-- `as < bs`, lexicographic from the most significant limb, compared with `top` (`ult`, or
+`slt` for a signed type), the others unsigned -/
+def ltC (top : L.Cmp) : List L.Expr → List L.Expr → L.Cond
+  | [a], [b] => .cmp top a b
+  | a :: as, b :: bs => .or (ltC top as bs) (.and (eqC as bs) (.cmp .ult a b))
+  | _, _ => .cmp .ne (word 0) (word 0)
+
+/-- Equality, limb by limb, as a word -/
+def eqW : List L.Expr → List L.Expr → L.Expr
+  | [a], [b] => .cmpw .eq a b
+  | a :: as, b :: bs => .bin .and (.cmpw .eq a b) (eqW as bs)
+  | _, _ => word 0
+
+/-- `as < bs` as a word -/
+def ltW (top : L.Cmp) : List L.Expr → List L.Expr → L.Expr
+  | [a], [b] => .cmpw top a b
+  | a :: as, b :: bs => .bin .or (ltW top as bs) (.bin .and (eqW as bs) (.cmpw .ult a b))
+  | _, _ => word 0
+
+/-- A comparison of the IR on wide scalars, as a condition -/
+def cmpWideC (signed : Bool) (c : String) (as bs : List L.Expr) : L.Cond :=
+  let top := if signed then L.Cmp.slt else .ult
+  match c with
+  | "lt" => ltC top as bs
+  | "le" => .not (ltC top bs as)
+  | "ne" => .not (eqC as bs)
+  | _ => eqC as bs
+
+/-- A comparison of the IR on wide scalars, as a word -/
+def cmpWideW (signed : Bool) (c : String) (as bs : List L.Expr) : L.Expr :=
+  let top := if signed then L.Cmp.slt else .ult
+  match c with
+  | "lt" => ltW top as bs
+  | "le" => .bin .xor (ltW top bs as) (word 1)
+  | "ne" => .bin .xor (eqW as bs) (word 1)
+  | _ => eqW as bs
+
+/-- The product of two-limb scalars, wrapping -/
+def mulL : List L.Expr → List L.Expr → List L.Expr
+  | [a₀, a₁], [b₀, b₁] =>
+    [.bin .mul a₀ b₀, .bin .add (.bin .add (.bin .mulhi a₀ b₀) (.bin .mul a₀ b₁)) (.bin .mul a₁ b₀)]
+  | _, _ => []
+
+/-- The arithmetic shift of a word by `j < 64` (L shifts logically) -/
+def sarE (a : L.Expr) (j : Nat) : L.Expr :=
+  .bin .sub (.bin .shr (.bin .add a (word (2 ^ 63))) (word j)) (word (2 ^ 63 / 2 ^ j))
+
+/-- The shift left of a two-limb scalar by a constant `k < 128` -/
+def shlL (k : Nat) : List L.Expr → List L.Expr
+  | [a₀, a₁] =>
+    if k = 0 then [a₀, a₁]
+    else if k < 64 then [.bin .shl a₀ (word k), .bin .or (.bin .shl a₁ (word k)) (.bin .shr a₀ (word (64 - k)))]
+    else [word 0, .bin .shl a₀ (word (k - 64))]
+  | _ => []
+
+/-- The logical shift right of a two-limb scalar by a constant `k < 128` -/
+def shrL (k : Nat) : List L.Expr → List L.Expr
+  | [a₀, a₁] =>
+    if k = 0 then [a₀, a₁]
+    else if k < 64 then [.bin .or (.bin .shr a₀ (word k)) (.bin .shl a₁ (word (64 - k))), .bin .shr a₁ (word k)]
+    else [.bin .shr a₁ (word (k - 64)), word 0]
+  | _ => []
+
+/-- The arithmetic shift right of a two-limb scalar by a constant `k < 128` -/
+def sarL (k : Nat) : List L.Expr → List L.Expr
+  | [a₀, a₁] =>
+    if k = 0 then [a₀, a₁]
+    else if k < 64 then [.bin .or (.bin .shr a₀ (word k)) (.bin .shl a₁ (word (64 - k))), sarE a₁ k]
+    else [sarE a₁ (k - 64), sarE a₁ 63]
+  | _ => []
+
+/-- The sign of a word: all ones if negative, zero otherwise -/
+def signE (a : L.Expr) : L.Expr := .bin .sub (word 0) (.bin .shr a (word 63))
+
+/-- A word (zero- or sign-extended to 64 bits) extended to `n` limbs -/
+def extL (signed : Bool) (n : Nat) (a : L.Expr) : List L.Expr :=
+  a :: List.replicate (n - 1) (if signed then signE a else word 0)
+
+/-- The two's complement of an integer, at `bits` bits -/
+def twosOf (bits : Nat) (n : Int) : Nat := (n % (2 ^ bits : Int)).toNat
+
+/-- A resolved descriptor of a wide scalar, and its signedness -/
+def wideT {N : Type} : Ty N → Bool
+  | .scalar ty => wide ty
+  | _ => false
+
+def wideSigned {N : Type} : Ty N → Bool
+  | .scalar ty => isSigned ty
+  | _ => false
+
+/-- The type of the amount of a shift (a word-sized type for the other operations) -/
+def shiftRhs : ScalarBinop → ScalarTy
+  | .shl r | .shr r => r
+  | _ => .u .U64
+
+/-- A checked operation of the IR on wide scalars (unchecked: wrapping; the shifts by a
+constant amount, the divisions refused) -/
+def wideOp (op : ScalarBinop) (ty : ScalarTy) (as bs : List L.Expr) : E (List L.Expr) :=
+  match op, bs with
+  | .add, _ => pure (addL as bs (word 0))
+  | .sub, _ => pure (subL as bs)
+  | .mul, _ => pure (mulL as bs)
+  | .shl _, [.const k] =>
+    if k.toNat < 128 then pure (shlL k.toNat as) else throw "shift amount out of range"
+  | .shr _, [.const k] =>
+    if k.toNat < 128 then pure (if isSigned ty then sarL k.toNat as else shrL k.toNat as)
+    else throw "shift amount out of range"
+  | .shl _, _ | .shr _, _ => throw "the shift of a 128-bit scalar by a variable amount is not supported"
+  | .div, _ | .rem, _ => throw "the division of 128-bit scalars is not supported"
 
 /-- The name of the division routine of an operation, if it is one -/
 def divCall : ScalarBinop → Option String
@@ -493,6 +650,10 @@ def one (va : Val N) : E (L.Expr × St N × List L.Stmt) := do
 /-- A comparison of the IR on the values of its operands -/
 def cmpVals (resolve : Ty N → Ty N) (α : Ty N) (c : String) (va vb : Val N) (swap : Bool) :
     E (L.Cond × St N × List L.Stmt) := do
+  if wideT (resolve α) then
+    let (as, bs) := if swap then (vb.vals, va.vals) else (va.vals, vb.vals)
+    pure (cmpWideC (wideSigned (resolve α)) c as bs, vb.st, va.stmts ++ vb.stmts)
+  else
   let signed ← cmpSigned resolve α
   let (a, b, st, ss) ← two va vb
   let (a, b) := if swap then (b, a) else (a, b)
@@ -501,6 +662,10 @@ def cmpVals (resolve : Ty N → Ty N) (α : Ty N) (c : String) (va vb : Val N) (
 /-- A comparison as a word -/
 def cmpW (resolve : Ty N → Ty N) (α : Ty N) (c : String) (va vb : Val N) (swap : Bool) :
     E (L.Expr × St N × List L.Stmt) := do
+  if wideT (resolve α) then
+    let (as, bs) := if swap then (vb.vals, va.vals) else (va.vals, vb.vals)
+    pure (cmpWideW (wideSigned (resolve α)) c as bs, vb.st, va.stmts ++ vb.stmts)
+  else
   let signed ← cmpSigned resolve α
   let (a, b, st, ss) ← two va vb
   let (a, b) := if swap then (b, a) else (a, b)
@@ -627,26 +792,55 @@ mutual
         pure { stmts := va.stmts ++ sa ++ [copyBlock (.var o) (.var a) (.bin .mul (.var len) (word le.size))] ++
                  storeWords (.var o) (.var i) le.size va.vals, vals := [.var o, .var len], st }
       | _ => throw "closures are not supported"
-    | .uscalarLit ty n _ => do check64 (.u ty); pure { vals := [word n], st }
-    | .iscalarLit ty n _ => do check64 (.i ty); pure { vals := [word (wordOfInt n)], st }
+    | .uscalarLit ty n _ =>
+      if wide (.u ty) then pure { vals := litL 2 n, st }
+      else do check64 (.u ty); pure { vals := [word n], st }
+    | .iscalarLit ty n _ =>
+      if wide (.i ty) then pure { vals := litL 2 (twosOf 128 n), st }
+      else do check64 (.i ty); pure { vals := [word (wordOfInt n)], st }
     | .boolLit b => pure { vals := [word (if b then 1 else 0)], st }
     | .unitLit => pure { vals := [word 0], st }
-    | .scalarBitop op ty a b => do
+    | .scalarBitop op ty a b =>
+      if wide ty then do
+        let va ← expr st ctx a
+        let vb ← expr va.st ctx b
+        pure { stmts := va.stmts ++ vb.stmts, vals := bitL (bitop op) va.vals vb.vals, st := vb.st }
+      else do
       check64 ty
       let va ← expr st ctx a
       let vb ← expr va.st ctx b
       let (a, b, st, ss) ← two va vb
       pure { stmts := ss, vals := [.bin (bitop op) a b], st }
-    | .bitNot ty a => do
+    | .bitNot ty a =>
+      if wide ty then do
+        let va ← expr st ctx a
+        pure { stmts := va.stmts, vals := notL va.vals, st := va.st }
+      else do
       check64 ty
       let (a, st, ss) ← one (← expr st ctx a)
       let all := if isSigned ty then 2 ^ 64 - 1 else 2 ^ (bitsOf ty) - 1
       pure { stmts := ss, vals := [.bin .xor a (word all)], st }
-    | .cast src tgt a => do
+    | .cast src tgt a =>
+      if wide src then do
+        let va ← expr st ctx a
+        if wide tgt then pure va
+        else do
+          check64 tgt
+          let a₀ :: _ := va.vals | throw "limbs expected"
+          pure { stmts := va.stmts, vals := [norm tgt a₀], st := va.st }
+      else if wide tgt then do
+        check64 src
+        let (a, st, ss) ← one (← expr st ctx a)
+        pure { stmts := ss, vals := extL (isSigned src) 2 a, st }
+      else do
       check64 src; check64 tgt
       let (a, st, ss) ← one (← expr st ctx a)
       pure { stmts := ss, vals := [norm tgt a], st }
-    | .castFromBool tgt a => do check64 tgt; expr st ctx a
+    | .castFromBool tgt a =>
+      if wide tgt then do
+        let (b, st, ss) ← one (← expr st ctx a)
+        pure { stmts := ss, vals := extL false 2 b, st }
+      else do check64 tgt; expr st ctx a
     | .boolBinop op a b => do
       let va ← expr st ctx a
       let vb ← expr va.st ctx b
@@ -655,7 +849,12 @@ mutual
     | .boolNot a => do
       let (a, st, ss) ← one (← expr st ctx a)
       pure { stmts := ss, vals := [.bin .xor a (word 1)], st }
-    | .bne (α := α) (inst := _) a b => do
+    | .bne (α := α) (inst := _) a b =>
+      if wideT (st.resolve α) then do
+        let va ← expr st ctx a
+        let vb ← expr va.st ctx b
+        pure { stmts := va.stmts ++ vb.stmts, vals := [cmpWideW false "ne" va.vals vb.vals], st := vb.st }
+      else do
       let _ ← cmpSigned st.resolve α
       let va ← expr st ctx a
       let vb ← expr va.st ctx b
@@ -860,7 +1059,14 @@ mutual
       let (name, st) := crateInst st (ctorName g) targs cargs
       let (ss, ls, st) := callTo st name n []
       pure (ss ++ yield d (vars ls), st)
-    | .scalarBinop op ty a b => do
+    | .scalarBinop op ty a b =>
+      if wide ty then do
+        check64 (shiftRhs op)
+        let va ← expr st ctx a
+        let vb ← expr va.st ctx b
+        let vs ← wideOp op ty va.vals vb.vals
+        pure (va.stmts ++ vb.stmts ++ yield d vs, vb.st)
+      else do
       check64 ty
       check64 (op.rhsTy ty)
       let va ← expr st ctx a
@@ -872,7 +1078,11 @@ mutual
         let (sc, ls, st) := callTo st f 1 [a, b]
         pure (ss ++ sc ++ yield d (vars ls), st)
       | none => pure (ss ++ yield d [← scalarOp op ty a b], st)
-    | .neg ty a => do
+    | .neg ty a =>
+      if wide (.i ty) then do
+        let va ← expr st ctx a
+        pure (va.stmts ++ yield d (subL (litL 2 0) va.vals), va.st)
+      else do
       check64 (.i ty)
       let (a, st, ss) ← one (← expr st ctx a)
       pure (ss ++ yield d [norm (.i ty) (.bin .sub (word 0) a)], st)

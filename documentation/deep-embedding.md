@@ -504,7 +504,10 @@ pure compiler to the syntax of L which is the object of the correctness theorem 
 tool interprets (`e2e-l run`) and compiles to x86-64 with a verified compiler (`e2e-l asm`),
 checking per program that the text parses back to the program (`Aeneas/Deep/LPrint.lean`).
 A value is a list of 64-bit words (one per slot of its type), narrow scalars are masked or
-sign-extended, `/` and `%` call long-division routines emitted with the program, and
+sign-extended, a `u128` or an `i128` is two words (its *limbs*, the least significant
+first: the addition propagates a carry, the multiplication uses `mulhi`, the comparisons
+are lexicographic; their shifts by a variable amount and their divisions are refused),
+`/` and `%` call long-division routines emitted with the program, and
 the recursive functions are compiled but reported as outside the theorem. The containers
 live in an **arena** with value semantics: one word array `HEAP` and a global `TOP`, a
 bump allocator `__alloc` emitted with the program (it aborts when the arena is
@@ -525,8 +528,8 @@ character; the components of a tuple; the tag and the fields of every variant of
 the tag and both payloads of a `ControlFlow`), with a fuel bounding the nesting of the
 ADTs; a block for an array, its offset and length for a slice or a vector; the
 container and the index for the backward function of `index_mut`; the slice and the index
-for a slice iterator), and refuses the types
-it cannot lay out (type variables, `Result`, 128-bit scalars, an array which does not fit
+for a slice iterator; two limbs for a 128-bit scalar), and refuses the types
+it cannot lay out (type variables, `Result`, an array which does not fit
 the arena, the closures which are not the backward functions of the borrows). Where the IR only states that two denotations are equal
 (the fields of a constructor, the field of a projection, the arguments and the result of a
 call, the shape of a `switch`), the layout depends on the descriptor, so the compiler
@@ -555,7 +558,11 @@ on scalars are the operations of L on the words followed by the compiler's norma
 (mask or sign extension), decided by `bv_decide` at the widths 8, 16, 32 and 64 (`usize`
 on a 64-bit platform, the hypothesis `System.Platform.numBits = 64` of the theorems);
 `CompileLOps.lean` adds the checked operations (the wrapping arithmetic, the shifts, the
-unsigned divisions as calls of the division routines, the negation), `CompileLPrim.lean`
+unsigned divisions as calls of the division routines, the negation), `CompileLLimbs.lean`
+the scalars wider than a word (the addition, the subtraction, the bitwise operations, the
+equality and the unsigned order on `n` limbs for any `n`, by induction on the limbs; the
+product, the shifts by a constant, the signed order and the casts on two limbs, the
+product on the naturals and the rest by `bv_decide`), `CompileLPrim.lean`
 the primitives of the containers and of the iterators (the representation of the result
 from the representations of the arguments, and the inversions of the models: an index
 which returns was in bounds).
