@@ -1200,19 +1200,22 @@ variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N]
 /-- The outcome of compiling a crate: the program, the functions not compiled (with the
 reason), and the instances which are recursive (the correctness theorem of phase L excludes
 them, by the order of its call graph) -/
-structure Outcome where
+structure Outcome (N : Type) where
   prog : L.Prog
   failures : List String
   recursive : List String
+  /-- The instances compiled (name, base name, arguments), in the order of `prog` -/
+  insts : List (String × String × List (Ty N) × List CArg) := []
 
 /-- Compile the functions of a crate: the closed ones, then the instances they reach (a
 worklist, as the C printer) -/
-partial def compileCrate (fns : List (AnyDeep N F G)) : Outcome := Id.run do
+partial def compileCrate (fns : List (AnyDeep N F G)) : Outcome N := Id.run do
   let closed := fns.filter fun f => f.nTypes == 0 && f.nConsts == 0
   let mut work : List (String × List (Ty N) × List CArg) := closed.map fun f => (f.name, [], [])
   let mut seen : List String := []
   let mut prog : L.Prog := []
   let mut failures : List String := []
+  let mut compiled : List (String × String × List (Ty N) × List CArg) := []
   -- the call graph, by instance name
   let mut edges : List (String × List String) := []
   repeat
@@ -1236,6 +1239,7 @@ partial def compileCrate (fns : List (AnyDeep N F G)) : Outcome := Id.run do
         | .error m => failures := failures ++ [s!"{name}: not compiled to L ({m})"]
         | .ok (fd, insts) =>
           prog := prog ++ [(name, fd)]
+          compiled := compiled ++ [(name, base, targs, cargs)]
           edges := edges ++ [(name, insts.map fun (b, ts, cs) => funName b ts cs)]
           work := work ++ insts
   -- the recursive instances: on a cycle of the call graph
@@ -1250,7 +1254,8 @@ partial def compileCrate (fns : List (AnyDeep N F G)) : Outcome := Id.run do
       stack := ((edges.lookup n).getD []) ++ stack
     pure out
   let recursive := (edges.map (·.1)).filter fun n => (reach n).contains n
-  pure { prog := prog ++ [("__udiv64", udiv), ("__urem64", urem), ("__alloc", allocFn)], failures, recursive }
+  pure { prog := prog ++ [("__udiv64", udiv), ("__urem64", urem), ("__alloc", allocFn)], failures, recursive,
+         insts := compiled }
 
 end
 

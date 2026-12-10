@@ -236,6 +236,109 @@ def runW (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word) 
 #guard runW "wext" [18446744073709551615] == some [18446744073709551615, 18446744073709551615]
 #guard runW "wtrunc" [8589934599, 9] == some [7]
 
+/-! ## The stores in place: the analysis (phase L.5b)
+
+The decisions of `CompileLOwn.analyze` on small terms: a store into a fresh block, read
+through a variable dead after it, is in place within the function; a store into a block
+another live variable references, or through a variable read after it, is a copy; a
+store into a parameter is in place only when the parameter is consumed (phase L.5d). -/
+
+local notation "Arr4" => Ty.array U32W (CArg.lit 4 (by decide))
+
+/-- The decisions of the analysis on a closed term, and the parameters it consumes -/
+def storesOf {Γ : List (Ty TypeName)} {τ : Ty TypeName} (mode : CompileLOwn.Mode)
+    (e : Expr TypeName FunName GlobalName ⟨[], []⟩ Γ τ) : Option (List String × List Nat) :=
+  match compile e with
+  | .error _ => none
+  | .ok s =>
+    let (sites, sm) := CompileLOwn.analyze mode id id (fun _ => none) (fun _ => false) s
+    some (sites.toList.map fun s => match s.decision with
+      | .inPlace => s!"{s.kind}:in-place"
+      | .copy why => s!"{s.kind}:copy({why})", sm.consumed)
+
+/-- `let a := [x; 4]` -/
+def repeat4 {Γ : List (Ty TypeName)} (x : Var TypeName Γ U32W) : Deep Γ Arr4 :=
+  .call (.prim .arrayRepeat) [U32W] [.lit 4 (by decide)] [U32W] Arr4 rfl rfl (.cons (.var x) .nil)
+
+/-- `a.index_mut(i)` -/
+def borrow4 {Γ : List (Ty TypeName)} (a : Var TypeName Γ Arr4) (i : Nat) (h : i ≤ Std.UScalar.cMax .Usize) :
+    Deep Γ (.result (.tuple [U32W, .arrow U32W Arr4])) :=
+  .call (.prim .arrayIndexMut) [U32W] [.lit 4 (by decide)] [Arr4, .scalar (.u .Usize)]
+    (.result (.tuple [U32W, .arrow U32W Arr4])) rfl rfl (.cons (.var a) (.cons (.uscalarLit .Usize i h) .nil))
+
+/-- `a.update(i, x)` -/
+def update4 {Γ : List (Ty TypeName)} (a : Var TypeName Γ Arr4) (i : Nat) (h : i ≤ Std.UScalar.cMax .Usize)
+    (x : Var TypeName Γ U32W) : Deep Γ (.result Arr4) :=
+  .call (.prim .arrayUpdate) [U32W] [.lit 4 (by decide)] [Arr4, .scalar (.u .Usize), U32W] (.result Arr4)
+    rfl rfl (.cons (.var a) (.cons (.uscalarLit .Usize i h) (.cons (.var x) .nil)))
+
+/-- `let mut a = [x; 4]; a[1] = x; a` through the borrow -/
+def fresh_set.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.bind (borrow4 .zero 1 (by decide)) (.tuple (.cons .ignore (.cons .var .nil)))
+      -- back=0, a=1, x=2
+      (.ok (.app (.var .zero) (.var (.succ (.succ .zero))))))
+
+/-- The same, returning the array before the store too -/
+def fresh_set_live.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
+  .let_ (repeat4 .zero) .var
+    (.bind (borrow4 .zero 1 (by decide)) (.tuple (.cons .ignore (.cons .var .nil)))
+      (.ok (.tuple (.cons (.app (.var .zero) (.var (.succ (.succ .zero)))) (.cons (.var (.succ .zero)) .nil)))))
+
+/-- Two updates of a fresh array -/
+def fresh_update2.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.bind (update4 .zero 0 (by decide) (.succ .zero)) .var
+      -- b=0, a=1, x=2
+      (update4 .zero 1 (by decide) (.succ (.succ .zero))))
+
+/-- An update, the array before it read after -/
+def update_keep.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
+  .let_ (repeat4 .zero) .var
+    (.bind (update4 .zero 0 (by decide) (.succ .zero)) .var
+      (.ok (.tuple (.cons (.var (.succ .zero)) (.cons (.var .zero) .nil)))))
+
+/-- Two names of one block: the store through one, the other read after -/
+def alias_update.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.let_ (.var .zero) .var
+      -- b=0, a=1, x=2
+      (.bind (update4 .zero 0 (by decide) (.succ (.succ .zero))) .var
+        -- c=0, b=1, a=2, x=3
+        (.ok (.tuple (.cons (.var .zero) (.cons (.var (.succ (.succ .zero))) .nil))))))
+
+#guard storesOf {} fresh_set.deep == some (["setter:in-place"], [])
+#guard storesOf {} fresh_set_live.deep == some (["setter:copy(aliased)"], [])
+#guard storesOf {} fresh_update2.deep == some (["arrayUpdate:in-place", "arrayUpdate:in-place"], [])
+#guard storesOf {} update_keep.deep == some (["arrayUpdate:copy(live after)"], [])
+#guard storesOf {} alias_update.deep == some (["arrayUpdate:copy(aliased)"], [])
+-- a parameter: a copy within the function; in place when it is consumed
+#guard storesOf {} arr_incr.deep == some (["setter:copy(parameter)"], [])
+#guard storesOf { params := true, calls := true } arr_incr.deep == some (["setter:in-place"], [0])
+-- the borrow of an array as a slice: its backward function references the block
+#guard storesOf { params := true, calls := true } arr_slice_set.deep == some (["sliceUpdate:copy(aliased)"], [])
+-- the compiler still copies: the terms run as their models
+def fnsO : List (Option (String × _root_.L.FunDecl)) := [
+  compileTo "fresh_set" fresh_set.deep,
+  compileTo "fresh_update2" fresh_update2.deep,
+  compileTo "alias_update" alias_update.deep]
+
+#guard fnsO.all (·.isSome)
+
+def progO : _root_.L.Prog := fnsO.filterMap id ++ [("__alloc", allocFn)]
+
+def runO (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word × List _root_.L.Word) :=
+  match _root_.L.run progO 100000 f args (arena []) with
+  | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
+  | .error _ => none
+
+#guard runO "fresh_set" [5] == some ([4], [5, 5, 5, 5, 5, 5, 5, 5])
+#guard runO "fresh_update2" [5] == some ([8], [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5])
+#guard runO "alias_update" [5] == some ([4, 0], [5, 5, 5, 5, 5, 5, 5, 5])
+
 /-! ## The signature tables of the driver
 
 The driver compiles a crate whose function or global instance is noncomputable (axiomatized

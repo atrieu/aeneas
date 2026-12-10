@@ -1977,3 +1977,87 @@ neither do the C and the L of dalek. ≈ 15,700 proof lines (+310).
 
 **Next.** L.5b: the analysis in the compiler (dead marks, owned flags, the decision per
 site), still copying everywhere, and the report on dalek.
+
+### L.5b The analysis of the stores in place (2026-12-10)
+
+**A separate pass.** `Aeneas/Deep/CompileLOwn.lean` (new, ≈ 800 lines, computable,
+untrusted) decides, at every store of every instance the compiler compiles, whether it could
+be done in place. The compiler does not use the decisions yet: it still copies at every
+store, and `#deep_l` reports (a summary per configuration in the log, the decisions of each
+instance as `# stores:` comments in the `.l` file, which con-agua's parser skips;
+`CompileL.Outcome` now lists the instances compiled). I chose a pass of its own rather
+than dead marks and owned flags in the compiler's context: the compiler and its proofs stay
+untouched until L.5c, which brings the same rules into the compiler next to the proofs that
+need them.
+
+**The analysis.** An alias analysis by abstract values (`AV`): the *roots* (abstract blocks
+of the arena) a value may reference and, for a container, the root of its own block;
+tuples and structures by component; a `ControlFlow` as two alternatives which never
+coexist; the backward function of a borrow by the container it captured. A store into a
+container read through a variable `v` (possibly under projections) is in place when `v`
+occurs once in the statement and not after it (*dead*), and the root of the block is
+known, not pinned, and referenced by no other variable occurring in the statement or after
+it (*owned*). *Pinned* roots are the blocks the body does not own: parameters, call results,
+loop states, as the configuration says. Only a container's own block is written (by a store
+or by a callee it is transferred to); the blocks of its elements stay pinned.
+
+**Three configurations** (`Mode`), one per later step:
+- *L.5c, within functions*: parameters, call results and loop states pinned.
+- *L.5d, consumed parameters and calls*: a parameter is consumed when the body stores into
+  its block in place or transfers it to a consumed parameter of a callee; at a call, the
+  argument of a consumed parameter is transferred when owned and dead after the call,
+  copied otherwise; the result of a call is owned when the arguments it may return are.
+  Each callee has a summary (`Summ`): its consumed parameters, the parameters each component
+  of its result may reference (a tree mirroring the result), whether the containers of its
+  result are in distinct blocks: the contract L.5d proves per function. A crate-wide
+  fixpoint, callees first. A parameter is consumed only when some call transfers to it
+  (otherwise every caller would copy where the function copies once): the others are
+  pinned and the fixpoint repeated.
+- *L.5e, loop states*: a component of the state is owned across the iterations when every
+  `continue` gives it an owned block (a fixpoint over the body); a state not owned at the
+  entry is copied there, once per run of the loop, when the body uses it in place.
+
+**Dalek.** 331 stores in the 1,197 instances (291 `arrayUpdate`, 12 setters of borrows, 4
+`sliceUpdate`, 24 `vecPush`), 104 of them in loop functions and their bodies:
+
+| Configuration | In place | In loops | Stores still copying | Copies added |
+|---|---|---|---|---|
+| L.5c, within functions | 217 | 2/104 | 114 (83 parameters, 24 pushes, 7 call results) | none |
+| L.5d, consumed parameters and calls | 228 | 2/104 | 103 | 40 at calls (24 transfers); 6 parameters consumed |
+| L.5e, loop states | 306 | 80/104 | 25 (24 pushes, 1 parameter) | 136 at calls (198 transfers), 31 at loop entries; 146 parameters consumed |
+
+L.5c alone gets two thirds of the stores: the arrays a function builds and fills
+(`[0; n]` then stores, as in `mul_internal`, `square_internal`, `to_bytes`). The stores in
+loops are in the loop bodies, functions of their own storing into their parameters: L.5d
+alone barely helps, as the state of the loop is not owned and every iteration copies at the
+call to the body. With L.5e every store but the pushes is in place, and a loop copies its
+state at most once, at its entry. The copies at calls are almost all one pattern, `&a + &b`
+and `square` (`let mut output = *self; output += rhs`): the function consumes its
+parameter, and the callers which keep their value copy at the call. That moves the copy the
+function would have made, one per call either way, out of the function; 4 of these copies
+are in loops. The static counts understate the gain: L.4 copies at each store, so per
+iteration of a loop and per store into a fresh array, where L.5e copies once per loop run
+and per call at most.
+
+**Validation.** `Aeneas.Deep` builds. `Tests/L.lean` has 8 new guards on the decisions: a
+fresh array stored into through a borrow and through two updates is in place; the array
+read after the store is a copy (live after); an alias read after is a copy (aliased); a
+parameter is a copy, in place when consumed; `as_mut_slice` is a copy (its backward function
+references the block). It also has 3 new runs (the compiler still copies). `tests/lean`
+builds. The `loops` crate: 0/4 in place within functions, 4/4 with loop states (each of the
+three loops copies its state at the entry and transfers it to its body at each iteration).
+Dalek: the L program and the C unchanged (the compiler did not change); `#deep_l` takes
+about the same time (1 min 44 s, the analysis of the three configurations included).
+
+**Lessons.** The two payloads of a `ControlFlow` are alternatives: as components, the
+result of every loop body looks like it reuses its blocks. A callee's result may reference
+only the arguments its summary says, component by component: the coarse "any argument" makes
+two loop states alias as soon as they pass through the body. A pinned root must never mark
+its parameter consumed (the refusal fixpoint did not terminate: a refused parameter was
+still marked consumed through the blocks of its elements).
+
+**Next.** L.5c: the compiler does the stores in place within a function, by the rules of
+`storeAt`, with the abstract values next to the locals in its context; the theorem relates
+the roots to footprints (`Fp`, L.5a): the representation of every live variable is in the
+blocks of its roots, the blocks of distinct owned roots are disjoint, and `CtxRel` holds on
+the live variables.
