@@ -294,6 +294,19 @@ def fresh_update2.deep : Deep [U32W] (.result Arr4) :=
       -- b=0, a=1, x=2
       (update4 .zero 1 (by decide) (.succ (.succ .zero))))
 
+/-- `a.update(i, n)`, a literal -/
+def update4L {Γ : List (Ty TypeName)} (a : Var TypeName Γ Arr4) (i : Nat) (h : i ≤ Std.UScalar.cMax .Usize)
+    (n : Nat) (hn : n ≤ Std.UScalar.cMax .U32) : Deep Γ (.result Arr4) :=
+  .call (.prim .arrayUpdate) [U32W] [.lit 4 (by decide)] [Arr4, .scalar (.u .Usize), U32W] (.result Arr4)
+    rfl rfl (.cons (.var a) (.cons (.uscalarLit .Usize i h) (.cons (.uscalarLit .U32 n hn) .nil)))
+
+/-- `let mut a = [x; 4]; a[0] = 1; a[1] = 2; a[2] = 3; a` -/
+def fill3.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    (.bind (update4L .zero 0 (by decide) 1 (by decide)) .var
+      (.bind (update4L .zero 1 (by decide) 2 (by decide)) .var
+        (update4L .zero 2 (by decide) 3 (by decide))))
+
 /-- An update, the array before it read after -/
 def update_keep.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
   .let_ (repeat4 .zero) .var
@@ -320,10 +333,13 @@ def alias_update.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
 #guard storesOf { params := true, calls := true } arr_incr.deep == some (["setter:in-place"], [0])
 -- the borrow of an array as a slice: its backward function references the block
 #guard storesOf { params := true, calls := true } arr_slice_set.deep == some (["sliceUpdate:copy(aliased)"], [])
--- the compiler still copies: the terms run as their models
+-- the compiler stores in place into the block of an array it owns (the result of a store),
+-- read nowhere after (phase L.5c); the terms run as their models
 def fnsO : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "fresh_set" fresh_set.deep,
   compileTo "fresh_update2" fresh_update2.deep,
+  compileTo "fill3" fill3.deep,
+  compileTo "update_keep" update_keep.deep,
   compileTo "alias_update" alias_update.deep]
 
 #guard fnsO.all (·.isSome)
@@ -336,7 +352,12 @@ def runO (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word �
   | .error _ => none
 
 #guard runO "fresh_set" [5] == some ([4], [5, 5, 5, 5, 5, 5, 5, 5])
-#guard runO "fresh_update2" [5] == some ([8], [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5])
+-- the first update copies the block of `[x; 4]`, the second stores into the copy
+#guard runO "fresh_update2" [5] == some ([4], [5, 5, 5, 5, 5, 5, 5, 5])
+-- one copy, then two stores in place: `[1, 2, 3, 5]` in the copy
+#guard runO "fill3" [5] == some ([4], [5, 5, 5, 5, 1, 2, 3, 5])
+-- the array before the update is read after it: a copy
+#guard runO "update_keep" [5] == some ([0, 4], [5, 5, 5, 5, 5, 5, 5, 5])
 #guard runO "alias_update" [5] == some ([4, 0], [5, 5, 5, 5, 5, 5, 5, 5])
 
 /-! ## The signature tables of the driver

@@ -14,9 +14,10 @@ The compiler to L copies a container at every store into it (`arrayUpdate`, `sli
 arena, the words of the container, then the element. A store can be done in place, in the
 block of the container, when the container is *dead* after it (no later read of the
 variable holding it) and *owned* (no other live variable references its block). This
-module decides it, site by site, over the IR of the compiled instances; the compiler does
-not use the decisions yet (phase L.5c will, checking them), so it is untrusted and only
-reports (`PLAN-compiler.md`, phase L.5).
+module decides it, site by site, over the IR of the compiled instances; it is untrusted and
+only reports (`PLAN-compiler.md`, phase L.5): the compiler does the stores in place within
+a function by rules of its own, which it proves (phase L.5c, `CompileLInPlace.lean`), and
+the analysis measures what the later steps would add.
 
 The analysis is an alias analysis over the blocks of the arena, by abstract values (`AV`):
 every block allocated by the body is a *root*; a value knows the roots it may reference
@@ -27,7 +28,7 @@ the block is known, and when no other variable occurring there or later referenc
 Some roots are *pinned*: blocks the body does not own (a parameter, the result of a call,
 the state of a loop), whose stores are copies. Three configurations of the analysis
 (`Mode`) measure the three later steps of the phase: within a function (`L.5c`: every
-parameter, call result and loop state pinned); with consumed parameters and the transfer
+parameter, call result and loop state pinned; `strict`, the narrower rules of the compiler); with consumed parameters and the transfer
 of ownership through calls (`L.5d`: a parameter the body stores into is *consumed*, a
 crate-wide fixpoint; at a call, an argument for a consumed parameter is transferred when
 it is owned and dead after the call, otherwise copied there; the result of a call is owned
@@ -142,6 +143,11 @@ structure Mode where
   calls : Bool := false
   /-- The state of a loop is owned across the iterations (L.5e) -/
   loops : Bool := false
+  /-- The rules the compiler of phase L.5c proves: in place only for an `arrayUpdate`
+  statement of a chain of bindings (not in a branch, a loop or after a borrow), on an array
+  of scalars which is the result of a store; binding another value with blocks demotes
+  every owned block -/
+  strict : Bool := false
 
 inductive Decision where
   | inPlace
@@ -180,6 +186,11 @@ structure St where
   consumed : List Nat := []
   /-- The roots stored into in place, or transferred -/
   used : List Nat := []
+  /-- Inside a branch, a loop or the continuation of a borrow (strict) -/
+  nested : Nat := 0
+  /-- At an `arrayUpdate` statement (strict) -/
+  atStore : Bool := false
+  strictMode : Bool := false
 
 abbrev M := StateM St
 
@@ -325,6 +336,7 @@ partial def avOfTy (mk : M Nat) (fuel : Nat) (t : Ty N) (mkInner : M Nat := mk) 
 
 /-- Is the block `r` referenced by no live variable but `v`? (`none`, or why not) -/
 def ownedAt (ctx : List AV) (others : List Nat) (v : Option Nat) (r : Nat) : M (Option String) := do
+  if (← get).strictMode && (← get).nested > 0 then return some "nested"
   if r == 0 then return some "shared"
   if let some why := (← get).pinned.lookup r then return some why
   if others.any (fun w => some w != v && ((ctx[w]?.map fun a => a.roots.contains r).getD false)) then
@@ -336,8 +348,16 @@ place when `v` is dead after and the block owned, else a copy -/
 def storeAt (kind : String) (ctx : List AV) (others : List Nat) (v : Option Nat) (c x : AV) : M AV := do
   let copy (why : String) : M AV := do
     record kind (.copy why)
-    let r ← freshRoot
+    let st ← get
+    -- (strict: only the result of an `arrayUpdate` statement is owned)
+    let r ← if st.strictMode then
+        if kind == "arrayUpdate" && st.atStore then freshRoot
+        else pinnedRoot "not a chain store"
+      else freshRoot
     pure (.leaf (r :: union c.inner x.roots) (some r))
+  let st ← get
+  if st.strictMode && !(kind == "arrayUpdate" && st.atStore) then copy "not a chain store" else
+  if st.strictMode && !c.inner.isEmpty then copy "nested elements" else
   match v with
   | none => copy "not a variable"
   | some w =>
@@ -430,7 +450,7 @@ def primAV (ctx : List AV) (others : List Nat) (p : Prim) (args : List (Option N
     let r ← freshRoot
     pure (.leaf (r :: union (arg 0).inner (arg 1).roots) (some r))
   | .arrayRepeat => do
-    let r ← freshRoot
+    let r ← if (← get).strictMode then pinnedRoot "fresh, not a store" else freshRoot
     pure (.leaf (r :: (arg 0).roots) (some r))
   | .arrayIndex | .sliceIndex | .vecIndex => pure (.leaf (arg 0).inner none)
   | .arrayToSlice | .sliceIter | .sliceIntoIter | .arrayIntoIter | .lift => pure (arg 0)
@@ -491,7 +511,7 @@ mutual
     | .tuple es => do pure (.node (← exprs ctx others es) false)
     | .array _ _ _ es => do
       let avs ← exprs ctx others es
-      let r ← freshRoot
+      let r ← if (← get).strictMode then pinnedRoot "fresh, not a store" else freshRoot
       pure (.leaf (r :: avs.foldl (fun acc a => union acc a.roots) []) (some r))
     | .ctor T _ (elim := _) (inst := _) _ _ _ _ args => do
       let avs ← exprs ctx others args
@@ -523,6 +543,27 @@ mutual
       let _ ← expr ctx others b
 end
 
+/-- Inside a branch, a loop or the continuation of a borrow -/
+def nest {α : Type} (m : M α) : M α := do
+  modify fun st => { st with nested := st.nested + 1 }
+  let a ← m
+  modify fun st => { st with nested := st.nested - 1 }
+  pure a
+
+/-- Binding a value with blocks which is not the result of a store demotes every owned
+block (strict) -/
+def demote (ctx : List AV) (a : AV) (store : Bool) : M Unit := do
+  if (← get).strictMode && !store && !a.isFlat then
+    for av in ctx do
+      for r in av.roots do
+        if !(← get).pinned.any (·.1 == r) then
+          modify fun st => { st with pinned := (r, "demoted") :: st.pinned }
+
+/-- An `arrayUpdate` statement -/
+def isStore {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Bool
+  | .call (.prim .arrayUpdate) .. => true
+  | _ => false
+
 /-- Is the leaf `l` of the state `s` of a loop owned: its block known, not pinned, in no
 other leaf, referenced by no variable of `live`? -/
 def stateOwned (ctx : List AV) (live : List Nat) (s : AV) (l : AV) : M Bool := do
@@ -541,9 +582,11 @@ mutual
     | .fail _ _ => pure .flat
     | .letVal (Δ := Δ) e p k => do
       let a ← expr mode resolve resolveC summ ctx (occE e ++ down Δ.length (fvS k) ++ after) e
+      demote ctx a false
       stmt (bindPat resolve p a ++ ctx) (up Δ.length after) k
     | .letStmt (Δ := Δ) s p k | .bindStmt (Δ := Δ) s p k => do
       let a ← stmt ctx (down Δ.length (fvS k) ++ after) s
+      demote ctx a (isStore s)
       stmt (bindPat resolve p a ++ ctx) (up Δ.length after) k
     | .call f targs cargs _ τ _ _ args => do
       let others := occEs args ++ after
@@ -551,7 +594,11 @@ mutual
       let vs := (pathVars args).zip avs
       let a ← match f with
         | .crate fn => callAV mode resolve summ ctx others (instName resolve resolveC fn targs cargs) τ vs
-        | .prim p => primAV ctx others p vs
+        | .prim p => do
+          modify fun st => { st with atStore := true }
+          let a ← primAV ctx others p vs
+          modify fun st => { st with atStore := false }
+          pure a
       pure (if hasBlock resolve 8 τ then a else .flat)
     | .global _ _ _ τ _ => globalAV mode resolve τ
     | .scalarBinop _ _ a b => do
@@ -567,12 +614,12 @@ mutual
       pure .flat
     | .ite c t e => do
       cond mode resolve resolveC summ ctx (occC c ++ fvS t ++ fvS e ++ after) c
-      let a ← stmt ctx after t
-      let b ← stmt ctx after e
+      let a ← nest (stmt ctx after t)
+      let b ← nest (stmt ctx after e)
       pure (a.join b)
     | .switch T (inst := _) _ _ _ _ scrut brs => do
       let a ← expr mode resolve resolveC summ ctx (occE scrut ++ fvB brs ++ after) scrut
-      branches ctx after a ((TypeRef.variants T).length == 1) brs
+      nest (branches ctx after a ((TypeRef.variants T).length == 1) brs)
     | .loop (Δ := Δ) p init body => do
       let n := Δ.length
       let fb := fvS body
@@ -606,7 +653,7 @@ mutual
             stateRoots := stateRoots ++ [some r]
         let sa := (a₀.mapLeaves fun i _ => leaves.getD i .flat).1
         let ctxB := bindPat resolve p sa ++ ctx
-        let rb ← stmt ctxB afterB body
+        let rb ← nest (stmt ctxB afterB body)
         res := rb.proj 1
         let cont := rb.proj 0
         let cls := cont.leaves
@@ -640,7 +687,7 @@ mutual
       let pair : AV := match m with
         | .arraySlice => .node [c, .fn c true] false
         | _ => .node [.leaf c.inner none, .fn c false] false
-      stmt (bindPat resolve p pair ++ ctx) (up Δ.length after) k
+      nest (stmt (bindPat resolve p pair ++ ctx) (up Δ.length after) k)
 
   partial def branches {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
       (ctx : List AV) (after : List Nat) (a : AV) (single : Bool) :
@@ -660,6 +707,7 @@ end
 not consumed -/
 def analyze {Γ : List (Ty N)} {τ : Ty N} (refused : Nat → Bool) (s : Stmt N F G σ Γ τ) : Array Site × Summ :=
   let run : M AV := do
+    modify fun st => { st with strictMode := mode.strict }
     let mut ctx : List AV := []
     for h : i in [0:Γ.length] do
       let mk : M Nat := do
@@ -799,7 +847,8 @@ def report (fns : List (AnyDeep N F G)) (insts : List (String × String × List 
     List String × List String :=
   let is := instances fns insts
   let e := analyzeAll { params := true, calls := true, loops := true } is
-  ([summary "within functions (L.5c)" (analyzeAll {} is),
+  ([summary "within functions, the rules of the compiler (L.5c)" (analyzeAll { strict := true } is),
+    summary "within functions (L.5c)" (analyzeAll {} is),
     summary "with consumed parameters and calls (L.5d)" (analyzeAll { params := true, calls := true } is),
     summary "with loop states (L.5e)" e], details e)
 

@@ -973,10 +973,11 @@ theorem exec_storeIn (p : L.Prog) (base i : L.Expr) (hb : pureE base = true) (hi
     (hoff : pval s.loc base = UInt64.ofNat off) (hidx : pval s.loc i = UInt64.ofNat idx) (hidx' : idx < 2 ^ 64)
     (hbound : off + idx * k + k ≤ top s.mem) (hok : ArenaOK s.mem) :
     ∃ m', RunsTo p (storeWords base i k vs) s .normal { mem := m', loc := s.loc } ∧
-      MemExtW (blockAt (off + idx * k) k) s.mem m' ∧ heapWords m' (off + idx * k) k = vs.map (pval s.loc) := by
+      MemExtW (blockAt (off + idx * k) k) s.mem m' ∧ heapWords m' (off + idx * k) k = vs.map (pval s.loc) ∧
+      top m' = top s.mem := by
   obtain ⟨m', hrun, hw, hwords, habove⟩ := exec_storeWords p base i hb hi k hk vs hvs hlen s off idx hoff hidx hidx'
     (by have := hok.1; omega) hok.2
-  exact ⟨m', hrun, MemExtW.of_write hok hw habove, hwords⟩
+  exact ⟨m', hrun, MemExtW.of_write hok hw habove, hwords, hw.top_eq⟩
 
 /-- The stores of `cnt` chunks of `k` words into the block at `off` held by the local `o`:
 the block holds the chunks, the memory below it unchanged -/

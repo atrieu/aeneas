@@ -1,5 +1,5 @@
 module
-public import Aeneas.Deep.CompileLStmt
+public import Aeneas.Deep.CompileLInPlace
 public import Aeneas.Deep.CompileCorrect
 @[expose] public section
 

@@ -5,6 +5,7 @@ public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Compile
 public import Aeneas.Deep.CPrint
 public import Aeneas.Deep.L.Syntax
+public import Aeneas.Deep.IRFree
 @[expose] public section
 
 /-! # The compiler of the IR to L (phase L.1)
@@ -1017,9 +1018,96 @@ def fieldLocals (ls : List Nat) (off : Nat) : List Nat → List (List Nat)
   | [] => []
   | n :: sizes => (ls.drop off).take n :: fieldLocals ls (off + n) sizes
 
+/-- The owned block of a context (phase L.5c): variables by index, the first of which holds
+an array of scalars in a block which no other representation reads, the others its dead
+aliases (the variables the stores in place consumed); none when empty -/
+abbrev Own := List Nat
+
+/-! ### The stores in place (phase L.5c) -/
+
 mutual
-  /-- The statements of a statement of the IR, its value going to `d` -/
-  def stmt {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (d : Dest) :
+  /-- A descriptor whose values reference no block of the arena (their representation does
+  not read the memory) -/
+  def _root_.Aeneas.Deep.Ty.flatB : Ty N → Bool
+    | .scalar _ | .bool | .unit | .char => true
+    | .tuple tys => Tys.flatB tys
+    | _ => false
+  def _root_.Aeneas.Deep.Tys.flatB : List (Ty N) → Bool
+    | [] => true
+    | t :: ts => Ty.flatB t && Tys.flatB ts
+end
+
+/-- An array of scalars -/
+def scalarArray : Ty N → Bool
+  | .array (.scalar _) _ => true
+  | _ => false
+
+/-- The owned block in a context extended by `n` variables -/
+def Own.shift (own : Own) (n : Nat) : Own := own.map (· + n)
+
+/-- A call storing in place: `Array.update` on the variable holding the owned block, of an
+array of scalars, the variable read nowhere else in the call -/
+def inPlaceArgs {Γ : List (Ty N)} (own : Own) (f : FunRef F) {inputs : List (Ty N)} (τ : Ty N)
+    (args : IExprs N F G σ Γ inputs) : Bool :=
+  match own, f, args with
+  | h :: _, .prim .arrayUpdate, .cons (τ := τ₁) (.var a) rest =>
+    a.toNat == h && !rest.fvs.contains h && Ty.beq τ₁ τ && scalarArray τ
+  | _, _, _ => false
+
+theorem inPlaceArgs_nil {Γ : List (Ty N)} (f : FunRef F) {inputs : List (Ty N)} (τ : Ty N)
+    (args : IExprs N F G σ Γ inputs) : inPlaceArgs [] f τ args = false := rfl
+
+/-- A statement storing in place -/
+def inPlaceS {Γ : List (Ty N)} {τ : Ty N} (own : Own) : Stmt N F G σ Γ τ → Bool
+  | .call f _ _ _ τ _ _ args => inPlaceArgs own f τ args
+  | _ => false
+
+/-- A statement storing into an array of scalars (`Array.update` on a variable) -/
+def storeS {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Bool
+  | .call (.prim .arrayUpdate) _ _ _ τ _ _ (.cons (.var _) _) => scalarArray τ
+  | _ => false
+
+/-- A variable pattern -/
+def _root_.Aeneas.Deep.Pat.isVar {α : Ty N} {Δ : List (Ty N)} : Pat N α Δ → Bool
+  | .var => true
+  | _ => false
+
+/-- The store in place of `x` at the index `i` of the block whose offset is `a` -/
+def primInPlace (as : Val N) (targs : List (Ty N)) (cargs : List CArg) : E (Val N) := do
+  let (k, _) ← primArgs as.st targs cargs
+  match as.vals with
+  | a :: i :: x => pure { stmts := as.stmts ++ storeWords a i k x, vals := [a], st := as.st }
+  | _ => throw "the arguments of the update"
+
+/-- The owned block of the bound statement of `let p ← s; k` (with `own`, its owned block,
+of which `n` variables bound by `p`): `own` when `s` stores in place into it and its
+variable is not read by `k`, otherwise none -/
+def ownBound {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)} (own : Own) (s : Stmt N F G σ Γ α) (p : Pat N α' Δ)
+    (k : Stmt N F G σ (Δ ++ Γ) τ) : Own :=
+  match own with
+  | h :: _ => if inPlaceS own s && p.isVar && !(down Δ.length k.fvs).contains h then own else []
+  | [] => []
+
+/-- The owned block of the continuation: the result of a store in place, whose block the
+variable of the store and its dead aliases share; the result of a store by copy (a fresh
+block); the owned block before if the bound value has no block; otherwise none -/
+def ownCont {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)} (own : Own) (s : Stmt N F G σ Γ α) (p : Pat N α' Δ)
+    (k : Stmt N F G σ (Δ ++ Γ) τ) : Own :=
+  if !(ownBound own s p k).isEmpty then 0 :: own.shift 1
+  else if storeS s && p.isVar then [0]
+  else if α'.flatB then own.shift Δ.length
+  else []
+
+/-- The owned block after `let p := e`: the one before if the bound value has no block -/
+def ownLet (own : Own) (α : Ty N) (n : Nat) : Own :=
+  match own with
+  | [] => []
+  | _ => if α.flatB then own.shift n else []
+
+mutual
+  /-- The statements of a statement of the IR, its value going to `d`; `own`, the owned
+  blocks of the context not read after the statement -/
+  def stmt {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (own : Own) (d : Dest) :
       Stmt N F G σ Γ τ → E (List L.Stmt × St N)
     | .pure (τ := τ) e => do
       -- a `Result`-typed pure expression would be a value without a layout
@@ -1038,16 +1126,22 @@ mutual
       let v ← expr st ctx e
       let (ss, ls, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p ls
-      let (sk, st) ← stmt st (vs ++ ctx) d k
+      let (sk, st) ← stmt st (vs ++ ctx) (ownLet own α vs.length) d k
       pure (v.stmts ++ ss ++ sk, st)
     | .letStmt (α := α) s p k | .bindStmt (α := α) s p k => do
       if !α.plainB then throw s!"the bound type {reprStr α} is not plain"
       let (ls, st) := fresh st (← slots st.resolve α)
-      let (ss, st) ← stmt st ctx (.locals ls) s
+      let (ss, st) ← stmt st ctx (ownBound own s p k) (.locals ls) s
       let vs ← bindPat st.resolve p ls
-      let (sk, st) ← stmt st (vs ++ ctx) d k
+      let (sk, st) ← stmt st (vs ++ ctx) (ownCont own s p k) d k
       pure (ss ++ sk, st)
-    | .call f targs cargs inputs τ _ _ args => do
+    | .call f targs cargs inputs τ _ _ args =>
+      if inPlaceArgs own f τ args then do
+        checkSig st f targs cargs inputs (.result τ)
+        let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
+        let v ← primInPlace (← exprs st ctx args) targs cargs
+        pure (v.stmts ++ yield d v.vals, v.st)
+      else do
       checkSig st f targs cargs inputs (.result τ)
       let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
       let v ← call (← exprs st ctx args) f targs cargs τ
@@ -1089,8 +1183,8 @@ mutual
     | .assert _ => pure (yield d [word 0], st)
     | .ite c t e => do
       let (c, st, ss) ← cond st ctx c
-      let (st', st) ← stmt st ctx d t
-      let (se, st) ← stmt st ctx d e
+      let (st', st) ← stmt st ctx [] d t
+      let (se, st) ← stmt st ctx [] d e
       pure (ss ++ [.ite c (seqOf st') (seqOf se)], st)
     | .switch T (inst := _) targs cargs shape _ scrut brs => do
       checkShape st T targs cargs shape 0
@@ -1107,7 +1201,7 @@ mutual
       let (ss, stl, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p stl
       let (cf, st) := fresh st (1 + na + nb)
-      let (sb, st) ← stmt st (vs ++ ctx) (.locals cf) body
+      let (sb, st) ← stmt st (vs ++ ctx) [] (.locals cf) body
       let update := sets stl (vars ((cf.drop 1).take na))
       let done := yield d (vars (cf.drop (1 + na))) ++ [.brk]
       let w : L.Stmt := .while (.cmp .eq (word 0) (word 0))
@@ -1129,7 +1223,7 @@ mutual
           pure (sc, cl, st)
         | _, _ => throw "borrow"
       let vs ← bindPat st.resolve p ls
-      let (sk, st) ← stmt st (vs ++ ctx) d k
+      let (sk, st) ← stmt st (vs ++ ctx) [] d k
       pure (as.stmts ++ sl ++ sk, st)
   termination_by structural s => s
 
@@ -1141,7 +1235,7 @@ mutual
     | .nil => pure ([], st)
     | .cons b bs => do
       let (off, sizes) := variantOffset tagged vs i
-      let (sb, st) ← stmt st (fieldLocals ls off sizes ++ ctx) d b
+      let (sb, st) ← stmt st (fieldLocals ls off sizes ++ ctx) [] d b
       if tagged then
         let (rest, st) ← branches st ctx d tagged vs ls (i + 1) bs
         pure ([.ite (.cmp .eq (.var ls.head!) (word i)) (seqOf sb) (seqOf rest)], st)
@@ -1161,7 +1255,7 @@ def paramCtx (resolve : Ty N → Ty N) (Γ : List (Ty N)) : E (Ctx × Nat) := do
 def compileFn (resolve : Ty N → Ty N) (resolveC : CArg → CArg) {Γ : List (Ty N)} {τ : Ty N}
     (s : Stmt N F G σ Γ τ) : E (L.FunDecl × List (String × List (Ty N) × List CArg)) := do
   let (ctx, np) ← paramCtx resolve Γ
-  let (body, st) ← stmt { next := np, resolve, resolveC } ctx .ret s
+  let (body, st) ← stmt { next := np, resolve, resolveC } ctx [] .ret s
   pure ({ nparams := np, nlocals := st.next, body := seqOf body }, st.insts)
 
 end

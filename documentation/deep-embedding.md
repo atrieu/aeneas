@@ -553,9 +553,14 @@ base (`Rep_subst`, for plain descriptors), it is preserved by an extension of th
 top written), the words have the size of the layout (`Rep_length`). For the stores in
 place (phase L.5, in progress), `MemExtW D` allows writes below the old top on the write
 set `D` (`MemExt` is the empty one), and a footprint `Fp … S` of a representation is a set
-`S` such that every extension that writes outside `S` keeps it. Which stores could be in
-place is decided by an alias analysis over the IR, `CompileLOwn.lean` (untrusted, reported
-by `#deep_l`, not yet used by the compiler).
+`S` such that every extension that writes outside `S` keeps it. The compiler stores in
+place into an array of scalars it owns (the result of a store) when the rest of the function
+does not read it: `CompileLInPlace.lean` holds the statement theorem with an owned block
+(`StmtResO`), whose precondition relates the state to an environment agreeing with the real
+one on the variables of the statement (`IRFree.lean`: a statement reads its free variables
+only), so that the dead aliases of the block may take its new value. An alias analysis over
+the IR, `CompileLOwn.lean` (untrusted, reported by `#deep_l`), measures what passing the
+ownership across calls and loop iterations would add.
 `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of a
 load-free expression as a function of the locals) and the scalar lemmas: the word of a
 scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of the IR

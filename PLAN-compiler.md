@@ -2061,3 +2061,70 @@ still marked consumed through the blocks of its elements).
 the roots to footprints (`Fp`, L.5a): the representation of every live variable is in the
 blocks of its roots, the blocks of distinct owned roots are disjoint, and `CtxRel` holds on
 the live variables.
+
+### L.5c The stores in place within a function (2026-12-10)
+
+**The compiler** (`CompileL.lean`). `stmt` takes the owned block of the context (`Own`, a
+list of variables by index: the first holds an array of scalars in a block which no other
+representation reads, the others are its dead aliases, the variables consumed by the stores
+in place before; `[]` when none). The call `Array.update a i x` is compiled in place
+(`primInPlace`: the stores of the element into the block of `a`, the value the offset of
+the block) when `a` holds the owned block, is read nowhere else in the call, has the type
+of the result, an array of scalars (`inPlaceArgs`). The block passes along the chains of
+bindings: `let p ← s; k` gives `s` the owned block when `s` stores in place into it and its
+variable is not read by `k` (`ownBound`), and `k` the result of that store (the consumed
+variable joins the dead aliases), or the fresh block of a store by copy, or the owned block
+before when the bound value has no block (`Ty.flatB`: scalars, booleans, units, characters,
+tuples of those), or none (`ownCont`; `ownLet` for `let p := e`). The other statements give
+their parts no owned block. One block at a time: on dalek, the analysis finds no function
+where a second would help.
+
+**The theorem.** `fn_correct` and `crate_correct` keep their statements. Underneath:
+- *The irrelevance of the dead variables* (`IRFree.lean`, new): the variables a term of the
+  IR reads (`fvs`, structural), and `Stmt.execU_agree`: two environments which agree on them
+  give the same value.
+- *The statement theorem with an owned block* (`StmtResO`, `CompileLInPlace.lean`, new): its
+  precondition is a state related to an environment `env'` which agrees with the real one on
+  the variables of the statement (the dead aliases may hold other values), with the owned
+  block (`OwnInv`: the first variable an array of scalars whose locals hold the offset of its
+  block; the dead aliases the same type and the same words; every other variable a footprint
+  below the top which avoids the block); the run writes, below the old top, only the block
+  (`OwnBlock`, the write set of `DestResW`). The induction proves `StmtResO` for any owned
+  block; the cases which do not use it keep their proofs of L.4, converted by irrelevance
+  (`StmtRes.toO`), and `StmtResO.toRes` gives back the theorem of L.4 without owned block.
+- *The cases*: `inplace_case` (the store in place: the arguments as for a primitive,
+  `inplace_run` on the block with `exec_storeIn` and `Rep_set_array_in` of L.5a, the
+  elements and the value footprint-free since they resolve to scalars), `letVal_case`,
+  `letStmt_case` (the owned block past the new variables, `OwnInv_bindFlat`, or demoted),
+  `bindStmt_case` (the three decisions: in place, `inplace_post`: the result holds the block,
+  the consumed variable and its aliases take the updated value, the others keep their
+  representations by their footprints; by copy, `copy_run`: the fresh block above the old top
+  becomes owned, every other footprint is below it; the others as `letStmt`).
+- `prim_prelude` is split (`prim_args`: the arguments at the substituted signature and the
+  model, shared with `inplace_prelude`); `copyStoreV_run` states that its block is fresh;
+  `exec_storeIn` the top of the arena unchanged.
+
+**Dalek.** The compiler stores in place at 199 of the 331 store sites: the L program
+allocates at 286 sites instead of 485 and copies a block at 132 instead of 331 (e.g.
+`Scalar52::mul_internal`, 10 allocations down to 2: the array `[0; 9]` and one copy;
+`FieldElement51::reduce`, 10 down to 1: the copy of its parameter). The model of these rules
+in the analysis (`strict`) finds 195, being more conservative in four places. The C is
+unchanged; the L program parses back; `tests/lean` builds (4,066 jobs).
+
+**Validation.** `Aeneas.Deep` builds, no `sorry`, the axioms unchanged. `Tests/L.lean`: the
+programs of the analysis guards now run with the stores in place (`fill3`: one copy of
+`[x; 4]`, then the stores of 2 and 3 into the copy; `update_keep`: a copy, the array before
+the update being read after). ≈ 17,600 proof lines (+1,900).
+
+**Lessons.** `subst` keeps the variable of the left side when the right one is a variable
+(`obtain rfl : a = b` loses `b`): state equations in the direction of the name to keep.
+`cases` on the IR introduces the fields in dependency order, not in the declaration's
+(`appVar`: `α a f`), so `rename_i` must follow it. A `first | a | b` whose `a` makes
+progress without closing the goal stops there (`done` at the end of each alternative). Field
+notation on an `abbrev` of `List` looks up `List.*` (`Own.shift own 1`, not `own.shift 1`).
+The proofs of the cases are lemmas taking the induction hypothesis (`letVal_case`, …), which
+keeps the elaboration of the main induction small.
+
+**Next.** L.5d: the consumed parameters (`CalleeOKR` gains the contract of the summaries of
+the analysis: the parameters a function may store into, those its result may reference),
+the transfer or the copy at the calls; then L.5e, the loop states.

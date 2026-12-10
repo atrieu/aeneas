@@ -773,7 +773,7 @@ def StmtP (n : Nat) : Prop :=
     ∀ (d : Dest) (l : Layout), DestOK ctx st l d →
     ∀ {Γ : List (Ty N)} {τ : Ty N} (s : Stmt N F G (W₀.instW R C).env Γ τ), sizeOf s ≤ n →
     (∀ ls, d = .locals ls → τ.value.plain) →
-    s.std → s.callees W₀ R C prog → ∀ (ss : List L.Stmt) (st' : St N), stmt st ctx d s = .ok (ss, st') →
+    s.std → s.callees W₀ R C prog → ∀ (ss : List L.Stmt) (st' : St N), stmt st ctx [] d s = .ok (ss, st') →
     layout st.resolve τ.value = .ok l → StmtRes W₀ R C prog st ctx d ss st' l s.execU
 
 /-- The branches of a `switch` from variant `i` on, on the locals `ls` of the scrutinee:
@@ -1172,11 +1172,11 @@ theorem lift_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
     (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hstd : args.std) (hcal : args.callees W₀ R C prog)
     (hdp : ∀ ls, d = .locals ls → τ.plain) (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx d (.call (.prim .lift) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st'))
+    (h : stmt st ctx [] d (.call (.prim .lift) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st'))
     (hl : layout st.resolve (Ty.result τ).value = .ok l) :
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.call (.prim .lift) targs cargs inputs τ h₁ h₂ args).execU := by
   simp only [Ty.value] at hl
-  simp only [stmt, Bind.bind, Except.bind] at h
+  simp only [stmt, inPlaceArgs_nil, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind] at h
   split at h
   · cases h
   rename_i u hsig
@@ -1232,7 +1232,7 @@ theorem scalarBinop_case (hdiv : DivOK prog) {st : St N} (hres : st.resolve = su
     (hd : DestOK ctx st l d) {Γ : List (Ty N)} (op : ScalarBinop) (ty : ScalarTy)
     (a : IExpr N F G (W₀.instW R C).env Γ (.scalar ty)) (b : IExpr N F G (W₀.instW R C).env Γ (.scalar (op.rhsTy ty)))
     (hstd : a.std ∧ b.std) (hcal : a.callees W₀ R C prog ∧ b.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx d (.scalarBinop op ty a b) = .ok (ss, st'))
+    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx [] d (.scalarBinop op ty a b) = .ok (ss, st'))
     (hl : layout st.resolve (Ty.result (.scalar ty)).value = .ok l) :
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.scalarBinop op ty a b).execU := by
   simp only [Ty.value] at hl
@@ -1561,7 +1561,7 @@ theorem neg_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolve
     (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)}
     (ty : IScalarTy) (a : IExpr N F G (W₀.instW R C).env Γ (.scalar (.i ty)))
     (hstd : a.std) (hcal : a.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx d (.neg ty a) = .ok (ss, st'))
+    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx [] d (.neg ty a) = .ok (ss, st'))
     (hl : layout st.resolve (Ty.result (.scalar (.i ty))).value = .ok l) :
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.neg ty a).execU := by
   simp only [Ty.value] at hl
@@ -1659,7 +1659,7 @@ theorem switch_case {n : Nat} (ihb : BranchesP (F := F) (G := G) W₀ R C prog n
     (scrut : IExpr N F G (W₀.instW R C).env Γ (.adt T targs cargs))
     (brs : SBranches N F G (W₀.instW R C).env Γ shape τ) (hsz : sizeOf brs ≤ n)
     (hstd : scrut.std ∧ brs.std) (hcal : scrut.callees W₀ R C prog ∧ brs.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx d (.switch T targs cargs shape hs scrut brs) = .ok (ss, st'))
+    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx [] d (.switch T targs cargs shape hs scrut brs) = .ok (ss, st'))
     (hl : layout st.resolve τ.value = .ok l) :
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.switch T targs cargs shape hs scrut brs).execU := by
   simp only [stmt, Bind.bind, Except.bind] at h
@@ -1822,7 +1822,7 @@ theorem loop_case {n : Nat} (ih : StmtP (F := F) (G := G) W₀ R C prog n) {st :
     (body : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result (.controlFlow α β))) (hsz : sizeOf body ≤ n)
     (hdp : ∀ ls, d = .locals ls → β.plain)
     (hstd : init.std ∧ body.std) (hcal : init.callees W₀ R C prog ∧ body.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx d (.loop p init body) = .ok (ss, st'))
+    (ss : List L.Stmt) (st' : St N) (h : stmt st ctx [] d (.loop p init body) = .ok (ss, st'))
     (hl : layout st.resolve (Ty.result β).value = .ok l) :
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.loop p init body).execU := by
   simp only [Ty.value] at hl
@@ -1966,19 +1966,22 @@ theorem prim_inputs_plain (p : Prim) : Tys.plainB (Prim.def (N := N) p).sig.inpu
   cases p <;> rfl
 
 include hplat hW hal in
-/-- The common part of a call statement of a primitive: the compiled primitive on the
-compiled arguments, the arguments at the substituted signature, the model as the
-implementation of the primitive -/
-theorem prim_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx}
-    (hctxb : CtxBelow ctx st.next) {d : Dest} {Γ : List (Ty N)} (p : Prim) (hp : p ≠ .lift)
-    (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
+/-- The arguments of a call statement of a primitive: at the substituted signature, and
+the model as the implementation of the primitive -/
+theorem prim_args {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx}
+    (hctxb : CtxBelow ctx st.next) {Γ : List (Ty N)} (p : Prim)
+    (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N)
+    (h₁ : Tys.denote (W₀.instW R C).env inputs =
+      Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs) (FunRef.sig (N := N) (F := F) (.prim p)).inputs)
+    (h₂ : Ty.denote (Ty.argEnv (W₀.instW R C).env targs cargs) (FunRef.sig (N := N) (F := F) (.prim p)).output =
+      Ty.denote (W₀.instW R C).env (.result τ))
     (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hstd : args.std) (hcal : args.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st')) :
-    ∃ (as v : Val N) (ls₀ : List Layout)
-      (xs' : Env N (W₀.instW R C).env Γ →
+    {u : Unit} (hsig : checkSig st (FunRef.prim (F := F) p) targs cargs inputs (.result τ) = .ok u)
+    {ls₀ : List Layout} (hls₀ : layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve) = .ok ls₀)
+    {as : Val N} (has : exprs st ctx args = .ok as) :
+    ∃ (xs' : Env N (W₀.instW R C).env Γ →
         Env N (W₀.instW R C).env (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).inputs)),
-      ss = v.stmts ++ yield d v.vals ∧ st' = v.st ∧ prim as p targs cargs = .ok v ∧ Tys.plainB targs = true ∧
+      Tys.plainB targs = true ∧
       τ.plain ∧ subst R C (.result τ) = subst R C (subst targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).output) ∧
       layoutsAt (layoutF (maxDepth - 1)) (substs R C (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).inputs))
         = .ok ls₀ ∧
@@ -1988,24 +1991,7 @@ theorem prim_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.res
         HEq ys (xs' env).toHList ∧
         HEq (callImplR (.prim p) targs cargs inputs τ h₁ h₂ (args.denote env))
           (Fn.apply (FunRef.impl (N := N) (F := F) (.prim p) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys) := by
-  simp only [stmt, Bind.bind, Except.bind] at h
-  split at h
-  · cases h
-  rename_i u hsig
   obtain ⟨hpt, hins, hpins, hpo, hout⟩ := checkSig_ok st _ _ _ _ _ hsig
-  split at h
-  · cases h
-  rename_i ls₀ hls₀
-  split at h
-  · cases h
-  rename_i as has
-  split at h
-  · cases h
-  rename_i v hv
-  simp only [Pure.pure, Except.pure] at h
-  cases h
-  have hv' : prim as p targs cargs = .ok v := by
-    cases p <;> first | exact absurd rfl hp | exact hv
   rw [resolveArgs_eq st R C hres hresC] at hins hout
   rw [hres] at hins hls₀ hout
   have hins' : substs R C inputs = substs R C (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).inputs) := by
@@ -2024,13 +2010,58 @@ theorem prim_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.res
     plains_subst targs cargs hpt _ (prim_inputs_plain p)
   have hA := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf args)).2.1 st hres hresC ctx hctxb args
     (Nat.le_refl _) hstd hcal as has ls₀ (by rw [substs_eq_map]; exact hls₀)
-  refine ⟨as, v, ls₀, xs', rfl, rfl, hv', hpt, hpo, ?_, by rw [← hins']; rw [substs_eq_map]; exact hls₀, ?_, ?_⟩
+  refine ⟨xs', hpt, hpo, ?_, by rw [← hins']; rw [substs_eq_map]; exact hls₀, ?_, ?_⟩
   · rw [subst_subst]; exact hout
   · exact ExprRes.congr W₀ R C prog hA (fun env m loc hw =>
       (RepEnv_transport W₀ R C _ _ ls₀ _ _ hplin hplsub hins' (hxs' env) m _).mp hw)
   · intro env
     exact ⟨h₁ ▸ (args.denote env).toHList, (heq_eqRec_list h₁ _).trans (hxs' env),
       callImplR_heq _ _ _ _ _ _ _ _⟩
+
+
+include hplat hW hal in
+/-- The common part of a call statement of a primitive: the compiled primitive on the
+compiled arguments, the arguments at the substituted signature, the model as the
+implementation of the primitive -/
+theorem prim_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx}
+    (hctxb : CtxBelow ctx st.next) {d : Dest} {Γ : List (Ty N)} (p : Prim) (hp : p ≠ .lift)
+    (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
+    (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hstd : args.std) (hcal : args.callees W₀ R C prog)
+    (ss : List L.Stmt) (st' : St N)
+    (h : stmt st ctx [] d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st')) :
+    ∃ (as v : Val N) (ls₀ : List Layout)
+      (xs' : Env N (W₀.instW R C).env Γ →
+        Env N (W₀.instW R C).env (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).inputs)),
+      ss = v.stmts ++ yield d v.vals ∧ st' = v.st ∧ prim as p targs cargs = .ok v ∧ Tys.plainB targs = true ∧
+      τ.plain ∧ subst R C (.result τ) = subst R C (subst targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).output) ∧
+      layoutsAt (layoutF (maxDepth - 1)) (substs R C (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).inputs))
+        = .ok ls₀ ∧
+      ExprRes W₀ R C prog st ctx as (RelEnv W₀ R C ls₀ _ xs') ∧
+      ∀ env, ∃ ys : HList (Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs)
+          (FunRef.sig (N := N) (F := F) (.prim p)).inputs),
+        HEq ys (xs' env).toHList ∧
+        HEq (callImplR (.prim p) targs cargs inputs τ h₁ h₂ (args.denote env))
+          (Fn.apply (FunRef.impl (N := N) (F := F) (.prim p) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys) := by
+  simp only [stmt, inPlaceArgs_nil, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  rename_i u hsig
+  split at h
+  · cases h
+  rename_i ls₀ hls₀
+  split at h
+  · cases h
+  rename_i as has
+  split at h
+  · cases h
+  rename_i v hv
+  simp only [Pure.pure, Except.pure] at h
+  cases h
+  obtain ⟨xs', hpt, hpo, hout, hls₀', hA, hmodel⟩ :=
+    prim_args W₀ R C prog hW hal hplat hres hresC hctxb p targs cargs inputs τ h₁ h₂ args hstd hcal hsig hls₀ has
+  have hv' : prim as p targs cargs = .ok v := by
+    cases p <;> first | exact absurd rfl hp | exact hv
+  exact ⟨as, v, ls₀, xs', rfl, rfl, hv', hpt, hpo, hout, hls₀', hA, hmodel⟩
 
 include hal in
 /-- A fresh block (`acnt` elements of `k` words) holding a copy of the first `ccnt` elements
@@ -2054,7 +2085,7 @@ theorem copyStoreV_run {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBel
     ∃ Nb, ∀ (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx env s₀ → Nb ≤ free s₀.mem →
       ∃ s₁, RunsTo prog (as.stmts ++ sa ++ [copyBlock (.var o) aE ce] ++ storeWords (.var o) iE k xs) s₀ .normal s₁ ∧
         Frame st.next Nb s₀ s₁ ∧ ∃ off offv wx we, (L.Expr.var o :: extra).map (pval s₁.loc) = UInt64.ofNat off :: we ∧
-          off + acnt * k ≤ top s₁.mem ∧ Rc s₁.mem offv wx we ∧ heapWords s₁.mem (off + idx * k) k = wx ∧
+          top s₀.mem ≤ off ∧ off + acnt * k ≤ top s₁.mem ∧ Rc s₁.mem offv wx we ∧ heapWords s₁.mem (off + idx * k) k = wx ∧
           ∀ j, j < ccnt → j ≠ idx → heapWords s₁.mem (off + j * k) k = heapWords s₁.mem (offv + j * k) k := by
   obtain ⟨rfl, rfl, hn₂, hr₂, hrC₂⟩ := allocTo_eq halloc
   obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
@@ -2099,8 +2130,8 @@ theorem copyStoreV_run {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBel
   · refine Frame.trans hfr₁ ⟨hext₃, ?_, fun x hx => hloc₂ x (by have := hsA.1; omega)⟩ (Nat.le_refl _)
     show top m₃ ≤ top s₁.mem + acnt * k
     rw [hw₃.top_eq, htop₂]
-  · refine ⟨top s₁.mem, offv, xs.map (pval s₁.loc), extra.map (pval s₁.loc), ?_, ?_, hRc _ _ _ _ _ hext₃ hRc₁, ?_,
-      fun j hj hne => ?_⟩
+  · refine ⟨top s₁.mem, offv, xs.map (pval s₁.loc), extra.map (pval s₁.loc), ?_, hfr₁.1.le_top, ?_,
+      hRc _ _ _ _ _ hext₃ hRc₁, ?_, fun j hj hne => ?_⟩
     · show s₂.loc as.st.next :: extra.map (pval s₂.loc) = _
       rw [hoff₂, List.map_congr_left (fun e he => hpre e (hreads e (by simp [he])))]
     · show top s₁.mem + acnt * k ≤ top m₃
@@ -2118,7 +2149,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     (p : Prim) (hp : p ≠ .lift) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N)
     (h₁ : _) (h₂ : _) (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hstd : args.std)
     (hcal : args.callees W₀ R C prog) (hdp : ∀ ls, d = .locals ls → τ.plain) (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st'))
+    (h : stmt st ctx [] d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st'))
     (hl : layout st.resolve (Ty.result τ).value = .ok l) :
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.call (.prim p) targs cargs inputs τ h₁ h₂ args).execU := by
   obtain ⟨as, v, ls₀, xs', rfl, rfl, hv, hpt, hpτ, hout, hls₀, hA, hmodel⟩ :=
@@ -2545,7 +2576,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
           exact Rep_mono (instW_mono W₀ hW R C) hm (hel j hj), Rep_mono (instW_mono W₀ hW R C) hm hx⟩)
       hfacts halloc
     refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-    obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, hoff, ⟨rfl, hlenx, htopv, hel, hrx⟩, hidxw, hothers⟩ :=
+    obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, -, hoff, ⟨rfl, hlenx, htopv, hel, hrx⟩, hidxw, hothers⟩ :=
       hrun' s₀ hc hfree
     refine ⟨s₁, hrun₁, hfr₁, ?_⟩
     rw [hws]
@@ -2680,7 +2711,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
           exact Rep_mono (instW_mono W₀ hW R C) hm (hel j hj), Rep_mono (instW_mono W₀ hW R C) hm hx⟩)
       hfacts halloc
     refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-    obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, hoff, ⟨rfl, htopv, hel, hrx⟩, hidxw, hothers⟩ :=
+    obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, -, hoff, ⟨rfl, htopv, hel, hrx⟩, hidxw, hothers⟩ :=
       hrun' s₀ hc hfree
     refine ⟨s₁, hrun₁, hfr₁, ?_⟩
     rw [hws]
@@ -2830,7 +2861,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
           exact Rep_mono (instW_mono W₀ hW R C) hm (hel j hj), Rep_mono (instW_mono W₀ hW R C) hm hx⟩)
       hfacts halloc
     refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-    obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, hoff, ⟨rfl, htopv, hel, hrx⟩, hidxw, hothers⟩ :=
+    obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, -, hoff, ⟨rfl, htopv, hel, hrx⟩, hidxw, hothers⟩ :=
       hrun' s₀ hc hfree
     refine ⟨s₁, hrun₁, hfr₁, ?_⟩
     rw [hws]
@@ -3619,7 +3650,7 @@ theorem borrow_finish {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) 
     (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (hst₃ : StOK as.st st₃)
     (hls : ∀ x ∈ ls, as.st.next ≤ x ∧ x < st₃.next)
     {vs : List (List Nat)} (hvs : bindPat st₃.resolve p ls = .ok vs)
-    {sk : List L.Stmt} {st' : St N} (hk : stmt st₃ (vs ++ ctx) d k = .ok (sk, st'))
+    {sk : List L.Stmt} {st' : St N} (hk : stmt st₃ (vs ++ ctx) [] d k = .ok (sk, st'))
     (hl : layout st.resolve (Ty.result τ).value = .ok l)
     (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env))
     (hwords : ∀ env xr, model env = some xr → ∀ (s₁ : L.St), ArenaOK s₁.mem →
@@ -3664,7 +3695,7 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
     (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result τ)) (hsz : sizeOf k ≤ n)
     (hstd : args.std ∧ k.std) (hcal : args.callees W₀ R C prog ∧ k.callees W₀ R C prog)
     (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx d (.borrow m targs cargs inputs h₁ h₂ args p k) = .ok (ss, st'))
+    (h : stmt st ctx [] d (.borrow m targs cargs inputs h₁ h₂ args p k) = .ok (ss, st'))
     (hl : layout st.resolve (Ty.result τ).value = .ok l) :
     StmtRes W₀ R C prog st ctx d ss st' l (Stmt.borrow m targs cargs inputs h₁ h₂ args p k).execU := by
   simp only [stmt, Bind.bind, Except.bind] at h
@@ -4244,520 +4275,6 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
     refine Eq.mpr (RepTuple_one (W₀.instW R C) s₁.mem _ _ _ _) ?_
     refine Eq.mpr (Rep_back (W₀.instW R C) s₁.mem _ _ _ _ _ _) ?_
     exact ⟨x₁, HEq.rfl, hr₁⟩
-
-/-! ### The cases -/
-
-set_option maxHeartbeats 1000000 in
-include hplat hW hal in
-theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
-    StmtP (F := F) (G := G) W₀ R C prog n ∧ BranchesP (F := F) (G := G) W₀ R C prog n
-  | 0 => by
-    refine ⟨?_, ?_⟩
-    · intro st _ _ ctx _ d l _ Γ τ s hn; cases s <;> simp at hn
-    · intro st _ _ ctx _ d l ls _ _ Γ shape τ brs hn; cases brs <;> simp at hn
-  | n + 1 => by
-    obtain ⟨ihs, ihb⟩ := stmt_correct_aux hdiv n
-    refine ⟨?_, ?_⟩
-    · intro st hres hresC ctx hctxb d l hd Γ τ s hsz hdp hstd hcal ss st' h hl
-      have hlen : ∀ ls, d = .locals ls → ∀ m x ws, Rep (W₀.instW R C) m l τ.value x ws → ws.length = l.size :=
-        fun ls hls m x ws hr => rep_len W₀ R C hres (hdp ls hls) hl hr
-      cases s with
-      | pure e =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          · rename_i hτ
-            split at h
-            · cases h
-            · rename_i v hv
-              simp only [Pure.pure, Except.pure] at h
-              cases h
-              have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb e hstd hcal v hv l
-                (by cases τ <;> first | exact hl | simp [Ty.isResult] at hτ)
-              refine StmtRes.ofExpr W₀ R C prog hd hA ?_ hlen
-              intro env x m ws hx hw
-              simp only [Stmt.execU] at hx
-              cases τ <;> simp only [Ty.toValue, Option.some.injEq] at hx <;> (try simp [Ty.isResult] at hτ) <;>
-                first | (subst hx; exact hw) | (rw [Subsingleton.elim x (e.denote env)]; exact hw)
-      | ret e =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          · rename_i v hv
-            simp only [Pure.pure, Except.pure] at h
-            cases h
-            have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb e hstd hcal v hv l hl
-            refine StmtRes.ofExpr W₀ R C prog hd hA ?_ hlen
-            intro env x m ws hx hw
-            simp only [Stmt.execU, Option.some.injEq] at hx
-            subst hx; exact hw
-      | fail τ' err =>
-          simp only [stmt, Pure.pure, Except.pure] at h
-          cases h
-          exact ⟨StOK.refl _, fun env v hv => by simp [Stmt.execU] at hv⟩
-      | letVal e p k =>
-          rename_i α Δ
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          rename_i hpα'
-          have hpα : α.plain := by simpa using hpα'
-          split at h
-          · cases h
-          · rename_i nα hnα
-            obtain ⟨lα, hlα, rfl⟩ := slots_ok st.resolve α nα hnα
-            split at h
-            · cases h
-            · rename_i v hv
-              have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb e hstd.1 hcal.1 v hv lα hlα
-              rw [materialize_eq] at h
-              generalize hf : fresh v.st v.vals.length = q at h
-              obtain ⟨stl, st₁⟩ := q
-              simp only at h
-              have hf' := fresh_spec v.st v.vals.length
-              rw [hf] at hf'; simp only at hf'
-              obtain ⟨hnd, hlsl, hrange, hn₁, hr₁, hrC₁⟩ := hf'
-              have hst₁ : StOK v.st st₁ := ⟨by omega, hr₁, hrC₁⟩
-              have hst₁' := hA.1.trans hst₁
-              split at h
-              · cases h
-              · rename_i vs hvs
-                split at h
-                · cases h
-                · rename_i r hk
-                  obtain ⟨sk, st₂⟩ := r
-                  simp only [Pure.pure, Except.pure] at h
-                  cases h
-                  have hvsl := (bindPat_length st₁.resolve).1 p stl vs hvs
-                  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
-                    have hm := (bindPat_mem st₁.resolve).1 p stl vs hvs ls' hls' x hx
-                    exact ⟨Nat.le_trans hA.1.1 (hrange x hm).1, by rw [hn₁]; exact (hrange x hm).2⟩
-                  have hK := ihs st₁ (hst₁'.res hres) (hst₁'.resC hresC) (vs ++ ctx)
-                    (CtxBelow.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).2) (hctxb.mono hst₁'.1))
-                    d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₁'.1) k
-                    (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₁'.2.1]; exact hl)
-                  refine ⟨hst₁'.trans hK.1, fun env x hx => ?_⟩
-                  simp only [Stmt.execU] at hx
-                  obtain ⟨NK, hK'⟩ := hK.2 _ x hx
-                  obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
-                  obtain ⟨NA, hrunA⟩ := hrunA env
-                  refine ⟨NA + NK, fun s₀ hc hfree => ?_⟩
-                  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc (by omega)
-                  -- the materialisation
-                  obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog stl v.vals hlsl hnd hpA s₁
-                    (fun loc hloc e' he' => pval_frame ctx _ _ s₁.loc loc
-                      (fun ls' hls' x hx => hloc x (fun hxl => by
-                        have := hctxb ls' hls' x hx; have := (hrange x hxl).1; have := hsA.1; omega))
-                      (fun x _ hx2 => hloc x (fun hxl => by have := (hrange x hxl).1; omega)) e' (hrA e' he'))
-                  have hfr₂ : Frame st.next NA s₀ s₂ := ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun x hx =>
-                    (hout₂ x (fun hxl => by have := (hrange x hxl).1; have := hsA.1; omega)).trans (hfr₁.2.2 x hx)⟩
-                  have hc₂ : CtxRel (W₀.instW R C) st₁.resolve (vs ++ ctx)
-                      ((p.bindEnv (e.denote env)).append env) s₂ := by
-                    refine CtxRel_append vs ctx _ _ hvsl ?_ ?_
-                    · refine (bindPat_ctx W₀ R C (hst₁'.res hres)).1 p stl vs hvs hpα lα (by rw [hst₁'.2.1]; exact hlα)
-                        (e.denote env) s₂ hfr₂.1.ok ?_
-                      rw [hmap₂, hm₂]; exact hw₁
-                    · rw [hst₁'.2.1]
-                      exact CtxRel_frame W₀ R C hW hctxb hfr₂ hc
-                  exact DestResW.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
-                    (DestResW.mono prog hst₁'.1 (hK' s₂ hc₂ (by have := hfr₂.free_le; omega)))
-      | letStmt s p k =>
-          rename_i α Δ hα
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          rename_i hpα'
-          have hpα : α.plain := by simpa using hpα'
-          split at h
-          · cases h
-          · rename_i nα hnα
-            obtain ⟨lα, hlα, rfl⟩ := slots_ok st.resolve α nα hnα
-            generalize hf : fresh st lα.size = q at h
-            obtain ⟨ls, st₁⟩ := q
-            simp only at h
-            have hf' := fresh_spec st lα.size
-            rw [hf] at hf'; simp only at hf'
-            obtain ⟨hnd, hlsl, hrange, hn₁, hr₁, hrC₁⟩ := hf'
-            have hst₁ : StOK st st₁ := ⟨by omega, hr₁, hrC₁⟩
-            split at h
-            · cases h
-            · rename_i r hs
-              obtain ⟨ss₁, st₂⟩ := r
-              have hdls : DestOK ctx st₁ lα (.locals ls) := ⟨hnd, hlsl, fun x hx =>
-                ⟨by have := (hrange x hx).2; omega, fun ls' hls' hxl => by
-                  have := hctxb ls' hls' x hxl; have := (hrange x hx).1; omega⟩⟩
-              have hS := ihs st₁ (hst₁.res hres) (hst₁.resC hresC) ctx (hctxb.mono hst₁.1) (.locals ls) lα hdls s
-                (by simp at hsz; omega) (fun _ _ => by rw [Ty.value_of_not_result hα]; exact hpα) hstd.1 hcal.1 ss₁
-                st₂ hs (by rw [hst₁.2.1, Ty.value_of_not_result hα]; exact hlα)
-              split at h
-              · cases h
-              · rename_i vs hvs
-                split at h
-                · cases h
-                · rename_i r hk
-                  obtain ⟨sk, st₃⟩ := r
-                  simp only [Pure.pure, Except.pure] at h
-                  cases h
-                  have hst₂ := hst₁.trans hS.1
-                  have hvsl := (bindPat_length st₂.resolve).1 p ls vs hvs
-                  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
-                    have hm := (bindPat_mem st₂.resolve).1 p ls vs hvs ls' hls' x hx
-                    exact ⟨(hrange x hm).1, by rw [hn₁]; exact (hrange x hm).2⟩
-                  have hK := ihs st₂ (hst₂.res hres) (hst₂.resC hresC) (vs ++ ctx)
-                    (CtxBelow.append (fun ls' hls' x hx => by have := (hvs_below ls' hls' x hx).2; have := hS.1.1; omega)
-                      (hctxb.mono hst₂.1))
-                    d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₂.1) k
-                    (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₂.2.1]; exact hl)
-                  refine ⟨hst₂.trans hK.1, fun env v hv => ?_⟩
-                  simp only [Stmt.execU] at hv
-                  obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hv
-                  obtain ⟨NS, hS'⟩ := hS.2 env x hx
-                  obtain ⟨NK, hK'⟩ := hK.2 _ v hkx
-                  refine ⟨NS + NK, fun s₀ hc hfree => ?_⟩
-                  obtain ⟨s₁, hrun₁, hm₁, ht₁, hout₁, hmap₁⟩ := hS' s₀ (by rw [hst₁.2.1]; exact hc) (by omega)
-                  have hfr₁ : Frame st.next NS s₀ s₁ := ⟨hm₁, ht₁, fun y hy => hout₁ y (by omega)
-                    (fun hyl => by have := (hrange y hyl).1; omega)⟩
-                  have hc₂ : CtxRel (W₀.instW R C) st₂.resolve (vs ++ ctx)
-                      ((p.bindEnv (Ty.ofValue hα x)).append env) s₁ := by
-                    refine CtxRel_append vs ctx _ _ hvsl ?_ ?_
-                    · refine (bindPat_ctx W₀ R C (hst₂.res hres)).1 p ls vs hvs hpα lα (by rw [hst₂.2.1]; exact hlα)
-                        (Ty.ofValue hα x) s₁ hm₁.ok ?_
-                      exact (Rep_ofValue _ _ _ hα x _).mpr hmap₁
-                    · rw [hst₂.2.1]
-                      exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc
-                  exact DestResW.after prog hrun₁ hfr₁
-                    (DestResW.mono prog hst₂.1 (hK' s₁ hc₂ (by have := hfr₁.free_le; omega)))
-      | bindStmt s p k =>
-          rename_i α τ' Δ
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          rename_i hpα'
-          have hpα : α.plain := by simpa using hpα'
-          split at h
-          · cases h
-          · rename_i nα hnα
-            obtain ⟨lα, hlα, rfl⟩ := slots_ok st.resolve α nα hnα
-            generalize hf : fresh st lα.size = q at h
-            obtain ⟨ls, st₁⟩ := q
-            simp only at h
-            have hf' := fresh_spec st lα.size
-            rw [hf] at hf'; simp only at hf'
-            obtain ⟨hnd, hlsl, hrange, hn₁, hr₁, hrC₁⟩ := hf'
-            have hst₁ : StOK st st₁ := ⟨by omega, hr₁, hrC₁⟩
-            split at h
-            · cases h
-            · rename_i r hs
-              obtain ⟨ss₁, st₂⟩ := r
-              have hdls : DestOK ctx st₁ lα (.locals ls) := ⟨hnd, hlsl, fun x hx =>
-                ⟨by have := (hrange x hx).2; omega, fun ls' hls' hxl => by
-                  have := hctxb ls' hls' x hxl; have := (hrange x hx).1; omega⟩⟩
-              have hS := ihs st₁ (hst₁.res hres) (hst₁.resC hresC) ctx (hctxb.mono hst₁.1) (.locals ls) lα hdls s
-                (by simp at hsz; omega) (fun _ _ => hpα) hstd.1 hcal.1 ss₁ st₂ hs (by rw [hst₁.2.1]; exact hlα)
-              split at h
-              · cases h
-              · rename_i vs hvs
-                split at h
-                · cases h
-                · rename_i r hk
-                  obtain ⟨sk, st₃⟩ := r
-                  simp only [Pure.pure, Except.pure] at h
-                  cases h
-                  have hst₂ := hst₁.trans hS.1
-                  have hvsl := (bindPat_length st₂.resolve).1 p ls vs hvs
-                  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
-                    have hm := (bindPat_mem st₂.resolve).1 p ls vs hvs ls' hls' x hx
-                    exact ⟨(hrange x hm).1, by rw [hn₁]; exact (hrange x hm).2⟩
-                  have hK := ihs st₂ (hst₂.res hres) (hst₂.resC hresC) (vs ++ ctx)
-                    (CtxBelow.append (fun ls' hls' x hx => by have := (hvs_below ls' hls' x hx).2; have := hS.1.1; omega)
-                      (hctxb.mono hst₂.1))
-                    d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₂.1) k
-                    (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₂.2.1]; exact hl)
-                  refine ⟨hst₂.trans hK.1, fun env v hv => ?_⟩
-                  simp only [Stmt.execU] at hv
-                  obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hv
-                  obtain ⟨NS, hS'⟩ := hS.2 env x hx
-                  obtain ⟨NK, hK'⟩ := hK.2 _ v hkx
-                  refine ⟨NS + NK, fun s₀ hc hfree => ?_⟩
-                  obtain ⟨s₁, hrun₁, hm₁, ht₁, hout₁, hmap₁⟩ := hS' s₀ (by rw [hst₁.2.1]; exact hc) (by omega)
-                  have hfr₁ : Frame st.next NS s₀ s₁ := ⟨hm₁, ht₁, fun y hy => hout₁ y (by omega)
-                    (fun hyl => by have := (hrange y hyl).1; omega)⟩
-                  have hc₂ : CtxRel (W₀.instW R C) st₂.resolve (vs ++ ctx) ((p.bindEnv x).append env) s₁ := by
-                    refine CtxRel_append vs ctx _ _ hvsl ?_ ?_
-                    · exact (bindPat_ctx W₀ R C (hst₂.res hres)).1 p ls vs hvs hpα lα (by rw [hst₂.2.1]; exact hlα)
-                        x s₁ hm₁.ok hmap₁
-                    · rw [hst₂.2.1]
-                      exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc
-                  exact DestResW.after prog hrun₁ hfr₁
-                    (DestResW.mono prog hst₂.1 (hK' s₁ hc₂ (by have := hfr₁.free_le; omega)))
-      | call f targs cargs inputs τ' h₁ h₂ args =>
-          cases f with
-          | prim p =>
-            cases p
-            case lift =>
-              simp only [Stmt.std] at hstd
-              simp only [Stmt.callees] at hcal
-              exact lift_case W₀ R C prog hW hal hplat hres hresC hctxb hd targs cargs inputs τ' h₁ h₂ args hstd hcal
-                hdp ss st' h hl
-            all_goals
-              simp only [Stmt.std] at hstd
-              simp only [Stmt.callees] at hcal
-              exact prim_case W₀ R C prog hW hal hplat hres hresC hctxb hd _ (by simp) targs cargs inputs τ' h₁ h₂
-                args hstd hcal hdp ss st' h hl
-          | crate fn =>
-            simp only [Ty.value] at hl
-            simp only [Stmt.std] at hstd
-            simp only [Stmt.callees] at hcal
-            obtain ⟨⟨ls₀, l₀, hls₀, hl₀, hrun⟩, hcala⟩ := hcal
-            have hl' := hl
-            rw [layout_eq R C st hres, hl₀] at hl'
-            simp only [Except.ok.injEq] at hl'
-            obtain rfl : l = _ := hl'.symm
-            simp only [stmt, Bind.bind, Except.bind] at h
-            split at h
-            · cases h
-            · rename_i u hsig
-              have hpτ : τ'.plain := (checkSig_ok st _ _ _ _ _ hsig).2.2.2.1
-              split at h
-              · cases h
-              split at h
-              · cases h
-              · rename_i as has
-                have hA := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf args)).2.1 st hres hresC ctx hctxb args
-                  (Nat.le_refl _) hstd hcala as has ls₀ hls₀
-                simp only [CompileL.call, slots, hA.1.2.1, hl, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-                generalize hci : crateInst as.st (ctorName fn) targs cargs = q at h
-                obtain ⟨name, st₁⟩ := q
-                simp only [callTo] at h
-                generalize hf : fresh st₁ l.size = q at h
-                obtain ⟨ls, st₂⟩ := q
-                try simp only at h
-                cases h
-                obtain ⟨rfl, hst₁, hn₁⟩ := crateInst_ok R C (hA.1.res hres) (hA.1.resC hresC) _ _ _ hci
-                obtain ⟨hst, hr, hrun'⟩ := ExprRes.callR W₀ R C prog hA (instName R C (ctorName fn) targs cargs)
-                  (callImplR (.crate fn) targs cargs inputs τ' h₁ h₂) l
-                  (fun m x ws hx => rep_len W₀ R C hres hpτ hl hx) hrun hst₁ hn₁ hf
-                refine StmtRes.ofRun W₀ R C prog hd _ (vars ls) hst (by simp [vars, List.all_map, pureE]) hr
-                  hlen (fun env v hv => ?_)
-                rw [Stmt.execU_call] at hv
-                exact hrun' env v hv
-      | global g targs cargs τ' hg =>
-          simp only [Ty.value] at hl
-          simp only [Stmt.callees] at hcal
-          obtain ⟨ls₀, l₀, hls₀, hl₀, hrun⟩ := hcal
-          obtain rfl := layoutsAt_nil _ _ hls₀
-          have hl' := hl
-          rw [layout_eq R C st hres, hl₀] at hl'
-          simp only [Except.ok.injEq] at hl'
-          obtain rfl : l = _ := hl'.symm
-          simp only [stmt, slots, hl, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-          simp only [resolveArgs_eq st R C hres hresC] at h
-          split at h
-          · cases h
-          · rename_i u hchk
-            have hpτ : τ'.plain := (checkTy_ok st _ _ hchk).1
-            generalize hci : crateInst st (ctorName g) targs cargs = q at h
-            obtain ⟨name, st₁⟩ := q
-            simp only [callTo] at h
-            generalize hf : fresh st₁ l.size = q at h
-            obtain ⟨ls, st₂⟩ := q
-            try simp only at h
-            cases h
-            obtain ⟨rfl, hst₁, hn₁⟩ := crateInst_ok R C hres hresC _ _ _ hci
-            obtain ⟨hst, hr, hrun'⟩ := ExprRes.callR W₀ R C prog (as := { vals := [], st := st })
-              (args := fun _ => Env.nil)
-              (ExprRes.pure W₀ R C prog st ctx [] rfl (fun _ h => (List.not_mem_nil h).elim)
-                (fun _ _ _ => by simp only [RelEnv, List.map, RepEnv]))
-              (instName R C (ctorName g) targs cargs) (fun _ => globalImplR g targs cargs τ' hg) l
-              (fun m x ws hx => rep_len W₀ R C hres hpτ hl hx) hrun hst₁ hn₁ hf
-            refine StmtRes.ofRun W₀ R C prog hd _ (vars ls) hst (by simp [vars, List.all_map, pureE]) hr
-              hlen (fun env v hv => ?_)
-            rw [Stmt.execU_global] at hv
-            exact hrun' env v hv
-      | scalarBinop op ty a b =>
-          exact scalarBinop_case W₀ R C prog hW hal hplat hdiv hres hresC hctxb hd op ty a b hstd hcal ss st' h hl
-      | neg ty a =>
-          exact neg_case W₀ R C prog hW hal hplat hres hresC hctxb hd ty a hstd hcal ss st' h hl
-      | assert c =>
-          simp only [stmt, Pure.pure, Except.pure] at h
-          cases h
-          rw [layout_eq R C st hres] at hl
-          obtain rfl := layoutAt_unit _ _ hl
-          refine StmtRes.ofRun W₀ R C prog hd [] [word 0] (StOK.refl _) rfl (readsIn_word_mem _ _ _ _)
-            hlen (fun env v hv => ⟨0, fun s₀ hc _ => ⟨s₀, RunsTo.nil _ _, Frame.refl _ _ hc.1, ?_⟩⟩)
-          show Rep _ _ .word .unit v _
-          rw [Rep_unit]; rfl
-      | ite c t e =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          obtain ⟨hstdc, hstdt, hstde⟩ := hstd
-          obtain ⟨hcalc, hcalt, hcale⟩ := hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          · rename_i r hr
-            obtain ⟨cnd, st₁, sc⟩ := r
-            have hC := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf c)).2.2.1 st hres hresC ctx hctxb c
-              (Nat.le_refl _) hstdc hcalc cnd st₁ sc hr
-            split at h
-            · cases h
-            · rename_i r ht
-              obtain ⟨st_, st₂⟩ := r
-              have hT := ihs st₁ (hC.1.res hres) (hC.1.resC hresC) ctx (hctxb.mono hC.1.1) d l (hd.mono hC.1.1) t
-                (by simp at hsz; omega) hdp hstdt hcalt st_ st₂ ht (by rw [hC.1.2.1]; exact hl)
-              split at h
-              · cases h
-              · rename_i r he
-                obtain ⟨se, st₃⟩ := r
-                have hst₂ := hC.1.trans hT.1
-                have hE := ihs st₂ (hst₂.res hres) (hst₂.resC hresC) ctx (hctxb.mono hst₂.1) d l (hd.mono hst₂.1) e
-                  (by simp at hsz; omega) hdp hstde hcale se st₃ he (by rw [hst₂.2.1]; exact hl)
-                simp only [Pure.pure, Except.pure] at h
-                cases h
-                refine ⟨hst₂.trans hE.1, fun env v hv => ?_⟩
-                obtain ⟨hsC, hpC, hrC, hrunC⟩ := hC
-                obtain ⟨NC, hrunC⟩ := hrunC env
-                simp only [Stmt.execU] at hv
-                by_cases hp : (c.denote env).prop
-                · rw [ite_eq_left_of_eq_true _ _ (eq_true hp)] at hv
-                  obtain ⟨NT, hT'⟩ := hT.2 env v hv
-                  refine ⟨NC + NT, fun s₀ hc hfree => ?_⟩
-                  obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC s₀ hc (by omega)
-                  refine DestResW.after prog hrun₁ hfr₁ ?_
-                  refine DestResW.ite_true prog hpC (by rw [hcv]; exact @decide_eq_true _ (c.denote env).dec hp) ?_
-                  exact DestResW.mono prog hsC.1 (hT' s₁ (by rw [hsC.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
-                    (by have := hfr₁.free_le; omega))
-                · rw [ite_eq_right_of_eq_false _ _ (eq_false hp)] at hv
-                  obtain ⟨NE, hE'⟩ := hE.2 env v hv
-                  refine ⟨NC + NE, fun s₀ hc hfree => ?_⟩
-                  obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC s₀ hc (by omega)
-                  refine DestResW.after prog hrun₁ hfr₁ ?_
-                  refine DestResW.ite_false prog hpC (by rw [hcv]; exact @decide_eq_false _ (c.denote env).dec hp) ?_
-                  exact DestResW.mono prog hst₂.1 (hE' s₁ (by rw [hst₂.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
-                    (by have := hfr₁.free_le; omega))
-      | switch T targs cargs shape hs scrut brs =>
-          rename_i inst
-          exact switch_case W₀ R C prog hW hal hplat ihb hres hresC hctxb hd hdp T targs cargs shape hs scrut brs
-            (by simp at hsz; omega) hstd hcal ss st' h hl
-      | loop p init body =>
-          exact loop_case W₀ R C prog hW hal hplat ihs hres hresC hctxb hd p init body (by simp at hsz; omega) hdp
-            hstd hcal ss st' h hl
-      | borrow m targs cargs inputs h₁ h₂ args p k =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          exact borrow_case W₀ R C prog hW hal hplat ihs hres hresC hctxb hd hdp m targs cargs inputs h₁ h₂ args p k
-            (by simp at hsz; omega) hstd hcal ss st' h hl
-    · intro st hres hresC ctx hctxb d l ls hd hls Γ shape τ brs hsz hdp hstd hcal tagged vs i hi htg ss st' h hl
-      cases brs with
-      | nil =>
-        simp only [branches, Pure.pure, Except.pure] at h
-        cases h
-        exact ⟨StOK.refl _, fun k hk => by simp at hk⟩
-      | cons b bs =>
-        rename_i Δ shape'
-        simp only [SBranches.std] at hstd
-        simp only [SBranches.callees] at hcal
-        simp only [branches, Bind.bind, Except.bind] at h
-        split at h
-        · cases h
-        · rename_i r hb
-          obtain ⟨sb, st₁⟩ := r
-          have hfl := fieldLocals_mem ls (variantOffset tagged vs i).1 (variantOffset tagged vs i).2
-          have hB := ihs st hres hresC _ (CtxBelow.append (fun ls' hls' x hx => hls x (hfl ls' hls' x hx)) hctxb) d l
-            (hd.fields hfl) b (by simp at hsz; omega) hdp hstd.1 hcal.1 sb st₁ hb hl
-          -- the branch, when its tag is selected
-          have hbranch : ∀ (xs₀ : HList (Tys.denote (W₀.instW R C).env Δ)) (env : Env N (W₀.instW R C).env Γ)
-              (v : τ.value.denote (W₀.instW R C).env),
-              b.execU ((Env.ofHList Δ xs₀).append env) = some v → ∃ Nb, ∀ (s₀ : L.St),
-              CtxRel (W₀.instW R C) st.resolve ctx env s₀ → Nb ≤ free s₀.mem →
-              (variantOffset tagged vs i).2.length = Δ.length →
-              CtxRel (W₀.instW R C) st.resolve (fieldLocals ls (variantOffset tagged vs i).1 (variantOffset tagged vs i).2)
-                (Env.ofHList Δ xs₀) s₀ →
-              DestRes prog st d sb s₀ Nb (fun m ws => Rep (W₀.instW R C) m l τ.value v ws) := by
-            intro xs₀ env v hv
-            obtain ⟨Nb, hB'⟩ := hB.2 _ v hv
-            exact ⟨Nb, fun s₀ hc hfree hlen hcf =>
-              hB' s₀ (CtxRel_append _ _ _ _ (by rw [fieldLocals_length, hlen]) hcf hc) hfree⟩
-          split at h
-          · rename_i htag
-            split at h
-            · cases h
-            · rename_i r hrest
-              obtain ⟨rest, st₂⟩ := r
-              simp only [Pure.pure, Except.pure] at h
-              cases h
-              have hREST := ihb st₁ (hB.1.res hres) (hB.1.resC hresC) ctx (hctxb.mono hB.1.1) d l ls (hd.mono hB.1.1)
-                (fun x hx => by have := hls x hx; have := hB.1.1; omega) bs (by simp at hsz; omega) hdp hstd.2 hcal.2
-                tagged vs (i + 1) (by simp at hi; omega) (by intro h; rw [htag] at h; cases h) rest st' hrest
-                (by rw [hB.1.2.1]; exact hl)
-              refine ⟨hB.1.trans hREST.1, fun k hk xs₀ env v hv => ?_⟩
-              cases k with
-              | zero =>
-                simp only [SBranches.execU, Alts.getV] at hv
-                have hv' : b.execU ((Env.ofHList Δ xs₀).append env) = some v := by
-                  rw [← Fn.apply_curry (Tys.denote (W₀.instW R C).env Δ)
-                    (fun fields => b.execU ((Env.ofHList Δ fields).append env)) xs₀]
-                  exact hv
-                obtain ⟨Nb, hbr⟩ := hbranch xs₀ env v hv'
-                refine ⟨Nb, fun s₀ hc hfree htagv hlen hcf => ?_⟩
-                refine DestResW.ite_true prog rfl ?_ (hbr s₀ hc hfree hlen hcf)
-                simp only [cval, pval, L.Cmp.eval, htagv htag, word, Nat.add_zero, beq_self_eq_true]
-              | succ k =>
-                simp only [SBranches.execU, Alts.getV] at hv
-                have hk' : k < shape'.length := by simpa using hk
-                obtain ⟨Nb, hrest'⟩ := hREST.2 k hk' xs₀ env v hv
-                refine ⟨Nb, fun s₀ hc hfree htagv hlen hcf => ?_⟩
-                have := hrest' s₀ (by rw [hB.1.2.1]; exact hc) hfree
-                  (fun ht => by rw [htagv ht]; congr 1; omega) (by rw [show i + 1 + k = i + (k + 1) by omega]; exact hlen)
-                  (by rw [hB.1.2.1, show i + 1 + k = i + (k + 1) by omega]; exact hcf)
-                refine DestResW.ite_false prog rfl ?_ (DestResW.mono prog hB.1.1 this)
-                simp only [cval, pval, L.Cmp.eval, htagv htag, word, beq_eq_false_iff_ne, ne_eq]
-                intro heq
-                have h1 := congrArg UInt64.toNat heq
-                simp only [UInt64.toNat_ofNat'] at h1
-                rw [Nat.mod_eq_of_lt (by simp at hi; omega), Nat.mod_eq_of_lt (by simp at hi; omega)] at h1
-                omega
-          · rename_i htag
-            simp only [Pure.pure, Except.pure] at h
-            cases h
-            refine ⟨hB.1, fun k hk xs₀ env v hv => ?_⟩
-            cases k with
-            | zero =>
-              simp only [SBranches.execU, Alts.getV] at hv
-              have hv' : b.execU ((Env.ofHList Δ xs₀).append env) = some v := by
-                rw [← Fn.apply_curry (Tys.denote (W₀.instW R C).env Δ)
-                  (fun fields => b.execU ((Env.ofHList Δ fields).append env)) xs₀]
-                exact hv
-              obtain ⟨Nb, hbr⟩ := hbranch xs₀ env v hv'
-              exact ⟨Nb, fun s₀ hc hfree _ hlen hcf => hbr s₀ hc hfree hlen hcf⟩
-            | succ k =>
-              have := htg (by simpa using htag)
-              simp at this hk
-              omega
-
-include hplat hW hal in
-/-- The statement theorem: the statements compiled from a statement of the IR (its callees
-and the division routines correct, the allocation routine in the program) run, from a state
-related to the environment with enough free words in the arena, to the destination with
-words representing the value, whenever the unchecked semantics returns one -/
-theorem stmt_correct (hdiv : DivOK prog) {st : St N} (hres : st.resolve = subst R C)
-    (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout}
-    (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ : Ty N} (hdp : ∀ ls, d = .locals ls → τ.value.plain)
-    (s : Stmt N F G (W₀.instW R C).env Γ τ) (hstd : s.std)
-    (hcal : s.callees W₀ R C prog) (ss : List L.Stmt) (st' : St N) (h : stmt st ctx d s = .ok (ss, st'))
-    (hl : layout st.resolve τ.value = .ok l) : StmtRes W₀ R C prog st ctx d ss st' l s.execU :=
-  (stmt_correct_aux W₀ R C prog hW hal hplat hdiv (sizeOf s)).1 st hres hresC ctx hctxb d l hd s (Nat.le_refl _) hdp
-    hstd hcal ss st' h hl
 
 end
 

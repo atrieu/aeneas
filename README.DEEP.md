@@ -41,7 +41,7 @@
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
    an arena (a bump allocator, value semantics by copying). The proofs
-   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Expr,Ops,Stmt,Crate}.lean`, ≈ 15,700 lines, no
+   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Expr,Ops,Stmt,InPlace,Crate}.lean`, `IRFree.lean`, ≈ 17,600 lines, no
    `sorry`) give `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if
    `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
    some fuel runs the L function `f` on words representing `args` to words representing
@@ -98,7 +98,7 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   `__urem64`, assumed correct: `DivOK`), arrays, slices and vectors in the arena (index,
   update, push, length, repeat, literals, `to_slice`/`from_slice`, the borrows of
   `index_mut`), the `usize` range iterators and the slice iterators, 128-bit scalars as two
-  words (generic `n`-limb arithmetic). Not yet: `step_by`, in-place stores, recursion,
+  words (generic `n`-limb arithmetic). Not yet: `step_by`, in-place stores across calls and loops, recursion,
   128-bit division and shifts by a variable amount. The modinv example compiles 6/6 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
   `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
@@ -106,10 +106,11 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   64-bit backend; of the others, 275 do not compile to the IR, 85 use the opaque
   `subtle::Choice`, 10 `step_by`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
-  The stores in place (phase L.5) are analysed but not done yet: `#deep_l` reports which
-  stores could be (`CompileLOwn.lean`). On dalek, 217 of the 331 stores within their
-  functions, 306 with consumed parameters and loop states owned across iterations (all but
-  the 24 vector pushes and one store).
+  The stores in place within a function are done and proved (phase L.5c): `Array.update`
+  on an array of scalars the function owns (the result of a store) and does not read
+  after. On dalek, 199 of the 331 stores (485 allocations down to 286). The analysis of
+  `#deep_l` (`CompileLOwn.lean`) reports what the next steps would add: 306 stores with
+  consumed parameters and loop states owned across iterations.
 
 ## What the C looks like
 

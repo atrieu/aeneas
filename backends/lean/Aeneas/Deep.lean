@@ -18,6 +18,8 @@ public import Aeneas.Deep.CompileLPrim
 public import Aeneas.Deep.CompileLExpr
 public import Aeneas.Deep.CompileLOps
 public import Aeneas.Deep.CompileLStmt
+public import Aeneas.Deep.IRFree
+public import Aeneas.Deep.CompileLInPlace
 public import Aeneas.Deep.CompileLCrate
 public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics
