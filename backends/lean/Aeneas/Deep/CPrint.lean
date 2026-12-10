@@ -984,6 +984,8 @@ structure Report where
   failures : Array String
   /-- The instances refused by the ownership discipline (`Own`) -/
   ownRefused : Nat := 0
+  /-- Summary lines for the log -/
+  notes : Array String := #[]
 
 /-- Print the instances of the functions of the crate reachable from the closed ones and
 from `entries` (base name, arguments), with the external types `externals`, and

@@ -286,6 +286,8 @@ elab_rules : command
       s!"\nskipped (parameters the driver cannot instantiate): {", ".intercalate skipped.toList}"
     let ncMsg := if nc.isEmpty then "" else
       s!"\nnoncomputable deep terms (not evaluable): {nc.size}"
-    logInfo m!"deep_l: {report.printed} / {report.total} closed functions printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}\n{"\n".intercalate report.failures.toList}"
+    let notesMsg := if report.notes.isEmpty then "" else
+      s!"\nstores in place (analysis of phase L.5):\n{"\n".intercalate report.notes.toList}"
+    logInfo m!"deep_l: {report.printed} / {report.total} closed functions printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}{notesMsg}\n{"\n".intercalate report.failures.toList}"
 
 end Aeneas.Deep

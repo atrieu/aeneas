@@ -106,6 +106,10 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   64-bit backend; of the others, 275 do not compile to the IR, 85 use the opaque
   `subtle::Choice`, 10 `step_by`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
+  The stores in place (phase L.5) are analysed but not done yet: `#deep_l` reports which
+  stores could be (`CompileLOwn.lean`). On dalek, 217 of the 331 stores within their
+  functions, 306 with consumed parameters and loop states owned across iterations (all but
+  the 24 vector pushes and one store).
 
 ## What the C looks like
 

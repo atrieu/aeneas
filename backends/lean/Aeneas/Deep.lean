@@ -9,6 +9,7 @@ public import Aeneas.Deep.CompileCorrect
 public import Aeneas.Deep.Report
 public import Aeneas.Deep.CPrint
 public import Aeneas.Deep.LPrint
+public import Aeneas.Deep.CompileLOwn
 public import Aeneas.Deep.CompileLScalars
 public import Aeneas.Deep.CompileLLimbs
 public import Aeneas.Deep.CompileLCorrect
