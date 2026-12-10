@@ -1,6 +1,6 @@
 # The deep embedding and the compilers: state of play
 
-*2026-12-09. Details: `PLAN-compiler.md` (design and dated logs), `documentation/deep-embedding.md`
+*2026-12-10. Details: `PLAN-compiler.md` (design and dated logs), `documentation/deep-embedding.md`
 (user documentation), `tests/lean/Modinv/Example.lean` (a worked example).*
 
 ## The pipeline
@@ -101,10 +101,10 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   in-place stores, recursion, 128-bit scalars. The modinv example compiles 6/6 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
   `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
-  Dalek: 131/1,582 instances;
-  1,070 more stop at call sites because dalek's crate tables are noncomputable (the driver
-  then has only dummy signatures), 275 do not compile to the IR, 85 use ADTs with no word
-  layout (`subtle::Choice`), 15 use 128-bit scalars, 6 take closures.
+  Dalek: 1,149/1,582 instances; of the others, 275 do not compile to the IR, 85 use the
+  opaque `subtle::Choice`, 39 slice iterators or `step_by`, 8 other types with no layout,
+  20 128-bit scalars, 6 take closures. (Dalek's crate tables are noncomputable: the
+  driver reads their signatures off by reduction.)
 
 ## What the C looks like
 

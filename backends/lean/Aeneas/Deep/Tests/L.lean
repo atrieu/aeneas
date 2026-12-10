@@ -9,6 +9,9 @@ public meta import Aeneas.Deep.CompileL
 public meta import Aeneas.Deep.LPrint
 public meta import Aeneas.Deep.L.Semantics
 public meta import Aeneas.Deep.L.Ser
+public import Aeneas.Deep.CDriver
+public meta import Aeneas.Deep.CDriver
+public meta import Aeneas.Deep.CPrint
 @[expose] public section
 
 /-! # The L compiler, run inside Lean
@@ -16,7 +19,8 @@ public meta import Aeneas.Deep.L.Ser
 The hand-written terms of `Aeneas/Deep/Tests.lean` in the scalar fragment are compiled to L
 (`Aeneas/Deep/CompileL.lean`) and run with the vendored semantics of L (`L.run`,
 `Aeneas/Deep/L/Semantics.lean`); the values are those of the `reducesOn`/`execOn` checks of
-`Tests.lean`. The text form (`LPrint.serProg`) is checked to parse back to the program. -/
+`Tests.lean`. The text form (`LPrint.serProg`) is checked to parse back to the program,
+and the signature tables the driver reads off a crate's instances agree with them. -/
 
 namespace Aeneas.Deep.Tests.L
 
@@ -132,5 +136,39 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 #guard runA "cmp_i8" [2, 2] [] == some ([1], [])
 #guard runA "cmp_i8" [2, 1] [] == some ([2], [])
 #guard runA "cmp_i8" [18446744073709551615, 1] [] == some ([0], [])
+
+/-! ## The signature tables of the driver
+
+The driver compiles a crate whose function or global instance is noncomputable (axiomatized
+externals) with a computable copy of its signatures, read off the instance by reduction
+(`sigFunNamesOf`, `sigGlobalNamesOf`). On the test crate, whose instances are computable,
+the copies evaluate to the signatures of the instances. -/
+
+open Lean Meta in
+run_meta do
+  let N := mkConst ``TypeName
+  let F := mkConst ``FunName
+  let G := mkConst ``GlobalName
+  let instN ← synthInstance (← mkAppM ``TypeNames #[N])
+  let instF ← synthInstance (← mkAppOptM ``FunNames #[F, N, instN])
+  let instG ← synthInstance (← mkAppOptM ``GlobalNames #[G, N, instN])
+  let some dF ← sigFunNamesOf F N instN instF | throwError "no signature table"
+  let some dG ← sigGlobalNamesOf G N instN instG | throwError "no type table"
+  let some (.inductInfo fi) := (← getEnv).find? ``FunName | throwError "no FunName"
+  let some (.inductInfo gi) := (← getEnv).find? ``GlobalName | throwError "no GlobalName"
+  let mut checks := #[]
+  for c in fi.ctors do
+    let s₁ ← mkAppOptM ``FunNames.sig #[F, N, instN, dF, mkConst c]
+    let s₂ ← mkAppOptM ``FunNames.sig #[F, N, instN, instF, mkConst c]
+    checks := checks.push (← mkAppM ``Tys.beq #[← mkAppM ``Sig.inputs #[s₁], ← mkAppM ``Sig.inputs #[s₂]])
+    checks := checks.push (← mkAppM ``Ty.beq #[← mkAppM ``Sig.output #[s₁], ← mkAppM ``Sig.output #[s₂]])
+  for c in gi.ctors do
+    let t₁ ← mkAppOptM ``GlobalNames.ty #[G, N, instN, dG, mkConst c]
+    let t₂ ← mkAppOptM ``GlobalNames.ty #[G, N, instN, instG, mkConst c]
+    checks := checks.push (← mkAppM ``Ty.beq #[t₁, t₂])
+  let all ← checks.foldlM (fun acc b => mkAppM ``and #[acc, b]) (mkConst ``true)
+  let ok ← unsafe evalExpr' Bool ``Bool all (safety := .unsafe)
+  unless ok && checks.size == 2 * fi.ctors.length + gi.ctors.length && fi.ctors.length == 8 do
+    throwError "the signature tables differ from the instances"
 
 end Aeneas.Deep.Tests.L

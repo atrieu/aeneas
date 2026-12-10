@@ -1709,3 +1709,46 @@ loops); `stepBy` and the slice iterators; automate
 `hcal` (the call sites' models from the denotation theorems); L.5 (in-place stores under
 the M.0 discipline, recursion, 128-bit scalars); L.6 (the driver with the theorem
 instantiated, the x64 step).
+
+### L.4b The signature tables of a noncomputable crate (2026-12-10)
+
+**The problem.** Dalek's `FunNames`/`GlobalNames` instances are noncomputable (their
+implementations refer to the axiomatized externals of `FunsExternal.lean`, and the
+generated file is a `noncomputable section`), so the driver handed the compilers dummy
+tables whose signatures are `unit`. The C printer does not mind (it reads the signatures
+from the call nodes), but `checkSig` of the L compiler compares a call node with the
+callee's signature, and refused every function calling the crate (1,070 in L.4).
+
+**The fix (the driver only; nothing regenerated).** The signatures are data, the
+implementations are not. `CDriver.sigFunNamesOf`/`sigGlobalNamesOf` read the signature of
+every constructor of the name enumeration off the crate's instance by reduction (`whnfD`
+of `FunNames.sig c`, `GlobalNames.ty c`: the projection of the arm; the implementation is
+never unfolded) and build a computable table, a `casesOn` on the enumeration
+(`enumTable`), wrapped in `CPrint.sigFunNames`/`sigGlobalNames` (unsafe stand-ins: those
+signatures, and `unsafeCast ()` for the implementations, which neither printer
+evaluates). The driver uses the crate's instance when it is computable, these tables
+otherwise, and the dummies only if the reduction fails. The tables agree with the
+instances by construction (they are their reducts); `Tests/L.lean` checks by evaluation
+that they agree on the test crate (8 functions, with type variables and closures in the
+signatures, and an empty table of globals), and that the dummies do not. The theorem is
+unaffected: it is stated with the crate's instance, and the compiler reads only the
+signatures.
+
+Considered and rejected: a second, signature-only table emitted by `ExtractDeep.ml` (every
+crate regenerated, ≈ 4,500 duplicated lines on dalek, agreement with the instance only by
+the printer); arms of the instance through per-function signature constants (the same,
+and a delta step in every `deep_eq`); `implemented_by` on the instance (a compiled
+instance whose implementations lie, which `native_decide` would trust).
+
+**Results.** Dalek (`build/dalek-trial/pipeline-L4b.sh`): L **1,149/1,582** instances (131
+in L.4); C unchanged byte for byte (1,282/1,582, 22,351 lines, clang-clean); no descriptor
+refusal left. The 433 others: 275 do not compile to the IR (the leaves: `Into::into` 32,
+`Clone` for arrays 10, `zeroize` 8, `Ord::min` 8, `subtle` methods, closures 10, …), 85
+use `subtle::Choice` (an opaque type: no layout), 37 use builtin types with no layout (29
+slice iterators, 4 `RangeInclusive`, 2 `IterMut`, 2 `core::result::Result` as an ADT), 20
+use 128-bit scalars, 10 `step_by`, 6 take closures as parameters. `Aeneas.Deep` and
+`tests/lean` build; modinv's L is unchanged.
+
+**Next.** The slice iterators and `step_by` (39 dalek functions); a layout for the opaque
+types given by the user (as `externals` gives their C), for `subtle::Choice` (85); `DivOK`
+(the long-division loops); automate `hcal`; L.5.
