@@ -97,13 +97,13 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
 - **L.** Scalars, tuples, ADTs, control flow, calls, division via two routines (`__udiv64`,
   `__urem64`, assumed correct: `DivOK`), arrays, slices and vectors in the arena (index,
   update, push, length, repeat, literals, `to_slice`/`from_slice`, the borrows of
-  `index_mut`), the `usize` range iterators. Not yet: `step_by`, the slice iterators,
+  `index_mut`), the `usize` range iterators and the slice iterators. Not yet: `step_by`,
   in-place stores, recursion, 128-bit scalars. The modinv example compiles 6/6 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
   `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
-  Dalek: 1,149/1,582 instances; of the others, 275 do not compile to the IR, 85 use the
-  opaque `subtle::Choice`, 39 slice iterators or `step_by`, 8 other types with no layout,
-  20 128-bit scalars, 6 take closures. (Dalek's crate tables are noncomputable: the
+  Dalek: 1,177/1,582 instances; of the others, 275 do not compile to the IR, 85 use the
+  opaque `subtle::Choice`, 20 128-bit scalars, 10 `step_by`, 9 other types with no layout,
+  6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
 
 ## What the C looks like

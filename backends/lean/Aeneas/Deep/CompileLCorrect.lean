@@ -176,7 +176,8 @@ mutual
   at an index, within the container: the borrow read it; `HEq` as the descriptor of its
   argument may differ from the element's, the compiler checks that they agree when it lays
   the closure out) the words of the container then the index, and that of the borrow of an
-  array as a slice (`Array.from_slice`) the words of the array. -/
+  array as a slice (`Array.from_slice`) the words of the array; a slice iterator the words
+  of its slice then its index, within the slice. -/
   def Rep (W : WEnv N) (m : L.Mem) : (l : Layout) → (τ : Ty N) → τ.denote W.env → List L.Word → Prop
     | l, .var i, x, ws => W.rep i l m x ws
     | .word, .scalar ty, x, ws => ws = [scalarWord ty x]
@@ -225,6 +226,13 @@ mutual
     | .back lb, .arrow _ (.array τ k), f, ws =>
       ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)),
         HEq f (Std.Array.from_slice a) ∧ Rep W m lb (.array τ k) a ws
+    | .iter le, .adt (.builtin .sliceIter) [τ] [], it, ws =>
+      ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice it)).length,
+          UInt64.ofNat (core.slice.iter.Iter.i it)] ∧
+        core.slice.iter.Iter.i it ≤ (Slice.val (core.slice.iter.Iter.slice it)).length ∧
+        off + (Slice.val (core.slice.iter.Iter.slice it)).length * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (Slice.val (core.slice.iter.Iter.slice it)).length),
+          Rep W m le τ (Slice.val (core.slice.iter.Iter.slice it))[i] (heapWords m (off + i * le.size) le.size)
     | _, _, _, _ => False
   termination_by l τ _ _ => (sizeOf l, sizeOf τ)
   decreasing_by all_goals first
@@ -335,6 +343,28 @@ theorem Rep_back (lb : Layout) (α τ : Ty N) (k : CArg) (f : (Ty.arrow α (.arr
     Rep W m (.back lb) (.arrow α (.array τ k)) f ws =
       ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)),
         HEq f (Std.Array.from_slice a) ∧ Rep W m lb (.array τ k) a ws := by rw [Rep]
+theorem Rep_iter (le : Layout) (τ : Ty N) (it : (Ty.adt (.builtin .sliceIter) [τ] []).denote W.env) :
+    Rep W m (.iter le) (.adt (.builtin .sliceIter) [τ] []) it ws =
+      ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice it)).length,
+          UInt64.ofNat (core.slice.iter.Iter.i it)] ∧
+        core.slice.iter.Iter.i it ≤ (Slice.val (core.slice.iter.Iter.slice it)).length ∧
+        off + (Slice.val (core.slice.iter.Iter.slice it)).length * le.size ≤ top m ∧
+        ∀ (i : Nat) (hi : i < (Slice.val (core.slice.iter.Iter.slice it)).length),
+          Rep W m le τ (Slice.val (core.slice.iter.Iter.slice it))[i] (heapWords m (off + i * le.size) le.size) := by
+  rw [Rep]
+/-- A slice iterator is its slice and its index -/
+theorem Rep_iter_slice (le : Layout) (τ : Ty N) (it : (Ty.adt (.builtin .sliceIter) [τ] []).denote W.env) :
+    Rep W m (.iter le) (.adt (.builtin .sliceIter) [τ] []) it ws ↔
+      core.slice.iter.Iter.i it ≤ (Slice.val (core.slice.iter.Iter.slice it)).length ∧
+      ∃ wsl, Rep W m (.slice le) (.slice τ) (core.slice.iter.Iter.slice it) wsl ∧
+        ws = wsl ++ [UInt64.ofNat (core.slice.iter.Iter.i it)] := by
+  rw [Rep_iter]
+  constructor
+  · rintro ⟨off, rfl, hi, hoff, he⟩
+    exact ⟨hi, _, (Rep_slice W m _ le τ _).mpr ⟨off, rfl, hoff, he⟩, rfl⟩
+  · rintro ⟨hi, wsl, hs, rfl⟩
+    obtain ⟨off, rfl, hoff, he⟩ := (Rep_slice W m _ le τ _).mp hs
+    exact ⟨off, rfl, hi, hoff, he⟩
 /-- The shapes of the descriptors the nested clauses accept -/
 theorem Rep_slice_adt_shape {le : Layout} {T : TypeRef N} {ts : List (Ty N)} {cs : List CArg}
     {x : (Ty.adt T ts cs).denote W.env} (h : Rep W m (.slice le) (.adt T ts cs) x ws) :
@@ -378,6 +408,23 @@ theorem Rep_back_arrow_shape {lb : Layout} {α β : Ty N} {f : (Ty.arrow α β).
     (h : Rep W m (.back lb) (.arrow α β) f ws) : ∃ τ k, β = .array τ k := by
   cases β <;> (try (simp only [Rep] at h; done))
   exact ⟨_, _, rfl⟩
+
+theorem Rep_iter_adt_shape {le : Layout} {T : TypeRef N} {ts : List (Ty N)} {cs : List CArg}
+    {x : (Ty.adt T ts cs).denote W.env} (h : Rep W m (.iter le) (.adt T ts cs) x ws) :
+    T = .builtin .sliceIter ∧ ts.length = 1 ∧ cs = [] := by
+  cases T with
+  | crate _ => simp only [Rep] at h
+  | builtin b =>
+    cases b <;> (try (simp only [Rep] at h; done))
+    cases ts with
+    | nil => simp only [Rep] at h
+    | cons τ ts =>
+      cases ts with
+      | cons _ _ => simp only [Rep] at h
+      | nil =>
+        cases cs with
+        | cons _ _ => simp only [Rep] at h
+        | nil => exact ⟨rfl, rfl, rfl⟩
 
 /-- Plain descriptors (`Ty.plainB`): the containers of the closures are explicit -/
 abbrev _root_.Aeneas.Deep.Ty.plain [DecidableEq N] (τ : Ty N) : Prop := τ.plainB = true
@@ -622,6 +669,26 @@ theorem mono_aux : ∀ (n : Nat),
         obtain ⟨a, hf, ha⟩ := hr
         refine ⟨a, hf, ?_⟩
         exact ihR W hW lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a ws m m' hm ha
+      -- a slice iterator
+      · rename_i le T targs cargs
+        cases T with
+        | crate _ => rep_absurd hr
+        | builtin b =>
+          cases b <;> (try rep_absurd hr)
+          cases targs with
+          | nil => rep_absurd hr
+          | cons τ targs =>
+            cases targs with
+            | cons _ _ => rep_absurd hr
+            | nil =>
+              cases cargs with
+              | cons _ _ => rep_absurd hr
+              | nil =>
+                rw [Rep_iter] at hr ⊢
+                obtain ⟨off, rfl, hi, hoff, he⟩ := hr
+                refine ⟨off, rfl, hi, Nat.le_trans hoff hm.le_top, ?_⟩
+                exact elems_mono hm (fun y ws => ihR W hW le (by have := Layout.iter.sizeOf_spec le; omega) τ y ws m m' hm)
+                  _ off hoff he
     · intro W hW ls hls tys x ws m m' hm hr
       cases ls with
       | nil => cases tys <;> (try rep_absurd hr); rw [RepTuple_nil] at hr ⊢; exact hr
@@ -889,6 +956,24 @@ theorem agree_aux : ∀ (n : Nat),
         rw [Rep_back, Rep_back]
         exact exists_congr fun a => and_congr_right fun _ =>
           ihR T C r₁ r₂ hr lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a ws m
+      · rename_i le T' targs cargs
+        cases T' with
+        | crate _ => simp only [Rep]
+        | builtin b =>
+          cases b <;> (try (simp only [Rep]; done))
+          cases targs with
+          | nil => simp only [Rep]
+          | cons τ targs =>
+            cases targs with
+            | cons _ _ => simp only [Rep]
+            | nil =>
+              cases cargs with
+              | cons _ _ => simp only [Rep]
+              | nil =>
+                rw [Rep_iter, Rep_iter]
+                exact exists_congr fun off => and_congr_right fun _ => and_congr_right fun _ =>
+                  and_congr_right fun _ => forall_congr' fun i => forall_congr' fun hi =>
+                    ihR T C r₁ r₂ hr le (by have := Layout.iter.sizeOf_spec le; omega) τ _ _ m
     · intro T C r₁ r₂ hr ls hls tys x ws m
       cases ls with
       | nil => cases tys <;> (try (simp only [RepTuple]; done)) <;> simp only [RepTuple_nil]
@@ -960,6 +1045,12 @@ theorem heq_slice {A A' : Type} (hA : A = A') {s : Slice A} {s' : Slice A'} (h :
 
 theorem heq_vec {A A' : Type} (hA : A = A') {v : alloc.vec.Vec A} {v' : alloc.vec.Vec A'} (h : HEq v v') :
     HEq (alloc.vec.Vec.val v) (alloc.vec.Vec.val v') := by subst hA; cases h; rfl
+
+theorem heq_iter {A A' : Type} (hA : A = A') {x : core.slice.iter.Iter A} {x' : core.slice.iter.Iter A'}
+    (h : HEq x x') :
+    HEq (Slice.val (core.slice.iter.Iter.slice x)) (Slice.val (core.slice.iter.Iter.slice x')) ∧
+      core.slice.iter.Iter.i x = core.slice.iter.Iter.i x' := by
+  subst hA; cases h; exact ⟨HEq.rfl, rfl⟩
 
 theorem heq_array_set {A A' : Type} (hA : A = A') {n n' : Usize} (hn : n = n') {a : Std.Array A n}
     {a' : Std.Array A' n'} (h : HEq a a') (i : Usize) : HEq (Std.Array.set a i) (Std.Array.set a' i) := by
@@ -1080,6 +1171,17 @@ theorem vec_subst (le : Layout) (τ : Ty N) (hf : FBelow W f (sizeOf le)) (ih : 
     (heq_vec (denote_subst W.env targs cargs τ).symm hx) m
   exact exists_congr fun off => and_congr (by rw [hlen]) (and_congr (by rw [hlen]) (he off))
 
+theorem iter_subst (le : Layout) (τ : Ty N) (hf : FBelow W f (sizeOf le)) (ih : SubstP W targs cargs f le τ) :
+    SubstP W targs cargs f (.iter le) (.adt (.builtin .sliceIter) [τ] []) := by
+  intro hp φ' hφ x x' hx _ m ws
+  have hτ : τ.plain := (plains_cons τ [] hp).1
+  simp only [subst, substs, List.map] at hφ; subst hφ
+  rw [Rep_iter, Rep_iter]
+  obtain ⟨hs, hi⟩ := heq_iter (denote_subst W.env targs cargs τ).symm hx
+  obtain ⟨hlen, he⟩ := elems_subst W targs cargs f le τ hτ hf ih _ _ hs m
+  exact exists_congr fun off => and_congr (by rw [hlen, hi]) (and_congr (by rw [hlen, hi])
+    (and_congr (by rw [hlen]) (he off)))
+
 theorem setter_array_subst (lc : Layout) (α τ : Ty N) (k : CArg) (hτ : τ.plain) (hf : FBelow W f (sizeOf lc))
     (ih : SubstP W targs cargs f lc (.array τ k)) :
     SubstP W targs cargs f (.setter lc) (.arrow α (.array τ k)) := by
@@ -1166,6 +1268,7 @@ macro "shape_absurd" h:ident : tactic =>
   `(tactic| first
     | (simp only [subst, substs, List.map, Rep] at $h:ident; done)
     | (have hh := Rep_slice_adt_shape _ _ _ $h:ident; simp [substs] at hh; done)
+    | (have hh := Rep_iter_adt_shape _ _ _ $h:ident; simp [substs] at hh; done)
     | (have hh := Rep_setter_arrow_shape _ _ _ $h:ident; simp [subst, substs] at hh; done)
     | (have hh := Rep_back_arrow_shape _ _ _ $h:ident; simp [subst, substs] at hh; done))
 
@@ -1277,6 +1380,24 @@ theorem subst_aux : ∀ (n : Nat),
         · exact back_subst W targs cargs f lb α τ k hτ hfb (ihb _) hplain _ rfl x x' hx hf m ws
         · constructor <;> intro h <;> shape_absurd h
         · constructor <;> intro h <;> shape_absurd h
+      -- a slice iterator
+      · rename_i le T ts cs
+        cases T with
+        | crate _ => constructor <;> intro h <;> shape_absurd h
+        | builtin b =>
+          cases b <;> (try (constructor <;> intro h <;> shape_absurd h; done))
+          cases ts with
+          | nil => constructor <;> intro h <;> shape_absurd h
+          | cons τ ts =>
+            cases ts with
+            | cons _ _ => constructor <;> intro h <;> shape_absurd h
+            | nil =>
+              cases cs with
+              | cons _ _ => constructor <;> intro h <;> shape_absurd h
+              | nil =>
+                exact iter_subst W targs cargs f le τ
+                  (fun l' t m' y ws' h => hf l' t m' y ws' (by have := Layout.iter.sizeOf_spec le; omega))
+                  (ihw' le (by have := Layout.iter.sizeOf_spec le; omega) τ) hplain _ rfl x x' hx hf m ws
     · intro ls hls tys hplain tys' htys x x' hx hf m ws
       cases ls with
       | nil =>
@@ -1460,6 +1581,7 @@ theorem layoutAt_slice_ok (p : Ty N → E Layout) (τ : Ty N) (le : Layout) (hle
 theorem layoutAt_adt (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
     (l : Layout) (h : layoutAt p (.adt T targs cargs) = .ok l) :
     (∃ τ le, T = .builtin .vec ∧ targs = [τ] ∧ cargs = [] ∧ layoutAt p τ = .ok le ∧ l = .slice le) ∨
+    (∃ τ le, T = .builtin .sliceIter ∧ targs = [τ] ∧ cargs = [] ∧ layoutAt p τ = .ok le ∧ l = .iter le) ∨
     (T ≠ .builtin .vec ∧ T.representable = true ∧ (TypeRef.variants T).all Tys.plainB = true ∧
       Tys.plainB targs = true ∧
       ∃ vs, l = .adt ((TypeRef.variants T).length > 1) vs ∧
@@ -1479,6 +1601,20 @@ theorem layoutAt_adt (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N
     | _ :: _ :: _, _, h => simp only [layoutVec] at h; cases h
     | [_], _ :: _, h => simp only [layoutVec] at h; cases h
   · rw [if_neg hv] at h
+    by_cases hi : T = .builtin .sliceIter
+    · subst hi
+      simp only [↓reduceIte] at h
+      match targs, cargs, h with
+      | [τ], [], h =>
+        simp only [layoutIter, Bind.bind, Except.bind] at h
+        split at h
+        · cases h
+        · rename_i le hle; simp only [Pure.pure, Except.pure] at h; cases h
+          exact Or.inr (Or.inl ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩)
+      | [], _, h => simp only [layoutIter] at h; cases h
+      | _ :: _ :: _, _, h => simp only [layoutIter] at h; cases h
+      | [_], _ :: _, h => simp only [layoutIter] at h; cases h
+    rw [if_neg hi] at h
     split at h
     · cases h
     · rename_i hrep
@@ -1494,18 +1630,23 @@ theorem layoutAt_adt (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N
           · rename_i vs hvs
             simp only [Pure.pure, Except.pure] at h
             cases h
-            exact Or.inr ⟨hv, by simpa using hrep, by simpa using hpl, by simpa using hpt, vs, rfl, hvs⟩
+            exact Or.inr (Or.inr ⟨hv, by simpa using hrep, by simpa using hpl, by simpa using hpt, vs, rfl, hvs⟩)
 
 theorem layoutAt_vec_ok (p : Ty N → E Layout) (τ : Ty N) (le : Layout) (hle : layoutAt p τ = .ok le) :
     layoutAt p (.adt (.builtin .vec) [τ] []) = .ok (.slice le) := by
   simp only [layoutAt, ↓reduceIte, layoutVec, Bind.bind, Except.bind, hle]; rfl
+
+theorem layoutAt_iter_ok (p : Ty N → E Layout) (τ : Ty N) (le : Layout) (hle : layoutAt p τ = .ok le) :
+    layoutAt p (.adt (.builtin .sliceIter) [τ] []) = .ok (.iter le) := by
+  simp only [layoutAt, reduceCtorEq, ↓reduceIte, layoutIter, Bind.bind, Except.bind, hle]; rfl
 
 theorem layoutAt_adt_ok (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
     (hv : T ≠ .builtin .vec) (hrep : T.representable = true) (hpl : (TypeRef.variants T).all Tys.plainB = true)
     (hpt : Tys.plainB targs = true) (vs : List (List Layout))
     (hvs : mapE (fun fs => mapE (fun φ => p (subst targs cargs φ)) fs) (TypeRef.variants T) = .ok vs) :
     layoutAt p (.adt T targs cargs) = .ok (.adt ((TypeRef.variants T).length > 1) vs) := by
-  simp only [layoutAt, hv, ↓reduceIte, hrep, hpl, hpt, Bool.not_true, Bind.bind, Except.bind, hvs]; rfl
+  have hi : T ≠ .builtin .sliceIter := by rintro rfl; cases hrep
+  simp only [layoutAt, hv, hi, ↓reduceIte, hrep, hpl, hpt, Bool.not_true, Bind.bind, Except.bind, hvs]; rfl
 
 /-- The layouts of the closures (`IR.MutIndex`): the setter at an index of an array, a
 slice or a vector, or the array from the slice borrowed from it -/
@@ -1623,8 +1764,10 @@ mutual
       simp only [layoutAt, Bind.bind, Except.bind, layoutAt_mono p q hpq a la ha, layoutAt_mono p q hpq b lb hb]; rfl
     | .result _, _, h => by cases h
     | .adt T targs cargs, l, h => by
-      rcases layoutAt_adt p T targs cargs l h with ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ | ⟨hv, hrep, hpl, hpt, vs, rfl, hvs⟩
+      rcases layoutAt_adt p T targs cargs l h with ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ | ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ |
+        ⟨hv, hrep, hpl, hpt, vs, rfl, hvs⟩
       · exact layoutAt_vec_ok q τ le (layoutAt_mono p q hpq τ le hle)
+      · exact layoutAt_iter_ok q τ le (layoutAt_mono p q hpq τ le hle)
       · exact layoutAt_adt_ok q T targs cargs hv hrep hpl hpt vs
           (mapE_mono _ _ (fun fs ls hls => mapE_mono _ _ (fun φ l' => hpq _ l') fs ls hls) _ vs hvs)
     | .var _, _, h => by cases h
@@ -1779,8 +1922,12 @@ theorem length_aux : ∀ (n : Nat),
           obtain ⟨off, rfl, -⟩ := hr
           rfl
         | adt T targs cargs =>
-          rcases layoutAt_adt _ T targs cargs l h with ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ | ⟨hv, hrep, hpl, hpt, vs, rfl, hvs⟩
+          rcases layoutAt_adt _ T targs cargs l h with ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ | ⟨τ, le, rfl, rfl, rfl, hle, rfl⟩ |
+            ⟨hv, hrep, hpl, hpt, vs, rfl, hvs⟩
           · rw [Rep_vec] at hr
+            obtain ⟨off, rfl, -⟩ := hr
+            rfl
+          · rw [Rep_iter] at hr
             obtain ⟨off, rfl, -⟩ := hr
             rfl
           · rw [Rep_adt] at hr

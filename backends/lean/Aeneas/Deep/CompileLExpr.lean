@@ -1518,7 +1518,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
               subst hl
               rw [layout_eq R C st hres] at hlay
               simp only [subst] at hlay
-              rcases layoutAt_adt _ _ _ _ _ hlay with ⟨_, _, _, _, _, _, he⟩ | ⟨hv, hrep, hpf, -, vs, he, hvs⟩
+              rcases layoutAt_adt _ _ _ _ _ hlay with ⟨_, _, _, _, _, _, he⟩ | ⟨_, _, _, _, _, _, he⟩ |
+                ⟨hv, hrep, hpf, -, vs, he, hvs⟩
+              · cases he
               · cases he
               simp only [Layout.adt.injEq] at he
               obtain ⟨rfl, rfl⟩ := he
@@ -1580,7 +1582,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
               have hlay' := hlay
               rw [layout_eq R C st hres] at hlay'
               simp only [subst] at hlay'
-              rcases layoutAt_adt _ _ _ _ _ hlay' with ⟨_, _, _, _, _, _, he⟩ | ⟨hv, hrep, hpf, -, vs', he, hvs⟩
+              rcases layoutAt_adt _ _ _ _ _ hlay' with ⟨_, _, _, _, _, _, he⟩ | ⟨_, _, _, _, _, _, he⟩ |
+                ⟨hv, hrep, hpf, -, vs', he, hvs⟩
+              · cases he
               · cases he
               simp only [Layout.adt.injEq] at he
               obtain ⟨rfl, rfl⟩ := he
@@ -1858,8 +1862,10 @@ theorem expr_correct_aux : ∀ (n : Nat),
               rw [hins] at hls₀
               obtain ⟨l₀, ls₁, rfl, hl₀, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
               obtain rfl := layoutsAt_nil _ _ hls₁
-              rcases layoutAt_adt _ _ _ _ _ hl₀ with ⟨τ', le, -, hτ', -, hle, rfl⟩ | ⟨hne, -⟩
-              swap
+              rcases layoutAt_adt _ _ _ _ _ hl₀ with ⟨τ', le, -, hτ', -, hle, rfl⟩ | ⟨_, _, hTi, -⟩ |
+                ⟨hne, -⟩
+              rotate_left
+              · cases hTi
               · exact absurd rfl hne
               simp only [CompileL.call, prim, Bind.bind, Except.bind] at h
               split at h
@@ -1903,8 +1909,10 @@ theorem expr_correct_aux : ∀ (n : Nat),
               | cons _ _ => simp at hins
               | nil =>
               simp only [FunRef.sig, FunRef.def, Prim.def, subst, substs, List.map_nil] at hl'
-              rcases layoutAt_adt (layoutF (maxDepth - 1)) _ _ _ _ hl' with ⟨τ', le, -, -, -, hle, rfl⟩ | ⟨hne, -⟩
-              swap
+              rcases layoutAt_adt (layoutF (maxDepth - 1)) _ _ _ _ hl' with ⟨τ', le, -, -, -, hle, rfl⟩ | ⟨_, _, hTi, -⟩ |
+                ⟨hne, -⟩
+              rotate_left
+              · cases hTi
               · exact absurd rfl hne
               simp only [CompileL.call, prim, Bind.bind, Except.bind] at h
               split at h
@@ -2403,8 +2411,10 @@ theorem expr_correct_aux : ∀ (n : Nat),
             have hl2 := hl
             rw [layout_eq R C st hres] at hl2
             simp only [subst] at hl2
-            rcases layoutAt_adt _ _ _ _ _ hl2 with ⟨τ'', le₂, -, htg, -, hle₂, rfl⟩ | ⟨hne, -⟩
-            swap
+            rcases layoutAt_adt _ _ _ _ _ hl2 with ⟨τ'', le₂, -, htg, -, hle₂, rfl⟩ | ⟨_, _, hTi, -⟩ |
+              ⟨hne, -⟩
+            rotate_left
+            · cases hTi
             · exact absurd rfl hne
             simp only [substs, List.cons.injEq, and_true] at htg
             subst htg

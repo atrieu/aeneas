@@ -1513,7 +1513,9 @@ theorem switch_case {n : Nat} (ihb : BranchesP (F := F) (G := G) W₀ R C prog n
   have hlay' := hlay
   rw [layout_eq R C st hres] at hlay'
   simp only [subst] at hlay'
-  rcases layoutAt_adt _ _ _ _ _ hlay' with ⟨_, _, -, -, -, -, he⟩ | ⟨-, -, hvpl, -, vs', he, hvs⟩
+  rcases layoutAt_adt _ _ _ _ _ hlay' with ⟨_, _, -, -, -, -, he⟩ | ⟨_, _, -, -, -, -, he⟩ |
+    ⟨-, -, hvpl, -, vs', he, hvs⟩
+  · cases he
   · cases he
   simp only [Layout.adt.injEq] at he
   obtain ⟨htg, rfl⟩ := he
@@ -1928,6 +1930,7 @@ theorem copyStoreV_run {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBel
       rw [Nat.succ_mul] at this
       exact (heapWords_writeAbove hw₃ (by omega)).symm
 
+set_option maxHeartbeats 1000000 in
 include hplat hW hal in
 theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx}
     (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)}
@@ -2155,8 +2158,10 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
     obtain ⟨l₂, ls₂, rfl, hl₂, hls₂⟩ := layoutsAt_cons _ _ _ _ hls₁
     obtain rfl := layoutsAt_nil _ _ hls₂
-    rcases layoutAt_adt _ _ _ _ _ hl₁ with ⟨τ'', le, -, htg, -, hle, rfl⟩ | ⟨hne, -⟩
-    swap
+    rcases layoutAt_adt _ _ _ _ _ hl₁ with ⟨τ'', le, -, htg, -, hle, rfl⟩ | ⟨_, _, hTi, -⟩ |
+      ⟨hne, -⟩
+    rotate_left
+    · cases hTi
     · exact absurd rfl hne
     simp only [List.cons.injEq, and_true] at htg
     subst htg
@@ -2516,8 +2521,10 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
     obtain ⟨l₃, ls₃, rfl, hl₃, hls₃⟩ := layoutsAt_cons _ _ _ _ hls₁
     obtain rfl := layoutsAt_nil _ _ hls₃
-    rcases layoutAt_adt _ _ _ _ _ hl₁ with ⟨τ'', le, -, htg, -, hle, rfl⟩ | ⟨hne, -⟩
-    swap
+    rcases layoutAt_adt _ _ _ _ _ hl₁ with ⟨τ'', le, -, htg, -, hle, rfl⟩ | ⟨_, _, hTi, -⟩ |
+      ⟨hne, -⟩
+    rotate_left
+    · cases hTi
     · exact absurd rfl hne
     simp only [List.cons.injEq, and_true] at htg
     subst htg
@@ -2531,10 +2538,11 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     simp only [FunRef.sig, FunRef.def, Prim.def, subst, substs, List.map_nil, Ty.result.injEq] at hout
     have hlτ : l = .slice l₃ := by
       rw [layout_eq R C st hres, hout] at hl
-      rcases layoutAt_adt _ _ _ _ _ hl with ⟨τ₂, le₂, -, htg₂, -, hle₂, rfl⟩ | ⟨hne, -⟩
+      rcases layoutAt_adt _ _ _ _ _ hl with ⟨τ₂, le₂, -, htg₂, -, hle₂, rfl⟩ | ⟨_, _, hTi, -⟩ | ⟨hne, -⟩
       · simp only [List.cons.injEq, and_true] at htg₂
         subst htg₂
         rw [hle] at hle₂; injection hle₂ with h; rw [h]
+      · cases hTi
       · exact absurd rfl hne
     subst hlτ
     have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
@@ -2768,6 +2776,469 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
         (Rep_option_usize hplat _ _ _ _).mpr rfl, ?_, ?_⟩
       · rw [RepTuple_one]; exact (Rep_range_usize hplat _ _ _ _).mpr rfl
       · simp only [List.map_cons, List.map_nil, pval_word, hws, hwe, List.cons_append, List.nil_append]
+        rfl
+  case sliceIter =>
+    split at hv
+    all_goals first | (cases hv; done) | contradiction | skip
+    rename_i s' len' _ hvals
+    simp only [Pure.pure, Except.pure] at hv
+    cases hv
+    have hT : subst R C (targs.getD 0 .unit) = (substs R C targs).getD 0 .unit := (getD_substs R C targs 0).symm
+    simp only [FunRef.sig, FunRef.def, Prim.def, substs, subst] at hls₀
+    obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
+    obtain rfl := layoutsAt_nil _ _ hls₁
+    obtain ⟨le, hle, rfl⟩ := layoutAt_slice _ _ _ hl₁
+    simp only [FunRef.sig, FunRef.def, Prim.def, subst, substs, List.map, Ty.result.injEq] at hout
+    have hlτ : l = .iter le := by
+      rw [layout_eq R C st hres, hout, layoutAt_iter_ok _ _ le hle] at hl; injection hl with hl; exact hl.symm
+    subst hlτ
+    have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
+    have hpI : (Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] [] : Ty N).plain := by
+      simp only [Ty.plain, Ty.plainB, Tys.plainB, Bool.and_true]; exact hpT
+    obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
+    rw [hvals] at hpA hrA
+    have hpa : pureE s' = true ∧ pureE len' = true := by simpa using hpA
+    refine StmtRes.ofRun W₀ R C prog hd _ [s', len', word 0] hsA (by simp [hpa.1, hpa.2, pureE_word])
+      (fun e he => ?_) hlen (fun env r hr => ?_)
+    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
+      rcases he with rfl | rfl | rfl
+      · exact hrA _ (by simp)
+      · exact hrA _ (by simp)
+      · exact readsIn_word ctx _ _ 0
+    rw [Stmt.execU_call] at hr
+    obtain ⟨ys, hys, hcall⟩ := hmodel env
+    obtain ⟨NA, hrunA⟩ := hrunA env
+    refine ⟨NA, fun s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc hfree
+    refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+    simp only [RelEnv] at hw₁
+    generalize hxe : xs' env = xe at hys hw₁
+    cases xe with | cons x₁ xe =>
+    cases xe
+    obtain ⟨w₁, w₂, hr₁, hr₂, hws⟩ : ∃ w₁ w₂, Rep (W₀.instW R C) s₁.mem (.slice le) (Ty.slice (targs.getD 0 .unit))
+        x₁ w₁ ∧ w₂ = [] ∧ as.vals.map (pval s₁.loc) = w₁ ++ w₂ := hw₁
+    subst hr₂
+    rw [List.append_nil, hvals] at hws
+    -- the model: the iterator at the index `0`
+    have happ := fnApply1 (denote_subst _ targs cargs (Ty.slice (.var 0)))
+      (T := (Ty.result (.adt (.builtin .sliceIter) [.var 0] []) : Ty N).denote (Ty.argEnv (W₀.instW R C).env targs cargs))
+      (FunRef.impl (N := N) (F := F) (.prim .sliceIter) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys x₁ hys
+    have hm : HEq (callImplR (.prim .sliceIter) targs cargs inputs τ h₁ h₂ (args.denote env)) (core.slice.Slice.iter x₁) :=
+      hcall.trans (happ.trans (heq_slice_iter (tyAt_denote _ targs 0) _ x₁ (cast_heq _ _)))
+    have hτT : τ.denote (W₀.instW R C).env = core.slice.iter.Iter ((targs.getD 0 .unit).denote (W₀.instW R C).env) :=
+      denote_eq_of_subst W₀ R C (α' := Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] []) hout
+    have hnext := ofResult_heq hτT _ _ hm r hr
+    have hrv : cast hτT r = ⟨x₁, 0⟩ := by
+      have e : core.slice.Slice.iter x₁ = Result.ok ⟨x₁, 0⟩ := rfl
+      rw [e] at hnext
+      exact (Eq.mp Result.ok.injEq hnext).symm
+    refine (Rep_transport W₀ R C (α' := Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] []) hpτ hpI hout r
+      ⟨x₁, 0⟩ ((cast_heq hτT r).symm.trans (heq_of_eq hrv)) s₁.mem _ _).mpr ?_
+    have e2 : [s', len', word 0].map (pval s₁.loc) = w₁ ++ [UInt64.ofNat 0] := by
+      rw [← hws]; simp [pval_word]
+    rw [e2]
+    exact Rep_slice_iter _ s₁.mem le (targs.getD 0 .unit) x₁ 0 (Nat.zero_le _) w₁ hr₁
+  case sliceIntoIter =>
+    split at hv
+    all_goals first | (cases hv; done) | contradiction | skip
+    rename_i s' len' _ hvals
+    simp only [Pure.pure, Except.pure] at hv
+    cases hv
+    have hT : subst R C (targs.getD 0 .unit) = (substs R C targs).getD 0 .unit := (getD_substs R C targs 0).symm
+    simp only [FunRef.sig, FunRef.def, Prim.def, substs, subst] at hls₀
+    obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
+    obtain rfl := layoutsAt_nil _ _ hls₁
+    obtain ⟨le, hle, rfl⟩ := layoutAt_slice _ _ _ hl₁
+    simp only [FunRef.sig, FunRef.def, Prim.def, subst, substs, List.map, Ty.result.injEq] at hout
+    have hlτ : l = .iter le := by
+      rw [layout_eq R C st hres, hout, layoutAt_iter_ok _ _ le hle] at hl; injection hl with hl; exact hl.symm
+    subst hlτ
+    have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
+    have hpI : (Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] [] : Ty N).plain := by
+      simp only [Ty.plain, Ty.plainB, Tys.plainB, Bool.and_true]; exact hpT
+    obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
+    rw [hvals] at hpA hrA
+    have hpa : pureE s' = true ∧ pureE len' = true := by simpa using hpA
+    refine StmtRes.ofRun W₀ R C prog hd _ [s', len', word 0] hsA (by simp [hpa.1, hpa.2, pureE_word])
+      (fun e he => ?_) hlen (fun env r hr => ?_)
+    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
+      rcases he with rfl | rfl | rfl
+      · exact hrA _ (by simp)
+      · exact hrA _ (by simp)
+      · exact readsIn_word ctx _ _ 0
+    rw [Stmt.execU_call] at hr
+    obtain ⟨ys, hys, hcall⟩ := hmodel env
+    obtain ⟨NA, hrunA⟩ := hrunA env
+    refine ⟨NA, fun s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc hfree
+    refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+    simp only [RelEnv] at hw₁
+    generalize hxe : xs' env = xe at hys hw₁
+    cases xe with | cons x₁ xe =>
+    cases xe
+    obtain ⟨w₁, w₂, hr₁, hr₂, hws⟩ : ∃ w₁ w₂, Rep (W₀.instW R C) s₁.mem (.slice le) (Ty.slice (targs.getD 0 .unit))
+        x₁ w₁ ∧ w₂ = [] ∧ as.vals.map (pval s₁.loc) = w₁ ++ w₂ := hw₁
+    subst hr₂
+    rw [List.append_nil, hvals] at hws
+    -- the model: the iterator at the index `0`
+    have happ := fnApply1 (denote_subst _ targs cargs (Ty.slice (.var 0)))
+      (T := (Ty.result (.adt (.builtin .sliceIter) [.var 0] []) : Ty N).denote (Ty.argEnv (W₀.instW R C).env targs cargs))
+      (FunRef.impl (N := N) (F := F) (.prim .sliceIntoIter) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys x₁ hys
+    have hm : HEq (callImplR (.prim .sliceIntoIter) targs cargs inputs τ h₁ h₂ (args.denote env)) (SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter x₁) :=
+      hcall.trans (happ.trans (heq_slice_into_iter (tyAt_denote _ targs 0) _ x₁ (cast_heq _ _)))
+    have hτT : τ.denote (W₀.instW R C).env = core.slice.iter.Iter ((targs.getD 0 .unit).denote (W₀.instW R C).env) :=
+      denote_eq_of_subst W₀ R C (α' := Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] []) hout
+    have hnext := ofResult_heq hτT _ _ hm r hr
+    have hrv : cast hτT r = ⟨x₁, 0⟩ := by
+      have e : SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter x₁ = Result.ok ⟨x₁, 0⟩ := rfl
+      rw [e] at hnext
+      exact (Eq.mp Result.ok.injEq hnext).symm
+    refine (Rep_transport W₀ R C (α' := Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] []) hpτ hpI hout r
+      ⟨x₁, 0⟩ ((cast_heq hτT r).symm.trans (heq_of_eq hrv)) s₁.mem _ _).mpr ?_
+    have e2 : [s', len', word 0].map (pval s₁.loc) = w₁ ++ [UInt64.ofNat 0] := by
+      rw [← hws]; simp [pval_word]
+    rw [e2]
+    exact Rep_slice_iter _ s₁.mem le (targs.getD 0 .unit) x₁ 0 (Nat.zero_le _) w₁ hr₁
+  case arrayIntoIter =>
+    split at hv
+    all_goals first | (cases hv; done) | contradiction | skip
+    rename_i a' _ hvals
+    simp only [Pure.pure, Except.pure] at hv
+    cases hv
+    have hK : substCArg C (cargs.getD 0 (.lit 0 (Nat.zero_le _))) = .lit nn hn' := by
+      rw [← hK']; cases cargs <;> rfl
+    have hsc : ∀ (cs : List CArg) (i : Nat), substCArg cs (.var i) = cs.getD i (.lit 0 (Nat.zero_le _)) :=
+      fun _ _ => rfl
+    simp only [FunRef.sig, FunRef.def, Prim.def, substs, subst, hsc] at hls₀
+    obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
+    obtain rfl := layoutsAt_nil _ _ hls₁
+    rw [hK] at hl₁
+    obtain ⟨_, _, le, hlit, hle, hfit, rfl⟩ := layoutAt_array _ _ _ _ hl₁
+    cases hlit
+    simp only [FunRef.sig, FunRef.def, Prim.def, subst, substs, List.map, Ty.result.injEq] at hout
+    have hlτ : l = .iter le := by
+      rw [layout_eq R C st hres, hout, layoutAt_iter_ok _ _ le hle] at hl; injection hl with hl; exact hl.symm
+    subst hlτ
+    have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
+    have hpI : (Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] [] : Ty N).plain := by
+      simp only [Ty.plain, Ty.plainB, Tys.plainB, Bool.and_true]; exact hpT
+    obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
+    rw [hvals] at hpA hrA
+    have hpa : pureE a' = true := by simpa using hpA
+    refine StmtRes.ofRun W₀ R C prog hd _ [a', word nn, word 0] hsA (by simp [hpa, pureE_word])
+      (fun e he => ?_) hlen (fun env r hr => ?_)
+    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
+      rcases he with rfl | rfl | rfl
+      · exact hrA _ (by simp)
+      · exact readsIn_word ctx _ _ nn
+      · exact readsIn_word ctx _ _ 0
+    rw [Stmt.execU_call] at hr
+    obtain ⟨ys, hys, hcall⟩ := hmodel env
+    obtain ⟨NA, hrunA⟩ := hrunA env
+    refine ⟨NA, fun s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc hfree
+    refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+    simp only [RelEnv] at hw₁
+    generalize hxe : xs' env = xe at hys hw₁
+    cases xe with | cons x₁ xe =>
+    cases xe
+    obtain ⟨w₁, w₂, hr₁, hr₂, hws⟩ : ∃ w₁ w₂,
+        Rep (W₀.instW R C) s₁.mem (.block le nn) (Ty.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _))))
+          x₁ w₁ ∧ w₂ = [] ∧ as.vals.map (pval s₁.loc) = w₁ ++ w₂ := hw₁
+    subst hr₂
+    rw [List.append_nil, hvals] at hws
+    -- the model: the iterator over the array as a slice, at the index `0`
+    have happ := fnApply1 (denote_subst _ targs cargs (Ty.array (.var 0) (.var 0)))
+      (T := (Ty.result (.adt (.builtin .sliceIter) [.var 0] []) : Ty N).denote (Ty.argEnv (W₀.instW R C).env targs cargs))
+      (FunRef.impl (N := N) (F := F) (.prim .arrayIntoIter) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys x₁ hys
+    have hm : HEq (callImplR (.prim .arrayIntoIter) targs cargs inputs τ h₁ h₂ (args.denote env))
+        (SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter x₁) :=
+      hcall.trans (happ.trans (heq_array_into_iter (tyAt_denote _ targs 0) (CArg.getD_map_denote _ cargs 0) _ x₁
+        (cast_heq _ _)))
+    have hτT : τ.denote (W₀.instW R C).env = core.slice.iter.Iter ((targs.getD 0 .unit).denote (W₀.instW R C).env) :=
+      denote_eq_of_subst W₀ R C (α' := Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] []) hout
+    have hnext := ofResult_heq hτT _ _ hm r hr
+    obtain ⟨sv, hsv, hrv⟩ : ∃ sv : Slice ((targs.getD 0 .unit).denote (W₀.instW R C).env),
+        Slice.val sv = Std.Array.val x₁ ∧ cast hτT r = ⟨sv, 0⟩ := by
+      unfold SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at hnext
+      exact ⟨_, Slice.from_val _ _, (Eq.mp Result.ok.injEq hnext).symm⟩
+    obtain ⟨off, rfl, hsl⟩ := Rep_array_as_slice _ s₁.mem le nn (targs.getD 0 .unit)
+      (cargs.getD 0 (.lit 0 (Nat.zero_le _))) x₁ w₁ hr₁ sv hsv
+    refine (Rep_transport W₀ R C (α' := Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] []) hpτ hpI hout r
+      ⟨sv, 0⟩ ((cast_heq hτT r).symm.trans (heq_of_eq hrv)) s₁.mem _ _).mpr ?_
+    have e2 : [a', word nn, word 0].map (pval s₁.loc) = [UInt64.ofNat off, UInt64.ofNat nn] ++ [UInt64.ofNat 0] := by
+      simp only [List.map_cons, List.map_nil, pval_word] at hws ⊢
+      rw [List.cons.injEq] at hws
+      rw [hws.1]; rfl
+    rw [e2]
+    exact Rep_slice_iter _ s₁.mem le (targs.getD 0 .unit) sv 0 (Nat.zero_le _) _ hsl
+  case sliceIterNext =>
+    split at hv
+    all_goals first | (cases hv; done) | contradiction | skip
+    rename_i a' len' i' _ hvals
+    generalize hf1 : fresh1 as.st = q at hv
+    obtain ⟨t, st₁⟩ := q
+    simp only at hv
+    generalize hlw : loadWords st₁ a' i' le₀.size = q at hv
+    obtain ⟨sl, lse, st₂⟩ := q
+    simp only at hv
+    generalize hf3 : fresh st₂ 3 = q at hv
+    obtain ⟨lso, st₃⟩ := q
+    simp only [Pure.pure, Except.pure] at hv
+    cases hv
+    simp only [fresh1, Prod.mk.injEq] at hf1
+    obtain ⟨rfl, rfl⟩ := hf1
+    simp only [loadWords, Prod.mk.injEq] at hlw
+    obtain ⟨rfl, rfl, rfl⟩ := hlw
+    obtain ⟨hnde, hlse, hrange, hn₂, hr₂, hrC₂⟩ := fresh_spec { as.st with next := as.st.next + 1 } le₀.size
+    have hf3' := fresh_spec (fresh { as.st with next := as.st.next + 1 } le₀.size).2 3
+    rw [hf3] at hf3'
+    obtain ⟨hndo, hlso, hrangeo, hn₃, hr₃, hrC₃⟩ := hf3'
+    simp only at hn₂ hr₂ hrC₂ hrange hndo hlso hrangeo hn₃ hr₃ hrC₃
+    -- the layouts
+    have hT : subst R C (targs.getD 0 .unit) = (substs R C targs).getD 0 .unit := (getD_substs R C targs 0).symm
+    have hle₀' : layoutAt (layoutF (maxDepth - 1)) (subst R C (targs.getD 0 .unit)) = .ok le₀ := by
+      rw [hT]; exact hle₀
+    simp only [FunRef.sig, FunRef.def, Prim.def, substs, subst] at hls₀
+    obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
+    obtain rfl := layoutsAt_nil _ _ hls₁
+    have hiter : ∀ l', layoutAt (layoutF (maxDepth - 1))
+        (.adt (.builtin .sliceIter) [subst R C (targs.getD 0 .unit)] []) = .ok l' → l' = .iter le₀ := by
+      intro l' h'
+      rcases layoutAt_adt _ _ _ _ _ h' with ⟨_, _, he, -⟩ | ⟨τi, lei, -, htgi, -, hlei, rfl⟩ | ⟨-, hrep, -⟩
+      · cases he
+      · simp only [List.cons.injEq, and_true] at htgi
+        subst htgi
+        rw [hle₀'] at hlei; cases hlei; rfl
+      · cases hrep
+    obtain rfl := hiter l₁ hl₁
+    simp only [FunRef.sig, FunRef.def, Prim.def, subst, substs, List.map, Ty.result.injEq] at hout
+    have hlτ : l = .tuple [.adt true [[], [le₀]], .iter le₀] := by
+      rw [layout_eq R C st hres, hout] at hl
+      obtain ⟨ls, rfl, hls⟩ := layoutAt_tuple _ _ _ hl
+      obtain ⟨lop, ls', rfl, hlop, hls'⟩ := layoutsAt_cons _ _ _ _ hls
+      obtain ⟨lit, ls'', rfl, hlit, hls''⟩ := layoutsAt_cons _ _ _ _ hls'
+      obtain rfl := layoutsAt_nil _ _ hls''
+      obtain rfl := hiter lit hlit
+      rcases layoutAt_adt _ _ _ _ _ hlop with ⟨_, _, he, -⟩ | ⟨_, _, he, -⟩ | ⟨-, -, -, -, vs, rfl, hvs⟩
+      · cases he
+      · cases he
+      obtain ⟨f₀, fs', rfl, hf₀, hfs'⟩ := mapE_ok_cons _ _ _ _ hvs
+      obtain ⟨f₁, fs'', rfl, hf₁, hfs''⟩ := mapE_ok_cons _ _ _ _ hfs'
+      obtain rfl := mapE_ok_nil _ _ hfs''
+      obtain rfl := mapE_ok_nil _ _ hf₀
+      obtain ⟨lo', ls₂, rfl, hlo', hls₂⟩ := mapE_ok_cons _ _ _ _ hf₁
+      obtain rfl := mapE_ok_nil _ _ hls₂
+      have h8 := layoutF_le (maxDepth - 1) maxDepth (Nat.sub_le _ _) _ _ hlo'
+      have h8' : layoutF maxDepth (subst R C (targs.getD 0 .unit)) = .ok le₀ := by rw [hT]; exact hle₀
+      simp only [subst, List.getD_cons_zero] at h8
+      rw [h8'] at h8; cases h8
+      rfl
+    subst hlτ
+    have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
+    have hpI : (Ty.tuple [.adt (.builtin .option) [targs.getD 0 .unit] [],
+        .adt (.builtin .sliceIter) [targs.getD 0 .unit] []] : Ty N).plain := by
+      simp only [Ty.plain, Ty.plainB, Tys.plainB, Bool.and_true, Bool.and_self]; exact hpT
+    obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
+    rw [hvals] at hpA hrA
+    have hpa : pureE a' = true ∧ pureE len' = true ∧ pureE i' = true := by simpa using hpA
+    have hnext₁ : st.next ≤ as.st.next := hsA.1
+    refine StmtRes.ofRun W₀ R C prog hd _ (.var as.st.next :: vars (fresh { as.st with next := as.st.next + 1 } le₀.size).1 ++ vars lso)
+      (hsA.trans ⟨by omega, hr₃.trans hr₂, hrC₃.trans hrC₂⟩) (by simp [vars, pureE])
+      (fun e he => ?_) hlen (fun env r hr => ?_)
+    · simp only [vars, List.mem_cons, List.mem_append, List.mem_map] at he
+      rcases he with (rfl | ⟨x, hx, rfl⟩) | ⟨x, hx, rfl⟩
+      · exact Or.inr ⟨hnext₁, by show as.st.next < st₃.next; omega⟩
+      · exact Or.inr ⟨Nat.le_trans (Nat.le_trans hnext₁ (Nat.le_succ _)) (hrange x hx).1,
+          Nat.lt_of_lt_of_le (hrange x hx).2 (by omega)⟩
+      · exact Or.inr ⟨Nat.le_trans (by omega) (hrangeo x hx).1, Nat.lt_of_lt_of_le (hrangeo x hx).2 (by omega)⟩
+    rw [Stmt.execU_call] at hr
+    obtain ⟨ys, hys, hcall⟩ := hmodel env
+    obtain ⟨NA, hrunA⟩ := hrunA env
+    refine ⟨NA, fun s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc hfree
+    simp only [RelEnv] at hw₁
+    generalize hxe : xs' env = xe at hys hw₁
+    cases xe with | cons x₁ xe =>
+    cases xe
+    obtain ⟨w₁, w₂, hr₁, hr₂', hws⟩ : ∃ w₁ w₂, Rep (W₀.instW R C) s₁.mem (.iter le₀)
+        (Ty.adt (.builtin .sliceIter) [targs.getD 0 .unit] []) x₁ w₁ ∧ w₂ = [] ∧
+        as.vals.map (pval s₁.loc) = w₁ ++ w₂ := hw₁
+    subst hr₂'
+    rw [List.append_nil, hvals] at hws
+    have hr₁s := (Rep_iter_slice _ s₁.mem w₁ le₀ (targs.getD 0 .unit) x₁).mp hr₁
+    obtain ⟨hile, wsl, hsl, hw₁'⟩ := hr₁s
+    obtain ⟨off, hwsl, hoff, hel⟩ := Eq.mp (Rep_slice _ s₁.mem wsl le₀ (targs.getD 0 .unit) _) hsl
+    subst hwsl; subst hw₁'
+    simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.cons.injEq, and_true] at hws
+    obtain ⟨hwa, hwl, hwi⟩ := hws
+    have hL64 := slice_length_lt hplat (core.slice.iter.Iter.slice x₁)
+    have hI64 : core.slice.iter.Iter.i x₁ < 2 ^ 64 := Nat.lt_of_le_of_lt hile hL64
+    -- the model
+    have happ := fnApply1 (denote_subst _ targs cargs (Ty.adt (.builtin .sliceIter) [.var 0] []))
+      (T := (Ty.result (.tuple [.adt (.builtin .option) [.var 0] [], .adt (.builtin .sliceIter) [.var 0] []]) :
+        Ty N).denote (Ty.argEnv (W₀.instW R C).env targs cargs))
+      (FunRef.impl (N := N) (F := F) (.prim .sliceIterNext) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys x₁ hys
+    have hm : HEq (callImplR (.prim .sliceIterNext) targs cargs inputs τ h₁ h₂ (args.denote env))
+        (core.slice.iter.IteratorSliceIter.next x₁) :=
+      hcall.trans (happ.trans (heq_slice_iter_next (tyAt_denote _ targs 0) _ x₁ (cast_heq _ _)))
+    have hτT : τ.denote (W₀.instW R C).env = (Option ((targs.getD 0 .unit).denote (W₀.instW R C).env) ×
+        core.slice.iter.Iter ((targs.getD 0 .unit).denote (W₀.instW R C).env)) :=
+      denote_eq_of_subst W₀ R C (α' := Ty.tuple [.adt (.builtin .option) [targs.getD 0 .unit] [],
+        .adt (.builtin .sliceIter) [targs.getD 0 .unit] []]) hout
+    have hnext := ofResult_heq hτT _ _ hm r hr
+    generalize hrr : cast hτT r = rr at hnext
+    obtain ⟨o, it'⟩ := rr
+    have hr' : HEq r (o, it') := (cast_heq hτT r).symm.trans (heq_of_eq hrr)
+    -- the conditional
+    have hpc : pureC (.cmp .ult i' len') = true := by simp [pureC, hpa.2.1, hpa.2.2]
+    have hcv : cval s₁.loc (.cmp .ult i' len') =
+        decide (core.slice.iter.Iter.i x₁ < (Slice.val (core.slice.iter.Iter.slice x₁)).length) := by
+      simp only [cval, hwi, hwl, L.Cmp.eval, UInt64.lt_iff_toNat_lt, UInt64.toNat_ofNat_of_lt' hI64]
+      rw [UInt64.toNat_ofNat_of_lt' (slice_length_lt hplat _)]
+      rfl
+    have hfrs : ∀ (loc : L.Locals), (∀ y, y < as.st.next → loc y = s₁.loc y) → ∀ e ∈ [a', len', i'],
+        pval loc e = pval s₁.loc e :=
+      fun loc hloc e he => pval_frame ctx st.next as.st.next s₁.loc loc
+        (fun ls' hls' x hx => hloc x (by have := hctxb ls' hls' x hx; omega))
+        (fun x _ hx2 => hloc x hx2) e (hrA e (by simpa using he))
+    have hframe : ∀ s₂ : L.St, s₂.mem = s₁.mem → (∀ y, y < as.st.next → s₂.loc y = s₁.loc y) →
+        Frame st.next NA s₀ s₂ :=
+      fun s₂ hm₂ hout₂ => ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun y hy => (hout₂ y (by omega)).trans (hfr₁.2.2 y hy)⟩
+    have hok₁ := hfr₁.1.ok
+    have hlo_lt : ∀ x ∈ lso, as.st.next < x := fun x hx => by
+      have := (hrangeo x hx).1; omega
+    have hle_lt : ∀ x ∈ (fresh { as.st with next := as.st.next + 1 } le₀.size).1, as.st.next < x := fun x hx => by
+      have := (hrange x hx).1; omega
+    have hdisj : ∀ x ∈ (fresh { as.st with next := as.st.next + 1 } le₀.size).1, x ∉ lso := fun x hx hx' => by
+      have := (hrange x hx).2; have := (hrangeo x hx').1; omega
+    rcases slice_iter_next_ok x₁ o it' hnext with ⟨hlt, rfl, rfl⟩ | ⟨hge, rfl, hit⟩
+    · -- in bounds: load the element, then the tag and the iterator
+      have hbd : off + core.slice.iter.Iter.i x₁ * le₀.size + le₀.size ≤ (heap s₁.mem).size := by
+        have h1 : (core.slice.iter.Iter.i x₁ + 1) * le₀.size ≤
+            (Slice.val (core.slice.iter.Iter.slice x₁)).length * le₀.size := Nat.mul_le_mul_right _ hlt
+        rw [Nat.succ_mul] at h1
+        have h2 := Nat.add_le_add_left h1 off
+        rw [← Nat.add_assoc] at h2
+        exact Nat.le_trans h2 (Nat.le_trans hoff hok₁.1)
+      obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := exec_loadWords prog a' i' hpa.1 hpa.2.2 le₀.size
+        (fresh { as.st with next := as.st.next + 1 } le₀.size).1 hlse hnde s₁ off (core.slice.iter.Iter.i x₁) hwa hwi
+        hI64 hbd hok₁.2 (fun loc hloc => by
+          have h' : ∀ y, y < as.st.next → loc y = s₁.loc y := fun y hy => hloc y (fun hyl => by
+            have := hle_lt y hyl; omega)
+          exact ⟨hfrs loc h' a' (by simp), hfrs loc h' i' (by simp)⟩)
+      obtain ⟨s₃, hrun₃, hm₃, hout₃, hmap₃⟩ := RunsTo.sets prog (as.st.next :: lso)
+        [word 1, a', len', .bin .add i' (word 1)] (by simp [hlso]) (List.nodup_cons.mpr ⟨fun h => by
+          have := hlo_lt _ h; omega, hndo⟩) (by simp [pureE, pureE_word, hpa.1, hpa.2.1, hpa.2.2]) s₂
+        (fun loc hloc e he => by
+          have h₂' : ∀ y, y < as.st.next → s₂.loc y = s₁.loc y := fun y hy => hout₂ y (fun hyl => by
+            have := hle_lt y hyl; omega)
+          have hl' : ∀ y, y < as.st.next → loc y = s₁.loc y := fun y hy =>
+            (hloc y (fun h => by
+              simp only [List.mem_cons] at h
+              rcases h with rfl | h
+              · omega
+              · have := hlo_lt y h; omega)).trans (h₂' y hy)
+          simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
+          rcases he with rfl | rfl | rfl | rfl
+          · rfl
+          · rw [hfrs loc hl' _ (by simp), hfrs s₂.loc h₂' _ (by simp)]
+          · rw [hfrs loc hl' _ (by simp), hfrs s₂.loc h₂' _ (by simp)]
+          · simp only [pval, L.BinOp.eval]
+            rw [hfrs loc hl' i' (by simp), hfrs s₂.loc h₂' i' (by simp)]
+            rfl)
+      refine ⟨s₃, RunsTo.append hrun₁ (RunsTo.single (RunsTo.ite_true hpc (by rw [hcv]; simpa using hlt)
+        (RunsTo.append hrun₂ hrun₃))), hframe s₃ (hm₃.trans hm₂) (fun y hy =>
+          (hout₃ y (fun h => by
+            simp only [List.mem_cons] at h
+            rcases h with rfl | h
+            · omega
+            · have := hlo_lt y h; omega)).trans (hout₂ y (fun hyl => by have := hle_lt y hyl; omega))), ?_⟩
+      refine (Rep_transport W₀ R C (α' := Ty.tuple [.adt (.builtin .option) [targs.getD 0 .unit] [],
+        .adt (.builtin .sliceIter) [targs.getD 0 .unit] []]) hpτ hpI hout r _ hr' s₃.mem _ _).mpr ?_
+      rw [Rep_tuple, RepTuple_cons]
+      refine ⟨1 :: heapWords s₁.mem (off + core.slice.iter.Iter.i x₁ * le₀.size) le₀.size,
+        [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice x₁)).length,
+          UInt64.ofNat (core.slice.iter.Iter.i x₁ + 1)], ?_, ?_, ?_⟩
+      · exact (Rep_option_some _ _ le₀ _ _ _).mpr ⟨_, by rw [hm₃, hm₂]; exact hel _ hlt, rfl⟩
+      · rw [RepTuple_one]
+        exact Rep_slice_iter _ s₃.mem le₀ (targs.getD 0 .unit) (core.slice.iter.Iter.slice x₁)
+          (core.slice.iter.Iter.i x₁ + 1) hlt _ (by rw [hm₃, hm₂]; exact hsl)
+      · have e : ((L.Expr.var as.st.next :: vars (fresh { as.st with next := as.st.next + 1 } le₀.size).1) ++
+            vars lso).map (pval s₃.loc) =
+            ((as.st.next :: (fresh { as.st with next := as.st.next + 1 } le₀.size).1) ++ lso).map s₃.loc := by
+          simp only [vars, List.map_append, List.map_cons, List.map_map]; rfl
+        have hle₃ : (fresh { as.st with next := as.st.next + 1 } le₀.size).1.map s₃.loc =
+            heapWords s₁.mem (off + core.slice.iter.Iter.i x₁ * le₀.size) le₀.size := by
+          rw [← hmap₂]
+          exact List.map_congr_left (fun y hy => hout₃ y (fun h => by
+            simp only [List.mem_cons] at h
+            rcases h with rfl | h
+            · have := hle_lt _ hy; omega
+            · exact hdisj y hy h))
+        have hmap₃' : (as.st.next :: lso).map s₃.loc =
+            [word 1, a', len', .bin .add i' (word 1)].map (pval s₂.loc) := hmap₃
+        simp only [List.map_cons, List.map_nil, List.cons.injEq] at hmap₃'
+        obtain ⟨ht₃, hlo₃⟩ := hmap₃'
+        have h₂' : ∀ y, y < as.st.next → s₂.loc y = s₁.loc y := fun y hy => hout₂ y (fun hyl => by
+          have := hle_lt y hyl; omega)
+        have e₁ : pval s₂.loc a' = UInt64.ofNat off := by rw [hfrs s₂.loc h₂' a' (by simp)]; exact hwa
+        have e₂ : pval s₂.loc len' = UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice x₁)).length := by
+          rw [hfrs s₂.loc h₂' len' (by simp)]; exact hwl
+        have e₃ : pval s₂.loc i' = UInt64.ofNat (core.slice.iter.Iter.i x₁) := by
+          rw [hfrs s₂.loc h₂' i' (by simp)]; exact hwi
+        rw [e, List.map_append, List.map_cons, hle₃, ht₃, hlo₃]
+        simp only [pval_word, pval, L.BinOp.eval, e₁, e₂, e₃, List.cons_append, List.nil_append, List.cons.injEq,
+          and_true, true_and]
+        simp [UInt64.ofNat_add]
+    · -- past the end: the tag `0`, zeros, the iterator unchanged
+      subst it'
+      obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog
+        (as.st.next :: (fresh { as.st with next := as.st.next + 1 } le₀.size).1 ++ lso)
+        (word 0 :: List.replicate le₀.size (word 0) ++ [a', len', i']) (by simp [hlse, hlso])
+        (by
+          refine List.nodup_append.mpr ⟨List.nodup_cons.mpr ⟨fun h => ?_, hnde⟩, hndo, fun x hx y hy hxy => ?_⟩
+          · have := hle_lt _ h; omega
+          · subst hxy
+            simp only [List.mem_cons] at hx
+            rcases hx with rfl | hx
+            · have := hlo_lt _ hy; omega
+            · exact hdisj _ hx hy)
+        (by simp [pureE, pureE_word, hpa.1, hpa.2.1, hpa.2.2, List.all_replicate]) s₁
+        (fun loc hloc e he => by
+          have hl' : ∀ y, y < as.st.next → loc y = s₁.loc y := fun y hy => hloc y (fun h => by
+            simp only [List.mem_cons, List.mem_append] at h
+            rcases h with (rfl | h) | h
+            · omega
+            · have := hle_lt y h; omega
+            · have := hlo_lt y h; omega)
+          simp only [List.mem_cons, List.mem_append, List.mem_replicate, List.mem_nil_iff, or_false] at he
+          rcases he with (rfl | ⟨-, rfl⟩) | rfl | rfl | rfl
+          · rfl
+          · rfl
+          · exact hfrs loc hl' _ (by simp)
+          · exact hfrs loc hl' _ (by simp)
+          · exact hfrs loc hl' _ (by simp))
+      refine ⟨s₂, RunsTo.append hrun₁ (RunsTo.single (RunsTo.ite_false hpc (by rw [hcv]; simpa using hge) hrun₂)),
+        hframe s₂ hm₂ (fun y hy => hout₂ y (fun h => by
+          simp only [List.mem_cons, List.mem_append] at h
+          rcases h with (rfl | h) | h
+          · omega
+          · have := hle_lt y h; omega
+          · have := hlo_lt y h; omega)), ?_⟩
+      refine (Rep_transport W₀ R C (α' := Ty.tuple [.adt (.builtin .option) [targs.getD 0 .unit] [],
+        .adt (.builtin .sliceIter) [targs.getD 0 .unit] []]) hpτ hpI hout r _ hr' s₂.mem _ _).mpr ?_
+      rw [Rep_tuple, RepTuple_cons]
+      refine ⟨0 :: zeros le₀.size, [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice x₁)).length,
+          UInt64.ofNat (core.slice.iter.Iter.i x₁)], (Rep_option_none _ _ le₀ _ _).mpr rfl, ?_, ?_⟩
+      · rw [RepTuple_one, hm₂]
+        exact hr₁
+      · have e : ((L.Expr.var as.st.next :: vars (fresh { as.st with next := as.st.next + 1 } le₀.size).1) ++
+            vars lso).map (pval s₂.loc) =
+            ((as.st.next :: (fresh { as.st with next := as.st.next + 1 } le₀.size).1) ++ lso).map s₂.loc := by
+          simp only [vars, List.map_append, List.map_cons, List.map_map]; rfl
+        rw [e, hmap₂]
+        simp [pval_word, hwa, hwl, hwi, zeros, List.map_replicate]
         rfl
   case rangeRevUsize =>
     split at hv
@@ -3381,8 +3852,10 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
     obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀'
     obtain ⟨l₂, ls₂, rfl, hl₂, hls₂⟩ := layoutsAt_cons _ _ _ _ hls₁
     obtain rfl := layoutsAt_nil _ _ hls₂
-    rcases layoutAt_adt _ _ _ _ _ hl₁ with ⟨τ'', le, -, htg, -, hle', rfl⟩ | ⟨hne, -⟩
-    swap
+    rcases layoutAt_adt _ _ _ _ _ hl₁ with ⟨τ'', le, -, htg, -, hle', rfl⟩ | ⟨_, _, hTi, -⟩ |
+      ⟨hne, -⟩
+    rotate_left
+    · cases hTi
     · exact absurd rfl hne
     simp only [List.cons.injEq, and_true] at htg
     subst htg
