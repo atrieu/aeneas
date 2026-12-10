@@ -92,7 +92,11 @@ def fnsA : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "range_next" range_next.deep,
   compileTo "range_rev" range_rev.deep,
   compileTo "rev_next" rev_next.deep,
-  compileTo "cmp_i8" cmp_i8.deep]
+  compileTo "cmp_i8" cmp_i8.deep,
+  compileTo "slice_iter" slice_iter.deep,
+  compileTo "slice_into_iter" slice_into_iter.deep,
+  compileTo "array_into_iter" array_into_iter.deep,
+  compileTo "slice_iter_next" slice_iter_next.deep]
 
 #guard fnsA.all (·.isSome)
 
@@ -136,6 +140,14 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 #guard runA "cmp_i8" [2, 2] [] == some ([1], [])
 #guard runA "cmp_i8" [2, 1] [] == some ([2], [])
 #guard runA "cmp_i8" [18446744073709551615, 1] [] == some ([0], [])
+-- the slice iterators: the slice (offset, length), then the index
+#guard runA "slice_iter" [1, 3] [] == some ([1, 3, 0], [])
+#guard runA "slice_into_iter" [1, 3] [] == some ([1, 3, 0], [])
+#guard runA "array_into_iter" [1] [] == some ([1, 2, 0], [])
+-- `next`: the option (tag, payload) and the iterator; the element is read from the arena
+#guard runA "slice_iter_next" [1, 3, 0] [9, 10, 20, 30] == some ([1, 10, 1, 3, 1], [9, 10, 20, 30])
+#guard runA "slice_iter_next" [1, 3, 2] [9, 10, 20, 30] == some ([1, 30, 1, 3, 3], [9, 10, 20, 30])
+#guard runA "slice_iter_next" [1, 3, 3] [9, 10, 20, 30] == some ([0, 0, 1, 3, 3], [9, 10, 20, 30])
 
 /-! ## The signature tables of the driver
 

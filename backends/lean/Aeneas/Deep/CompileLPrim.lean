@@ -765,6 +765,135 @@ theorem Rep_rev_range_usize (W : WEnv N) (m : L.Mem) (r : core.iter.adapters.rev
       ⟨[UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val], [], (hfield _ _).mpr rfl, ?_, rfl⟩
     rw [RepFields_nil]
 
+/-! ### The slice iterators -/
+
+/-- The runs of `slice::Iter::next` which return: the element at the index and the next
+index, or nothing past the end -/
+theorem slice_iter_next_ok {α : Type} (it : core.slice.iter.Iter α) (o : Option α) (it' : core.slice.iter.Iter α)
+    (h : core.slice.iter.IteratorSliceIter.next it = .ok (o, it')) :
+    (∃ hi : core.slice.iter.Iter.i it < (Slice.val (core.slice.iter.Iter.slice it)).length,
+      o = some (Slice.val (core.slice.iter.Iter.slice it))[core.slice.iter.Iter.i it] ∧
+      it' = ⟨core.slice.iter.Iter.slice it, core.slice.iter.Iter.i it + 1⟩) ∨
+    ((Slice.val (core.slice.iter.Iter.slice it)).length ≤ core.slice.iter.Iter.i it ∧ o = none ∧ it' = it) := by
+  unfold core.slice.iter.IteratorSliceIter.next at h
+  split at h
+  · rename_i hlt
+    rw [Result.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact Or.inl ⟨by simpa using hlt, rfl, rfl⟩
+  · rename_i hlt
+    rw [Result.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact Or.inr ⟨by simpa using hlt, rfl, rfl⟩
+
+theorem heq_slice_iter {X X' : Type} (hX : X = X') (s : Slice X) (s' : Slice X') (h : HEq s s') :
+    HEq (core.slice.Slice.iter s) (core.slice.Slice.iter s') := by subst hX; cases h; rfl
+
+theorem heq_slice_into_iter {X X' : Type} (hX : X = X') (s : Slice X) (s' : Slice X') (h : HEq s s') :
+    HEq (SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter s)
+      (SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter s') := by subst hX; cases h; rfl
+
+theorem heq_array_into_iter {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (a : Std.Array X n)
+    (a' : Std.Array X' n') (h : HEq a a') :
+    HEq (SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter a)
+      (SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter a') := by subst hX hn; cases h; rfl
+
+theorem heq_slice_iter_next {X X' : Type} (hX : X = X') (it : core.slice.iter.Iter X) (it' : core.slice.iter.Iter X')
+    (h : HEq it it') :
+    HEq (core.slice.iter.IteratorSliceIter.next it) (core.slice.iter.IteratorSliceIter.next it') := by
+  subst hX; cases h; rfl
+
+/-- An iterator over a slice, at an index within it: the words of the slice, then the index -/
+theorem Rep_slice_iter (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (s : (Ty.slice T).denote W.env) (i : Nat)
+    (hi : i ≤ (Slice.val s).length) (ws : List L.Word) (h : Rep W m (.slice le) (.slice T) s ws) :
+    Rep W m (.iter le) (.adt (.builtin .sliceIter) [T] [])
+      (⟨s, i⟩ : core.slice.iter.Iter (T.denote W.env)) (ws ++ [UInt64.ofNat i]) :=
+  (Rep_iter_slice W m _ le T _).mpr ⟨hi, ws, h, rfl⟩
+
+/-- A slice with the elements of an array: the offset of the array's block, and its length -/
+theorem Rep_array_as_slice (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (a : (Ty.array T K).denote W.env) (ws : List L.Word) (h : Rep W m (.block le n) (.array T K) a ws)
+    (s : (Ty.slice T).denote W.env) (hs : Slice.val s = Std.Array.val a) :
+    ∃ off, ws = [UInt64.ofNat off] ∧ Rep W m (.slice le) (.slice T) s [UInt64.ofNat off, UInt64.ofNat n] := by
+  rw [Rep_block] at h
+  obtain ⟨off, rfl, hlen, htop, hel⟩ := h
+  refine ⟨off, rfl, ?_⟩
+  rw [Rep_slice]
+  refine ⟨off, by rw [hs, hlen], by rw [hs, hlen]; exact htop, fun i hi => ?_⟩
+  have hi' : i < (Std.Array.val a).length := by rw [hs] at hi; exact hi
+  have := hel i hi'
+  simp only [hs]
+  exact this
+
+/-- A field `var 0` of a builtin type with one argument -/
+theorem Rep_inst_var0 (W : WEnv N) (vs : List (List Layout)) (T : Ty N) (l : Layout) (hvs : sizeOf l < sizeOf vs)
+    (m : L.Mem) (x : T.denote W.env) (ws : List L.Word) :
+    Rep (W.inst [T] [] (fun l' t m' y ws' =>
+      if _ : sizeOf l' < sizeOf vs then Rep W m' l' t y ws' else False)) m l (.var 0) x ws ↔
+      Rep W m l T x ws := by
+  rw [Rep_var]
+  show (if _ : sizeOf l < sizeOf vs then Rep W m l T x ws else False) ↔ _
+  rw [dif_pos hvs]
+
+theorem sizeOf_option_layout (le : Layout) : sizeOf le < sizeOf [([] : List Layout), [le]] := by
+  simp only [List.cons.sizeOf_spec, List.nil.sizeOf_spec]; omega
+
+/-- An option: the tag `0`, then zeros -/
+theorem Rep_option_none (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (ws : List L.Word) :
+    Rep W m (.adt true [[], [le]]) (.adt (.builtin .option) [T] []) (none : Option (T.denote W.env)) ws ↔
+      ws = 0 :: zeros le.size := by
+  rw [Rep_adt]
+  have hv0 : 0 < (TypeRef.variants (N := N) (.builtin .option)).length := by show 0 < 2; decide
+  have hcan : Canon (N := N) (.builtin .option) (Ty.argEnv (N := N) W.env [T] []) none 0 hv0 HList.nil := by
+    have h := Canon_ctor (N := N) (.builtin .option) 0 (Ty.argEnv (N := N) W.env [T] []) hv0 HList.nil
+    have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .option) (v := 0) (Ty.argEnv (N := N) W.env [T] []))
+      HList.nil = none := rfl
+    rw [e] at h
+    exact h
+  constructor
+  · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+    obtain ⟨rfl, -⟩ := Canon_unique _ _ _ hc hcan
+    have hwf : wf = [] := Eq.mp (RepFields_nil (N := N) _ m wf _) hf
+    subst hwf
+    simp only [zeros, List.take, Layout.sizess, List.replicate, List.append_nil, List.nil_append,
+      ↓reduceIte, List.cons_append]
+    rfl
+  · intro h
+    subst h
+    refine ⟨0, hv0, HList.nil, [], hcan, Eq.mpr (RepFields_nil (N := N) _ m [] _) rfl, ?_⟩
+    simp only [zeros, List.take, Layout.sizess, List.replicate, List.append_nil, List.nil_append,
+      ↓reduceIte, List.cons_append]
+    rfl
+
+/-- An option: the tag `1`, then the words of the value -/
+theorem Rep_option_some (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (x : T.denote W.env) (ws : List L.Word) :
+    Rep W m (.adt true [[], [le]]) (.adt (.builtin .option) [T] []) (some x : Option (T.denote W.env)) ws ↔
+      ∃ wx, Rep W m le T x wx ∧ ws = 1 :: wx := by
+  rw [Rep_adt]
+  have hv1 : 1 < (TypeRef.variants (N := N) (.builtin .option)).length := by show 1 < 2; decide
+  have hcan : Canon (N := N) (.builtin .option) (Ty.argEnv (N := N) W.env [T] []) (some x) 1 hv1
+      (HList.cons x HList.nil) := by
+    have h := Canon_ctor (N := N) (.builtin .option) 1 (Ty.argEnv (N := N) W.env [T] []) hv1 (HList.cons x HList.nil)
+    have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .option) (v := 1) (Ty.argEnv (N := N) W.env [T] []))
+      (HList.cons x HList.nil) = some x := rfl
+    rw [e] at h
+    exact h
+  have hvs := sizeOf_option_layout le
+  constructor
+  · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+    obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+    obtain rfl := eq_of_heq hfs
+    obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m wf le [] (.var 0) [] _ _) hf
+    rw [RepFields_nil] at h₂
+    subst h₂
+    refine ⟨w₁, (Rep_inst_var0 W _ T le hvs m x w₁).mp h₁, ?_⟩
+    simp [zeros, Layout.sizes]
+  · rintro ⟨wx, hx, rfl⟩
+    refine ⟨1, hv1, _, wx, hcan, ?_, by simp [zeros, Layout.sizes]⟩
+    refine Eq.mpr (RepFields_cons (N := N) _ m _ le [] (.var 0) [] _ _)
+      ⟨wx, [], (Rep_inst_var0 W _ T le hvs m x wx).mpr hx, ?_, by simp⟩
+    rw [RepFields_nil]
+
 /-- The arguments of a container primitive at the instance: the words of an element (the
 layout of the resolved type argument) and the resolved length -/
 theorem primArgs_ok (st : St N) (R : List (Ty N)) (C : List CArg) (hres : st.resolve = subst R C)

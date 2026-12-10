@@ -496,8 +496,8 @@ fact about the model, checked on the Lean side.
 ### The L printer (the con-agua pilot)
 
 `#deep_l "file.l" crate` compiles a fragment of the IR (scalars, booleans, tuples,
-ADTs, arrays, slices, vectors, the borrows of their elements, the range iterators,
-loops, calls, generic instances) to L, the language of
+ADTs, arrays, slices, vectors, the borrows of their elements, the range and slice
+iterators, loops, calls, generic instances) to L, the language of
 con-agua (https://github.com/leanprover/con-agua), with `Aeneas/Deep/CompileL.lean`, a
 pure compiler to the syntax of L which is the object of the correctness theorem of phase L
 (`PLAN-compiler.md`, §7d), and writes the program in the text format con-agua's `e2e-l`
@@ -524,7 +524,8 @@ computes a **layout** per type (`Layout`: a word for a scalar, a boolean, a unit
 character; the components of a tuple; the tag and the fields of every variant of an ADT;
 the tag and both payloads of a `ControlFlow`), with a fuel bounding the nesting of the
 ADTs; a block for an array, its offset and length for a slice or a vector; the
-container and the index for the backward function of `index_mut`), and refuses the types
+container and the index for the backward function of `index_mut`; the slice and the index
+for a slice iterator), and refuses the types
 it cannot lay out (type variables, `Result`, 128-bit scalars, an array which does not fit
 the arena, the closures which are not the backward functions of the borrows). Where the IR only states that two denotations are equal
 (the fields of a constructor, the field of a projection, the arguments and the result of a
@@ -590,8 +591,7 @@ of the earlier ones, which the user discharges with the denotation theorems of t
 representation of the base's type parameters is stable under the extension of the memory
 (`WEnv.mono`, true of `WEnv.closed`, the environment of a definition without type
 parameters). Recursion, the
-proofs of the division routines, the in-place stores and `step_by` and the slice
-iterators are later phases.
+proofs of the division routines, the in-place stores and `step_by` are later phases.
 
 ## Performance
 

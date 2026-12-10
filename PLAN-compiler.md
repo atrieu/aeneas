@@ -1752,3 +1752,51 @@ use 128-bit scalars, 10 `step_by`, 6 take closures as parameters. `Aeneas.Deep` 
 **Next.** The slice iterators and `step_by` (39 dalek functions); a layout for the opaque
 types given by the user (as `externals` gives their C), for `subtle::Choice` (85); `DivOK`
 (the long-division loops); automate `hcal`; L.5.
+
+### L.4c The slice iterators (2026-12-10)
+
+**The layout.** The model of `slice::Iter<T>` is the structure `{slice : Slice T, i : Nat}`,
+not the ADT its descriptor describes (`[slice T, usize]`: the index is a `Nat`), so it has no
+eliminator and the representation of ADTs does not apply. A new layout `.iter elem`, the
+last constructor of `Layout` (the case analyses of the earlier proofs keep their order and
+gain one case each): three words, the slice (offset, length) then the index. Its clause of
+`Rep`: the words of the slice, the index as a word, and the index within the slice (`i ≤
+length`: the model's iterators never pass the end, and the clause makes it an invariant, so
+the index fits a word). `layoutAt` lays `Iter<T>` out with `layoutIter`; the inversion
+`layoutAt_adt` is now three-way (vectors, slice iterators, the other ADTs; its twelve
+users updated). `Rep_iter`, `Rep_iter_slice` (an iterator is its slice and its index), and the
+new cases of `Rep_mono`, `Rep_agree`, `Rep_subst` (`iter_subst`), `Rep_length` and
+`layoutAt_mono`.
+
+**The primitives.** `sliceIter`, `sliceIntoIter`: the slice's words, then `0`;
+`arrayIntoIter`: the array's offset, its length, `0`; `sliceIterNext`: if `i < len`, the
+loads of the element (as `sliceIndex`), the tag `1` and the iterator at `i + 1`, otherwise
+the tag `0`, zeros and the iterator unchanged (the loads stay in the branch: past the end,
+the address may be past the arena). The proofs, in `prim_case`: the model's inversion
+(`slice_iter_next_ok`), the representation of an option at any payload
+(`Rep_option_none/some`, generalising `Rep_option_usize`), `Rep_slice_iter`,
+`Rep_array_as_slice`, the `HEq` congruences of the four models; the payload of the option
+is laid out with one level of fuel less than the iterator's elements, identified by
+`layoutF_le`. `prim_case` now runs at 1,000,000 heartbeats (it was just under the
+default, and every `rfl` on a layout now tests one more type).
+
+**Lessons.** `a :: b ++ c` is `(a :: b) ++ c` (`::` binds tighter than `++`), and the
+membership splits follow that shape. `L.Var` is `Nat`, but `omega` does not see through it:
+`show` the goal at `Nat`, or wrap `omega` in `Nat` lemmas. `rfl` on `it' = x₁` eliminates the
+variable on the right, possibly the one still in use: name the equation and `subst it'`. A
+bound proved about a term elaborated elsewhere (`Slice.val` at another spelling of the
+element type) does not rewrite: let unification produce it in place (`rw
+[UInt64.toNat_ofNat_of_lt' (slice_length_lt hplat _)]`).
+
+**Validation.** `Aeneas.Deep` builds, no `sorry`, the axioms unchanged; `Tests/L.lean` runs
+the four primitives on an arena (six new guards: `next` in bounds, at the last element and
+past the end). Dalek (`build/dalek-trial/pipeline-L4c.sh`): L
+**1,177/1,582** instances (1,149 in L.4b; 28 of the 29 functions stopped by the slice
+iterators compile, the last one now stops at a `core::result::Result` used as a value); C
+unchanged byte for byte. The 405 others: 275 do not compile to the IR, 85 use
+`subtle::Choice`, 20 use 128-bit scalars, 10 `step_by`, 9 builtin types with no layout (4
+`RangeInclusive`, 3 `Result`, 2 `IterMut`), 6 take closures as parameters.
+`tests/lean` builds (4,058 jobs); modinv still compiles 6/6 functions to L.
+
+**Next.** `step_by` (10); a layout for the opaque types given by the user (85); `DivOK`;
+automate `hcal`; L.5.

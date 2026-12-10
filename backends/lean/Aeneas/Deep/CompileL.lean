@@ -78,6 +78,9 @@ inductive Layout where
   /-- The backward function of the borrow of an array as a slice (`Array.from_slice`):
   the words of the array it captured -/
   | back (array : Layout)
+  /-- A slice iterator (`slice::Iter<T>`): three words, the slice (the offset and the
+  length) then the index of the next element -/
+  | iter (elem : Layout)
   deriving Repr, Inhabited
 
 mutual
@@ -91,6 +94,7 @@ mutual
     | .slice _ => 2
     | .setter c => c.size + 1
     | .back b => b.size
+    | .iter _ => 3
   def Layout.sizes : List Layout → Nat
     | [] => 0
     | l :: ls => l.size + Layout.sizes ls
@@ -156,6 +160,7 @@ mutual
     | .controlFlow a b => do pure (.cf (← layoutAt prev a) (← layoutAt prev b))
     | t@(.adt T targs cargs) =>
       if T = .builtin .vec then layoutVec prev targs cargs
+      else if T = .builtin .sliceIter then layoutIter prev targs cargs
       else if !T.representable then throw s!"unrepresentable type {reprStr t}"
       else if !(TypeRef.variants T).all Tys.plainB then throw s!"a field of {reprStr t} is not plain"
       else if !Tys.plainB targs then throw s!"an argument of {reprStr t} is not plain"
@@ -197,6 +202,11 @@ mutual
   def layoutVec (prev : Ty N → E Layout) : List (Ty N) → List CArg → E Layout
     | [τ], [] => do pure (.slice (← layoutAt prev τ))
     | _, _ => throw "a vector with the wrong arguments"
+  /-- The layout of a slice iterator (`slice::Iter<T>`, one type argument): three words, the
+  elements at the layout of the argument -/
+  def layoutIter (prev : Ty N → E Layout) : List (Ty N) → List CArg → E Layout
+    | [τ], [] => do pure (.iter (← layoutAt prev τ))
+    | _, _ => throw "a slice iterator with the wrong arguments"
 end
 
 /-- The layout of a closed type, with a fuel bounding the nesting of the ADTs -/
@@ -515,7 +525,9 @@ def boolop : BoolBinop → L.BinOp
 /-- A primitive on the values `as` of its arguments. The containers: an index reads the
 words of the element; an update, a push allocate a block, copy the container's and store
 the element (the `index_mut` primitives are the `borrow` statement). The iterators of
-ranges: `next` tests the bounds and builds the option and the range. -/
+ranges: `next` tests the bounds and builds the option and the range; of the slices: an
+iterator is the slice and an index, and `next` loads the element when the index is in
+bounds. -/
 def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (Val N) := do
   let (k, n) ← primArgs as.st targs cargs
   let st := as.st
@@ -553,6 +565,19 @@ def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (
     pure { stmts := as.stmts ++ [.ite (.cmp .ult s e)
              (seqOf (sets ls [word 1, .bin .sub e (word 1), s, .bin .sub e (word 1)]))
              (seqOf (sets ls [word 0, word 0, s, e]))], vals := vars ls, st }
+  -- the slice iterators: the slice, then the index
+  | .sliceIter, [s, len] | .sliceIntoIter, [s, len] => pure { as with vals := [s, len, word 0] }
+  | .arrayIntoIter, [a] => pure { as with vals := [a, word n, word 0] }
+  | .sliceIterNext, [a, len, i] =>
+    -- `(Option T, Iter T)`: the tag, the element (loaded when the index is in bounds), then
+    -- the iterator
+    let (t, st) := fresh1 st
+    let (sl, le, st) := loadWords st a i k
+    let (lo, st) := fresh st 3
+    pure { stmts := as.stmts ++ [.ite (.cmp .ult i len)
+             (seqOf (sl ++ sets (t :: lo) [word 1, a, len, .bin .add i (word 1)]))
+             (seqOf (sets (t :: le ++ lo) (word 0 :: List.replicate k (word 0) ++ [a, len, i])))],
+           vals := .var t :: vars le ++ vars lo, st }
   -- `Ordering`: `lt`, `eq`, `gt` are the tags `0`, `1`, `2`
   | .cmpI8, [a, b] => pure { as with vals := [.bin .add (.cmpw .sle b a) (.cmpw .slt b a)] }
   | _, _ => throw s!"the primitive {reprStr p} is not supported"
