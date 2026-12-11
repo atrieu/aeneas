@@ -27,7 +27,7 @@ variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [Repr N] 
 variable (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) (prog : L.Prog)
 
 variable (hW : W₀.mono) (hal : AllocOK prog)
-variable {lv fr : Nat → Prop}
+variable {lv fr : Nat → Prop} {summ : Summs}
 
 /-! ## The destinations -/
 
@@ -210,8 +210,10 @@ def DivOK : Prop :=
   (∀ (a b : L.Word) (mem : L.Mem), b ≠ 0 → ∃ n, L.run prog n "__udiv64" [a, b] mem = .ok ([a / b], mem)) ∧
   (∀ (a b : L.Word) (mem : L.Mem), b ≠ 0 → ∃ n, L.run prog n "__urem64" [a, b] mem = .ok ([a % b], mem))
 
+variable (summ) in
 mutual
-  /-- The callees of the calls and the globals of a statement are correct -/
+  /-- The callees of the calls and the globals of a statement are correct, at their
+  summaries -/
   def _root_.Aeneas.Deep.IR.Stmt.callees {Γ : List (Ty N)} {τ : Ty N} :
       Stmt N F G (W₀.instW R C).env Γ τ → Prop
     | .pure e | .ret e => e.callees W₀ R C prog
@@ -220,11 +222,11 @@ mutual
     | .letVal e _ k => e.callees W₀ R C prog ∧ k.callees
     | .letStmt s _ k | .bindStmt s _ k => s.callees ∧ k.callees
     | .call (.crate fn) targs cargs inputs τ h₁ h₂ args =>
-      CalleeOKR W₀ R C prog (instName R C (ctorName fn) targs cargs)
+      CalleeOKR W₀ R C prog (instName R C (ctorName fn) targs cargs) (summ (instName R C (ctorName fn) targs cargs))
         (callImplR (.crate fn) targs cargs inputs τ h₁ h₂) ∧ args.callees W₀ R C prog
     | .call (.prim _) _ _ _ _ _ _ args => args.callees W₀ R C prog
     | .global g targs cargs τ h =>
-      CalleeOKR W₀ R C prog (instName R C (ctorName g) targs cargs)
+      CalleeOKR W₀ R C prog (instName R C (ctorName g) targs cargs) (summ (instName R C (ctorName g) targs cargs))
         (fun (_ : Env N (W₀.instW R C).env []) => globalImplR g targs cargs τ h)
     | .scalarBinop _ _ a b => a.callees W₀ R C prog ∧ b.callees W₀ R C prog
     | .neg _ a => a.callees W₀ R C prog
@@ -774,19 +776,25 @@ of the model which return) stores its results in the fresh locals -/
 theorem ExprRes.callR {Γ inputs : List (Ty N)} {output : Ty N} {st : St N} {ctx : Ctx}
     {as : Val N} {ls₀ : List Layout} {args : Env N (W₀.instW R C).env Γ → Env N (W₀.instW R C).env inputs}
     (hA : ExprRes W₀ R C prog st ctx lv as (RelEnv W₀ R C ls₀ inputs args))
-    (name : String) (impl : Env N (W₀.instW R C).env inputs → Result (output.denote (W₀.instW R C).env))
+    (name : String) (sm : Summ) (hcons : consumedPos ls₀ sm.consumed = [])
+    (impl : Env N (W₀.instW R C).env inputs → Result (output.denote (W₀.instW R C).env))
     (l : Layout) (hlenR : ∀ m x ws, Rep (W₀.instW R C) m l output x ws → ws.length = l.size)
     (hrun : ∀ xs v, Option.ofResult (impl xs) = some v → ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word),
-      ArenaOK mem → (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls₀ inputs xs ws → Nb ≤ free mem →
-      ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧ MemExt mem mem' ∧ top mem' ≤ top mem + Nb ∧
-        RepF (W₀.instW R C) fr mem' l output v ws')
+      ArenaOK mem → (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls₀ inputs xs ws →
+      ArgsOwned mem (.tuple ls₀) ws (outP (consumedPos ls₀ sm.consumed)) → Nb ≤ free mem →
+      ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧
+        MemExtW (ownW (.tuple ls₀) ws (outP (consumedPos ls₀ sm.consumed))) mem mem' ∧ top mem' ≤ top mem + Nb ∧
+        RepF (W₀.instW R C) fr mem' l output v ws' ∧
+        OutW (ownW (.tuple ls₀) ws (outP (consumedPos ls₀ sm.consumed))) (top mem) mem' l ws' sm.owned)
     {st₁ st₂ : St N} (hst₁ : StOK as.st st₁) (hn₁ : st₁.next = as.st.next) {ls : List Nat}
     (hf : fresh st₁ l.size = (ls, st₂)) :
     StOK st st₂ ∧ (∀ e ∈ vars ls, readsIn ctx st.next st₂.next e) ∧
     ∀ (env : Env N (W₀.instW R C).env Γ) v, Option.ofResult (impl (args env)) = some v → ∃ Nb,
       ∀ (fr : Nat → Prop) (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → Nb ≤ free s₀.mem →
       ∃ s₁, RunsTo prog (as.stmts ++ [.call ls name as.vals]) s₀ .normal s₁ ∧ Frame st.next Nb s₀ s₁ ∧
-        RepF (W₀.instW R C) fr s₁.mem l output v ((vars ls).map (pval s₁.loc)) := by
+        RepF (W₀.instW R C) fr s₁.mem l output v ((vars ls).map (pval s₁.loc)) ∧
+        OutW (fun _ => False) (top s₀.mem) s₁.mem l ((vars ls).map (pval s₁.loc)) sm.owned := by
+  simp only [hcons] at hrun
   have hf' := fresh_spec st₁ l.size
   rw [hf] at hf'; simp only at hf'
   obtain ⟨hnd, hlsl, hrange, hn₂, hr₂, hrC₂⟩ := hf'
@@ -803,8 +811,12 @@ theorem ExprRes.callR {Γ inputs : List (Ty N)} {output : Ty N} {st : St N} {ctx
     refine ⟨NA + NF, fun fr s₀ hc hfree => ?_⟩
     obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc (by omega)
     have hfree₁ := hfr₁.free_le
-    obtain ⟨n, mem', ws', hn, hext, htop, hrep⟩ := hrunF fr s₁.mem _ hfr₁.1.ok
-      (fun a ha => Nat.lt_of_lt_of_le (hc.below a ha) hfr₁.1.le_top) hw₁ (by omega)
+    obtain ⟨n, mem', ws', hn, hext, htop, hrep, hout'⟩ := hrunF fr s₁.mem _ hfr₁.1.ok
+      (fun a ha => Nat.lt_of_lt_of_le (hc.below a ha) hfr₁.1.le_top) hw₁ (ArgsOwned_none outP_nil _ _ _)
+      (by omega)
+    have hnone : ∀ y, ¬ ownW (.tuple ls₀) (as.vals.map (pval s₁.loc)) (outP []) y :=
+      fun y => ownW_none outP_nil _ _ y
+    replace hext : MemExt s₁.mem mem' := hext.mono fun y hy => hnone y hy
     have hinv := invoke_of_run prog n name _ s₁ _ _ hn
     have hexec := exec_call prog n ls name as.vals hpA s₁ _ _ hinv
     have hlen' : ws'.length = ls.length := by rw [hlsl]; exact hlenR _ _ _ hrep.1
@@ -815,12 +827,13 @@ theorem ExprRes.callR {Γ inputs : List (Ty N)} {output : Ty N} {st : St N} {ctx
       · rw [hm]; exact htop
       · exact hout x (fun hxl => by have := (hrange x hxl).1; have := hsA.1; omega)
     · rw [vars_map_pval, hmap, hm]
-      exact hrep
+      exact ⟨hrep, hout'.weaken (fun y hy => absurd hy (hnone y)) hfr₁.1.le_top⟩
 
 /-! ## The theorem -/
 
 variable (hplat : System.Platform.numBits = 64)
 
+variable (summ) in
 /-- The statement of the statement theorem, for the statements of size at most `n` (the
 type of a statement whose value goes to locals is plain: its words have the size of its
 layout) -/
@@ -829,10 +842,11 @@ def StmtP (n : Nat) : Prop :=
     ∀ (d : Dest) (l : Layout), DestOK ctx st l d →
     ∀ (lv : Nat → Prop) {Γ : List (Ty N)} {τ : Ty N} (s : Stmt N F G (W₀.instW R C).env Γ τ), (∀ i ∈ s.fvs, lv i) →
     sizeOf s ≤ n → (∀ ls, d = .locals ls → τ.value.plain) →
-    s.std → s.callees W₀ R C prog → ∀ (ss : List L.Stmt) (st' : St N) (out : Out),
-    stmt st ctx [] d s = .ok (ss, st', out) →
+    s.std → s.callees W₀ R C prog summ → ∀ (ss : List L.Stmt) (st' : St N) (out : Out),
+    stmt summ st ctx [] d s = .ok (ss, st', out) →
     layout st.resolve τ.value = .ok l → StmtRes W₀ R C prog st ctx lv d ss st' l s.execU
 
+variable (summ) in
 /-- The branches of a `switch` from variant `i` on, on the locals `ls` of the scrutinee:
 when the tag is that of the `k`-th branch and its field locals hold the fields, the
 compiled dispatch runs as the branch -/
@@ -840,10 +854,10 @@ def BranchesP (n : Nat) : Prop :=
   ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
     ∀ (d : Dest) (l : Layout) (ls : List Nat), DestOK (ls :: ctx) st l d → (∀ x ∈ ls, x < st.next) →
     ∀ (lv : Nat → Prop) {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
-    (brs : SBranches N F G (W₀.instW R C).env Γ shape τ), (∀ i ∈ brs.fvs, lv i) → sizeOf brs ≤ n → (∀ ls₀, d = .locals ls₀ → τ.value.plain) → brs.std → brs.callees W₀ R C prog →
+    (brs : SBranches N F G (W₀.instW R C).env Γ shape τ), (∀ i ∈ brs.fvs, lv i) → sizeOf brs ≤ n → (∀ ls₀, d = .locals ls₀ → τ.value.plain) → brs.std → brs.callees W₀ R C prog summ →
     ∀ (tagged : Bool) (vs : List (List Layout)) (i : Nat), i + shape.length < 2 ^ 64 →
     (tagged = false → i + shape.length ≤ 1) → ∀ (ss : List L.Stmt) (st' : St N) (out : Option Out),
-    branches st ctx [] d tagged vs ls i brs = .ok (ss, st', out) → layout st.resolve τ.value = .ok l →
+    branches summ st ctx [] d tagged vs ls i brs = .ok (ss, st', out) → layout st.resolve τ.value = .ok l →
     StOK st st' ∧ ∀ (k : Nat) (hk : k < shape.length)
       (xs₀ : HList (Tys.denote (W₀.instW R C).env (shape.getD k []))) (env : Env N (W₀.instW R C).env Γ)
       (v : τ.value.denote (W₀.instW R C).env),
@@ -1245,11 +1259,11 @@ theorem lift_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
     (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std) (hcal : args.callees W₀ R C prog)
     (hdp : ∀ ls, d = .locals ls → τ.plain) (ss : List L.Stmt) (st' : St N)
-    {out : Out} (h : stmt st ctx [] d (.call (.prim .lift) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out))
+    {out : Out} (h : stmt summ st ctx [] d (.call (.prim .lift) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out))
     (hl : layout st.resolve (Ty.result τ).value = .ok l) :
     StmtRes W₀ R C prog st ctx lv d ss st' l (Stmt.call (.prim .lift) targs cargs inputs τ h₁ h₂ args).execU := by
   simp only [Ty.value] at hl
-  simp only [stmt, inPlaceArgs_nil, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind] at h
+  simp only [stmt, inPlaceArgs_nil, callOut_prim, Bind.bind, Except.bind] at h
   split at h
   · cases h
   rename_i u hsig
@@ -1305,7 +1319,7 @@ theorem scalarBinop_case (hdiv : DivOK prog) {st : St N} (hres : st.resolve = su
     (hd : DestOK ctx st l d) {Γ : List (Ty N)} (op : ScalarBinop) (ty : ScalarTy)
     (a : IExpr N F G (W₀.instW R C).env Γ (.scalar ty)) (b : IExpr N F G (W₀.instW R C).env Γ (.scalar (op.rhsTy ty)))
     (hlv : ∀ i ∈ a.fvs ++ b.fvs, lv i) (hstd : a.std ∧ b.std) (hcal : a.callees W₀ R C prog ∧ b.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt st ctx [] d (.scalarBinop op ty a b) = .ok (ss, st', out))
+    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt summ st ctx [] d (.scalarBinop op ty a b) = .ok (ss, st', out))
     (hl : layout st.resolve (Ty.result (.scalar ty)).value = .ok l) :
     StmtRes W₀ R C prog st ctx lv d ss st' l (Stmt.scalarBinop op ty a b).execU := by
   simp only [Ty.value] at hl
@@ -1634,7 +1648,7 @@ theorem neg_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolve
     (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)}
     (ty : IScalarTy) (a : IExpr N F G (W₀.instW R C).env Γ (.scalar (.i ty)))
     (hlv : ∀ i ∈ a.fvs, lv i) (hstd : a.std) (hcal : a.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt st ctx [] d (.neg ty a) = .ok (ss, st', out))
+    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt summ st ctx [] d (.neg ty a) = .ok (ss, st', out))
     (hl : layout st.resolve (Ty.result (.scalar (.i ty))).value = .ok l) :
     StmtRes W₀ R C prog st ctx lv d ss st' l (Stmt.neg ty a).execU := by
   simp only [Ty.value] at hl
@@ -1717,15 +1731,15 @@ theorem get_heq {A : Type} {L L' : List (List Type)} (h : L = L') (E : Alts L A)
   subst h; cases hE; rfl
 
 include hplat hW hal in
-theorem switch_case {n : Nat} (ihb : BranchesP (F := F) (G := G) W₀ R C prog n) {st : St N} (hres : st.resolve = subst R C)
+theorem switch_case {n : Nat} (ihb : BranchesP (F := F) (G := G) W₀ R C prog summ n) {st : St N} (hres : st.resolve = subst R C)
     (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout}
     (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ : Ty N} (hdp : ∀ ls, d = .locals ls → τ.value.plain)
     (T : TypeRef N) [inst : ElimFn N T]
     (targs : List (Ty N)) (cargs : List CArg) (shape : List (List (Ty N))) (hs : _)
     (scrut : IExpr N F G (W₀.instW R C).env Γ (.adt T targs cargs))
     (brs : SBranches N F G (W₀.instW R C).env Γ shape τ) (hsz : sizeOf brs ≤ n)
-    (hlv : ∀ i ∈ scrut.fvs ++ brs.fvs, lv i) (hstd : scrut.std ∧ brs.std) (hcal : scrut.callees W₀ R C prog ∧ brs.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt st ctx [] d (.switch T targs cargs shape hs scrut brs) = .ok (ss, st', out))
+    (hlv : ∀ i ∈ scrut.fvs ++ brs.fvs, lv i) (hstd : scrut.std ∧ brs.std) (hcal : scrut.callees W₀ R C prog ∧ brs.callees W₀ R C prog summ)
+    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt summ st ctx [] d (.switch T targs cargs shape hs scrut brs) = .ok (ss, st', out))
     (hl : layout st.resolve τ.value = .ok l) :
     StmtRes W₀ R C prog st ctx lv d ss st' l (Stmt.switch T targs cargs shape hs scrut brs).execU := by
   simp only [stmt, Bind.bind, Except.bind] at h
@@ -1890,14 +1904,14 @@ theorem switch_case {n : Nat} (ihb : BranchesP (F := F) (G := G) W₀ R C prog n
     (by rw [Nat.zero_add]; show ((vs.getD k' []).map Layout.size).length = _; rw [List.length_map, hvk, hlenk]) hcf
 
 include hplat hW hal in
-theorem loop_case {n : Nat} (ih : StmtP (F := F) (G := G) W₀ R C prog n) {st : St N} (hres : st.resolve = subst R C)
+theorem loop_case {n : Nat} (ih : StmtP (F := F) (G := G) W₀ R C prog summ n) {st : St N} (hres : st.resolve = subst R C)
     (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout}
     (hd : DestOK ctx st l d) {Γ : List (Ty N)} {α β : Ty N} {Δ : List (Ty N)} (p : Pat N α Δ)
     (init : IExpr N F G (W₀.instW R C).env Γ α)
     (body : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result (.controlFlow α β))) (hsz : sizeOf body ≤ n)
     (hdp : ∀ ls, d = .locals ls → β.plain)
-    (hlv : ∀ i ∈ init.fvs ++ down Δ.length body.fvs, lv i) (hstd : init.std ∧ body.std) (hcal : init.callees W₀ R C prog ∧ body.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt st ctx [] d (.loop p init body) = .ok (ss, st', out))
+    (hlv : ∀ i ∈ init.fvs ++ down Δ.length body.fvs, lv i) (hstd : init.std ∧ body.std) (hcal : init.callees W₀ R C prog ∧ body.callees W₀ R C prog summ)
+    (ss : List L.Stmt) (st' : St N) {out : Out} (h : stmt summ st ctx [] d (.loop p init body) = .ok (ss, st', out))
     (hl : layout st.resolve (Ty.result β).value = .ok l) :
     StmtRes W₀ R C prog st ctx lv d ss st' l (Stmt.loop p init body).execU := by
   simp only [Ty.value] at hl
@@ -2127,7 +2141,7 @@ theorem prim_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.res
     (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
     (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std) (hcal : args.callees W₀ R C prog)
     (ss : List L.Stmt) (st' : St N)
-    {out : Out} (h : stmt st ctx [] d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out)) :
+    {out : Out} (h : stmt summ st ctx [] d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out)) :
     ∃ (as v : Val N) (ls₀ : List Layout)
       (xs' : Env N (W₀.instW R C).env Γ →
         Env N (W₀.instW R C).env (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim p)).inputs)),
@@ -2141,7 +2155,7 @@ theorem prim_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.res
         HEq ys (xs' env).toHList ∧
         HEq (callImplR (.prim p) targs cargs inputs τ h₁ h₂ (args.denote env))
           (Fn.apply (FunRef.impl (N := N) (F := F) (.prim p) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys) := by
-  simp only [stmt, inPlaceArgs_nil, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind] at h
+  simp only [stmt, inPlaceArgs_nil, callOut_prim, Bind.bind, Except.bind] at h
   split at h
   · cases h
   rename_i u hsig
@@ -2249,7 +2263,7 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     (p : Prim) (hp : p ≠ .lift) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N)
     (h₁ : _) (h₂ : _) (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std)
     (hcal : args.callees W₀ R C prog) (hdp : ∀ ls, d = .locals ls → τ.plain) (ss : List L.Stmt) (st' : St N)
-    {out : Out} (h : stmt st ctx [] d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out))
+    {out : Out} (h : stmt summ st ctx [] d (.call (.prim p) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out))
     (hl : layout st.resolve (Ty.result τ).value = .ok l) :
     StmtRes W₀ R C prog st ctx lv d ss st' l (Stmt.call (.prim p) targs cargs inputs τ h₁ h₂ args).execU := by
   obtain ⟨as, v, ls₀, xs', rfl, rfl, hv, hpt, hpτ, hout, hls₀, hA, hmodel⟩ :=
@@ -3877,11 +3891,11 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
     (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result τ))
     (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std) (hcal : args.callees W₀ R C prog)
     {ss : List L.Stmt} {st' : St N} {out : Out}
-    (h : stmt st ctx own d (.borrow m targs cargs inputs h₁ h₂ args p k) = .ok (ss, st', out)) :
+    (h : stmt summ st ctx own d (.borrow m targs cargs inputs h₁ h₂ args p k) = .ok (ss, st', out)) :
     ∃ (as : Val N) (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (vs : List (List Nat)) (sk : List L.Stmt)
       (lα : Layout) (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env)),
       ss = as.stmts ++ sl ++ sk ∧ exprs st ctx args = .ok as ∧ bindPat st₃.resolve p ls = .ok vs ∧
-      stmt st₃ (vs ++ ctx) (borrowOwn st₃.resolve own ctx (down Δ.length k.fvs) m α args vs ls) d k =
+      stmt summ st₃ (vs ++ ctx) (borrowOwn st₃.resolve own ctx (down Δ.length k.fvs) m α args vs ls) d k =
         .ok (sk, st', out) ∧
       α.plain ∧ layout st.resolve α = .ok lα ∧ (m = .array → as.vals.length = 2) ∧
       (∀ env, (Stmt.borrow m targs cargs inputs h₁ h₂ args p k).execU env =

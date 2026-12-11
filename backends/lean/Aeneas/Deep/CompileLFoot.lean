@@ -2020,4 +2020,79 @@ theorem PosSub.tail (l : Layout) (ls : List Layout) : PosSub (.tuple ls) (.tuple
     rw [ownAt_tuple, ownAts_cons]
     exact Or.inr ⟨i, rfl, h⟩
 
+/-! ### Owned positions (phase L.5d G3.2, G4) -/
+
+/-- The owned positions `out` of a value, as a predicate on its positions and extents -/
+def outP (out : Out) (j e : Nat) : Prop := ∃ e', (j, e') ∈ out ∧ e ≤ e'
+
+theorem outP_nil (j e : Nat) : ¬ outP [] j e := by
+  rintro ⟨_, h, _⟩; simp at h
+
+/-- The owned positions `out` of the words `ws` of a value at the layout `l` in the memory `m`
+(phase L.5d G4): their blocks below the top of the arena, in `D` or at or above `t₀` (fresh),
+pairwise disjoint, avoided by the residual footprint (and words for all the positions of the
+layout) -/
+def OutW (D : Nat → Prop) (t₀ : Nat) (m : L.Mem) (l : Layout) (ws : List L.Word) (out : Out) : Prop :=
+  (∀ a, ownW l ws (outP out) a → a < top m ∧ (D a ∨ t₀ ≤ a)) ∧
+  OwnDisj l ws (outP out) ∧
+  (∀ a, fpWO m l ws (outP out) a → ¬ ownW l ws (outP out) a) ∧
+  (out ≠ [] → l.size ≤ ws.length)
+
+/-- No owned position -/
+theorem OutW_nil (D : Nat → Prop) (t₀ : Nat) (m : L.Mem) (l : Layout) (ws : List L.Word) : OutW D t₀ m l ws [] :=
+  ⟨fun a h => absurd h (ownW_none (outP_nil) l ws a), fun _ _ _ _ h => absurd h (outP_nil _ _),
+    fun a _ h => ownW_none (outP_nil) l ws a h, fun h => absurd rfl h⟩
+
+/-- Another provenance -/
+theorem OutW.weaken {D D' : Nat → Prop} {t₀ t₀' : Nat} {m : L.Mem} {l : Layout} {ws : List L.Word} {out : Out}
+    (h : OutW D t₀ m l ws out) (hD : ∀ y, D y → D' y ∨ t₀' ≤ y) (ht : t₀' ≤ t₀) : OutW D' t₀' m l ws out := by
+  refine ⟨fun a ha => ⟨(h.1 a ha).1, ?_⟩, h.2.1, h.2.2.1, h.2.2.2⟩
+  rcases (h.1 a ha).2 with h1 | h1
+  · exact hD a h1
+  · exact Or.inr (Nat.le_trans ht h1)
+
+/-- Fewer owned positions -/
+theorem OutW.sub {D : Nat → Prop} {t₀ : Nat} {m : L.Mem} {l : Layout} {ws : List L.Word} {o o' : Out}
+    (h : OutW D t₀ m l ws o) (hP : ∀ j e, outP o' j e → outP o j e) : OutW D t₀ m l ws o' := by
+  by_cases ho' : o' = []
+  · subst ho'; exact OutW_nil _ _ _ _ _
+  have hne : o ≠ [] := by
+    intro he; subst he
+    obtain ⟨⟨j, e⟩, hm⟩ := List.exists_mem_of_ne_nil o' ho'
+    exact outP_nil j e (hP j e ⟨e, hm, Nat.le_refl _⟩)
+  have hlen := h.2.2.2 hne
+  refine ⟨fun a ha => h.1 a (ownW_mono hP l ws a ha), h.2.1.mono hP, fun a hf ho => ?_, fun _ => hlen⟩
+  rcases fpWO_mono m l ws a hf with hf | hd
+  · exact h.2.2.1 a hf (ownW_mono hP l ws a ho)
+  · rw [ownW_iff l ws _ a hlen] at hd ho
+    obtain ⟨j₁, e₁, ⟨hp₁, hn₁⟩, ha₁, hb₁⟩ := hd
+    obtain ⟨j₂, e₂, hp₂, ha₂, hb₂⟩ := ho
+    by_cases hj : j₁ = j₂
+    · subst hj
+      obtain rfl := ownAt_unique l ws j₁ e₁ e₂ ha₁ ha₂
+      exact hn₁ hp₂
+    · exact h.2.1 j₁ e₁ j₂ e₂ hp₁ (hP _ _ hp₂) hj ha₁ ha₂ a hb₁ hb₂
+
+/-- A summary's positions covered by owned positions -/
+theorem outP_of_covers {out sub : Out} (h : outCovers out sub = true) (j e : Nat) (hp : outP sub j e) :
+    outP out j e := by
+  obtain ⟨e', he', hle⟩ := hp
+  simp only [outCovers, List.all_eq_true, List.any_eq_true, Bool.and_eq_true, beq_iff_eq,
+    decide_eq_true_eq] at h
+  obtain ⟨⟨j', e''⟩, hq, hq1, hq2⟩ := h _ he'
+  dsimp only at hq1 hq2
+  subst hq1
+  exact ⟨e'', hq, by omega⟩
+
+/-- The arguments of a call own the positions `P` (phase L.5d G4): blocks below the top of
+the arena, pairwise disjoint, avoided by the residual footprints of all the arguments (the
+words `ws` at the layout `l` of their tuple) -/
+def ArgsOwned (m : L.Mem) (l : Layout) (ws : List L.Word) (P : Nat → Nat → Prop) : Prop :=
+  (∀ a, ownW l ws P a → a < top m) ∧ OwnDisj l ws P ∧ (∀ a, fpWO m l ws P a → ¬ ownW l ws P a)
+
+theorem ArgsOwned_none {P : Nat → Nat → Prop} (hP : ∀ j e, ¬ P j e) (m : L.Mem) (l : Layout) (ws : List L.Word) :
+    ArgsOwned m l ws P :=
+  ⟨fun a h => absurd h (ownW_none hP l ws a), fun _ _ _ _ h => absurd h (hP _ _),
+    fun a _ h => ownW_none hP l ws a h⟩
+
 end Aeneas.Deep.CompileLCorrect

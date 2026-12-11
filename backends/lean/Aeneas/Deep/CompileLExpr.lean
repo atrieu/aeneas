@@ -81,16 +81,22 @@ def CalleeOK {inputs : List (Ty N)} {output : Ty N} (name : String)
       ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧ MemExt mem mem' ∧ top mem' ≤ top mem + Nb ∧
         RepF (W₀.instW R C) fr mem' l output (impl xs) ws'
 
-/-- The specification of a fallible callee: the same, on the runs of the model which return -/
-def CalleeOKR {inputs : List (Ty N)} {τ : Ty N} (name : String)
+/-- The specification of a fallible callee with the summary `sm`: the same, on the runs of
+the model which return, from arguments owning the positions of the consumed parameters
+(`ArgsOwned`, phase L.5d G4): the run writes below the old top of the arena only into their
+blocks, and the result owns the positions of the summary, in those blocks or fresh ones -/
+def CalleeOKR {inputs : List (Ty N)} {τ : Ty N} (name : String) (sm : Summ)
     (impl : Env N (W₀.instW R C).env inputs → Result (τ.denote (W₀.instW R C).env)) : Prop :=
   ∃ ls l, layoutsAt (layoutF (maxDepth - 1)) (substs R C inputs) = .ok ls ∧
     layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l ∧
     ∀ (xs : Env N (W₀.instW R C).env inputs) (v : τ.denote (W₀.instW R C).env),
       Option.ofResult (impl xs) = some v → ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word), ArenaOK mem →
-      (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls inputs xs ws → Nb ≤ free mem →
-      ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧ MemExt mem mem' ∧ top mem' ≤ top mem + Nb ∧
-        RepF (W₀.instW R C) fr mem' l τ v ws'
+      (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls inputs xs ws →
+      ArgsOwned mem (.tuple ls) ws (outP (consumedPos ls sm.consumed)) → Nb ≤ free mem →
+      ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧
+        MemExtW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) mem mem' ∧ top mem' ≤ top mem + Nb ∧
+        RepF (W₀.instW R C) fr mem' l τ v ws' ∧
+        OutW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) (top mem) mem' l ws' sm.owned
 
 /-- The name of the instance of a crate function (or global) at a call site -/
 def instName (base : String) (targs : List (Ty N)) (cargs : List CArg) : String :=

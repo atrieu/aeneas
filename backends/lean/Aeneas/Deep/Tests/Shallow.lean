@@ -142,6 +142,10 @@ def arr_incr (a : Array Std.U32 4#usize) (i : Std.Usize) : Result (Array Std.U32
   let x1 ← x + 1#u32
   ok (index_mut_back x1)
 
+/-- A store into a parameter, by copy: the result owns its block (phase L.5d G4) -/
+def arr_mk (a : Array Std.U32 4#usize) : Result (Array Std.U32 4#usize) :=
+  Array.update a 1#usize 9#u32
+
 /-- `v[i] = x` on a vector -/
 def vec_set (v : alloc.vec.Vec Std.U32) (i : Std.Usize) (x : Std.U32) :
     Result (alloc.vec.Vec Std.U32) := do

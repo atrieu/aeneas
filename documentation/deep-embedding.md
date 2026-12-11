@@ -571,12 +571,14 @@ variable's locals are a component of the value, `PosSub`); the other values must
 owned blocks by their *residual footprints* (`fpWO`: the footprint without the owned blocks,
 their elements kept). A borrow `(x, back) ← index_mut a i` of an array of elements without
 blocks, `a` owned and not read after, gives the setter `back` the block of `a`
-(`borrowOut`), and `let a' := back v` then stores into it (`setterInPlace`). `CompileLInPlace.lean` holds the statement theorem with owned locals and
+(`borrowOut`), and `let a' := back v` then stores into it (`setterInPlace`). The value of a
+call owns the positions of its callee's summary, and a body owns the blocks of the parameters
+it consumes (below). `CompileLInPlace.lean` holds the statement theorem with owned locals and
 owned positions (`StmtResO`, `OutOK`). The context relation (`CtxRel`) relates the live variables only, a set of
 indices containing the variables the term reads (`IRFree.lean`, `fvs`): the variable a
 store in place consumed, whose block changed, is not live after it. An alias analysis over
 the IR, `CompileLOwn.lean` (untrusted, reported by `#deep_l`), measures what passing the
-ownership across calls and loop iterations would add.
+ownership across loop iterations would add.
 `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of a
 load-free expression as a function of the locals) and the scalar lemmas: the word of a
 scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of the IR
@@ -617,7 +619,14 @@ scrutinee. The function theorem (`CompileLCrate.lean`, `fn_correct`): a function
 program compiled from the deep term of an instance computes, on words representing its
 arguments in a well-formed arena with enough free words, words representing the result
 of the term whenever it returns, extending the memory, and the footprint of the result
-avoids any frame which the footprints of the arguments avoid (`CalleeOKR`); and the crate
+avoids any frame which the footprints of the arguments avoid (`CalleeOKR`), at the
+instance's *summary* (`Summ`, phase L.5d G4): the array parameters it consumes (its body owns
+their blocks, the run writes into no other block of the arguments) and the positions of its
+result whose blocks it owns (in consumed or fresh blocks). At a call, the argument of a
+consumed parameter is transferred when it is a variable owning its block and read by no
+other argument nor after the call, and copied into a fresh block otherwise;
+`compileCrate` infers the summaries callees first (a parameter is consumed when that saves a
+copy in the body, the result owns what the body's value owns); and the crate
 theorem (`crate_correct`): the instances of a program in an order where the callees of
 each precede it are all correct, provided the callees of each follow from the theorems
 of the earlier ones, which the user discharges with the denotation theorems of the crate

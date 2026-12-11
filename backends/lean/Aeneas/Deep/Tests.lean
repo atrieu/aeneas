@@ -65,6 +65,7 @@ inductive FunName where
   | sum_loop_body
   | sum_loop
   | pair_swap
+  | arr_mk
   deriving DecidableEq, Repr
 
 instance : FunNames FunName TypeName where
@@ -85,6 +86,7 @@ instance : FunNames FunName TypeName where
     | .pair_swap =>
       ⟨⟨[.adt (.crate TypeName.Pair) [.var 0, .var 0] []], .adt (.crate TypeName.Pair) [.var 0, .var 0] []⟩,
        fun ρ => @pair_swap (tyAt ρ.types 0)⟩
+    | .arr_mk => ⟨⟨[.array U32T (.lit 4 (by decide))], .result (.array U32T (.lit 4 (by decide)))⟩, fun _ => arr_mk⟩
 
 inductive GlobalName where
   deriving Repr

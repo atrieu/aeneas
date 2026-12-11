@@ -58,17 +58,18 @@ theorem mapE_param {st : St N} (hres : st.resolve = subst R C) :
 
 omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
 /-- The parameter context of a function -/
-theorem paramCtx_ok (Γ : List (Ty N)) (ctx : Ctx) (np : Nat) (h : paramCtx (subst R C) Γ = .ok (ctx, np)) :
-    Tys.plainB Γ = true ∧ ∃ ls, layoutsAt (layoutF (maxDepth - 1)) (substs R C Γ) = .ok ls ∧
+theorem paramCtx_ok (Γ : List (Ty N)) (ctx : Ctx) (np : Nat) (ls : List Layout)
+    (h : paramCtx (subst R C) Γ = .ok (ctx, np, ls)) :
+    Tys.plainB Γ = true ∧ layoutsAt (layoutF (maxDepth - 1)) (substs R C Γ) = .ok ls ∧
       ctx = fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size) ∧ np = Layout.sizes ls := by
   simp only [paramCtx, Bind.bind, Except.bind] at h
   split at h
   · cases h
-  rename_i ls hls
+  rename_i ls' hls
   simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨rfl, rfl⟩ := h
-  obtain ⟨hp, hl⟩ := mapE_param R C (st := { resolve := subst R C }) rfl Γ ls hls
-  exact ⟨hp, ls, hl, rfl, rfl⟩
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  obtain ⟨hp, hl⟩ := mapE_param R C (st := { resolve := subst R C }) rfl Γ _ hls
+  exact ⟨hp, hl, rfl, rfl⟩
 
 omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
 /-- The words of the arguments (of plain types), as many as the slots of their layouts -/
@@ -101,61 +102,192 @@ theorem fieldLocals_range_below (n off : Nat) (sizes : List Nat) :
     CtxBelow (fieldLocals (List.range n) off sizes) n :=
   fun ls' hls' x hx => List.mem_range.mp (fieldLocals_mem _ _ _ ls' hls' x hx)
 
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- The locals of a field, by index -/
+theorem fieldLocals_get (l : List Nat) : ∀ (off : Nat) (sizes : List Nat) (k : Nat),
+    (fieldLocals l off sizes)[k]? = sizes[k]?.map fun n => (l.drop (off + (sizes.take k).sum)).take n
+  | _, [], _ => rfl
+  | off, n :: sizes, 0 => by simp [fieldLocals]
+  | off, n :: sizes, k + 1 => by
+    simp only [fieldLocals, List.getElem?_cons_succ, List.take_succ_cons, List.sum_cons]
+    rw [fieldLocals_get l (off + n) sizes k]
+    simp [Nat.add_assoc]
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem posOf_eq (ls : List Layout) (k : Nat) : ((ls.map Layout.size).take k).sum = posOf ls k := by
+  simp [posOf, List.map_take]
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- An argument is at its position in the tuple of the arguments -/
+theorem PosSub_at : ∀ (ls : List Layout) (i : Nat) (hi : i < ls.length), PosSub ls[i] (.tuple ls) (posOf ls i)
+  | [], _, hi => by simp at hi
+  | l :: ls, 0, _ => by simpa [posOf_zero] using PosSub.head l ls
+  | l :: ls, i + 1, hi => by
+    have := PosSub.trans (PosSub_at ls i (by simp at hi; omega)) (PosSub.tail l ls)
+    simpa [posOf_succ] using this
+
+omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
+theorem layoutsAt_get (p : Ty N → E Layout) : ∀ (tys : List (Ty N)) (ls : List Layout), layoutsAt p tys = .ok ls →
+    ∀ (k : Nat) (τ : Ty N), tys[k]? = some τ → ∃ l, ls[k]? = some l ∧ layoutAt p τ = .ok l
+  | [], _, _, _, _, h => by simp at h
+  | τ :: tys, ls, h, 0, τ', hk => by
+    obtain ⟨l, ls', rfl, hl, -⟩ := layoutsAt_cons _ _ _ _ h
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hk
+    subst hk
+    exact ⟨l, rfl, hl⟩
+  | τ :: tys, ls, h, k + 1, τ', hk => by
+    obtain ⟨l, ls', rfl, -, hls'⟩ := layoutsAt_cons _ _ _ _ h
+    simp only [List.getElem?_cons_succ] at hk ⊢
+    exact layoutsAt_get p tys ls' hls' k τ' hk
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem range_slice_get (n o k j : Nat) (hj : j < k) (hn : o + j < n) :
+    (((List.range n).drop o).take k)[j]? = some (o + j) := by
+  simp [hj, List.getElem?_drop, List.getElem?_range hn]
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem range_slice_map (ws : List L.Word) (o k : Nat) (h : o + k ≤ ws.length) :
+    (((List.range ws.length).drop o).take k).map (L.Locals.init ws) = (ws.drop o).take k := by
+  apply List.ext_getElem?
+  intro j
+  simp only [List.getElem?_map, List.getElem?_take, List.getElem?_drop]
+  split
+  · rename_i hj
+    rw [List.getElem?_range (by omega)]
+    simp [L.Locals.init, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show o + j < ws.length by omega)]
+  · rfl
+
 include hplat hW hal in
 /-- The function theorem: a function of the program compiled from the deep term of an
-instance (its callees correct) computes, on words representing any arguments in a
-well-formed arena with enough free words, words representing the result of the term
-whenever it returns, extending the memory -/
-theorem fn_correct (hdiv : DivOK prog) {Γ : List (Ty N)} {τ : Ty N}
+instance `name` (its callees correct at their summaries) computes, on words representing any
+arguments whose consumed positions are owned, in a well-formed arena with enough free words,
+words representing the result of the term whenever it returns, writing below the old top only
+into the consumed blocks, its result owning the positions of its summary in those or fresh
+blocks (phase L.5d G4) -/
+theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
     (e : Expr N F G (W₀.instW R C).env Γ (.result τ)) (s : Stmt N F G (W₀.instW R C).env Γ (.result τ))
-    (hc : compile e = .ok s) (hstd : s.std) (hcal : s.callees W₀ R C prog) (fd : L.FunDecl)
-    (insts : List (String × List (Ty N) × List CArg)) (hfn : compileFn (subst R C) (substCArg C) s = .ok (fd, insts))
-    (name : String) (hlook : prog.lookup name = some fd) (l : Layout)
+    (hc : compile e = .ok s) (hstd : s.std) (hcal : s.callees W₀ R C prog summ) (fd : L.FunDecl)
+    (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
+    (hfn : compileFn summ name (subst R C) (substCArg C) s = .ok (fd, insts, out))
+    (hlook : prog.lookup name = some fd) (l : Layout)
     (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l) :
-    CalleeOKR W₀ R C prog name (fun xs => e.denote xs) := by
+    CalleeOKR W₀ R C prog name (summ name) (fun xs => e.denote xs) := by
   simp only [compileFn, Bind.bind, Except.bind] at hfn
   generalize hpc : paramCtx (subst R C) Γ = pc at hfn
   cases pc with
   | error e => cases hfn
   | ok p =>
-    obtain ⟨ctx, np⟩ := p
+    obtain ⟨ctx, np, ls⟩ := p
     simp only at hfn
     split at hfn
     · cases hfn
-    · rename_i r hb
-      obtain ⟨body, st, out⟩ := r
-      simp only [Pure.pure, Except.pure] at hfn
-      cases hfn
-      obtain ⟨hpΓ, ls, hls', rfl, rfl⟩ := paramCtx_ok R C Γ ctx np hpc
-      let st₀ : St N := { next := Layout.sizes ls, resolve := subst R C, resolveC := substCArg C }
-      refine ⟨ls, l, hls', hl, fun xs v hv => ?_⟩
-      have hl' : layout st₀.resolve (Ty.result τ).value = .ok l := hl
-      have hS := stmt_correct W₀ R C prog hW hal hplat hdiv (st := st₀) rfl rfl (fieldLocals_range_below _ _ _)
-        (d := .ret) (l := l) trivial (fun _ h => by cases h) (lv := fun _ => True) s (fun _ _ => trivial)
-        hstd hcal body st out
-        hb hl'
-      have hv' : s.execU xs = some v :=
-        Stmt.execU_of_exec_ok s xs v (by rw [compile_correct e s hc xs]; exact (ofResult_eq_some _ _).mp hv)
-      obtain ⟨Nb, hS'⟩ := hS.2 xs v hv'
-      refine ⟨Nb, fun fr mem ws hok hfrb hrep hfree => ?_⟩
-      -- the frame of the call holds the words of the arguments
-      have hwl := repEnv_len W₀ R C (st := st₀) rfl Γ ls xs mem ws hpΓ hls' (RepEnvF.toRepEnv hrep)
-      have hctx : CtxRel (W₀.instW R C) st₀.resolve (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size))
-          (fun _ => True) fr xs { mem := mem, loc := L.Locals.init ws } := by
-        refine CtxRel_fields W₀ R C (st := st₀) rfl Γ ls xs (List.range (Layout.sizes ls)) 0 [] ws []
-          { mem := mem, loc := L.Locals.init ws } hok hfrb hpΓ hls' rfl (RepEnvF.toRepEnv hrep)
-          (RepEnvF.avoid W₀ R C hrep hpΓ hls') ?_
-        rw [List.nil_append, List.append_nil, ← hwl]
-        exact range_map_init _
-      obtain ⟨s₁, ws', ⟨n, hn⟩, hm, htop, hrep'⟩ := hS' fr { mem := mem, loc := L.Locals.init ws } hctx hfree
-      refine ⟨n, s₁.mem, ws', ?_, hm, htop, hrep'⟩
-      have hinv : (L.invoke prog (L.exec prog n) name ws).run { mem := mem, loc := L.Locals.init [] } =
-          .ok ((L.Sig.ret ws').retVal, { mem := s₁.mem, loc := L.Locals.init [] }) := by
-        unfold L.invoke
-        exact L.run_bind_of (lookupFn_of prog name _ hlook _) (callFn_of (L.exec prog n) _ _ mem (L.Locals.init []) _ s₁ hn)
-      unfold L.run
-      rw [hinv]
-      simp only [Except.map, L.Sig.retVal, L.Sig.retOr]
+    rename_i r hb
+    obtain ⟨body, st, out'⟩ := r
+    split at hfn
+    · cases hfn
+    rename_i hcov
+    simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hfn
+    obtain ⟨rfl, rfl, rfl⟩ := hfn
+    have hcov' : outCovers out' (summ name).owned = true := by simpa using hcov
+    obtain ⟨hpΓ, hls', rfl, rfl⟩ := paramCtx_ok R C Γ ctx np ls hpc
+    let st₀ : St N := { next := Layout.sizes ls, resolve := subst R C, resolveC := substCArg C }
+    set own₀ := consumedPos ls (summ name).consumed with hown₀
+    refine ⟨ls, l, hls', hl, fun xs v hv => ?_⟩
+    have hl' : layout st₀.resolve (Ty.result τ).value = .ok l := hl
+    have hS := stmt_correctO W₀ R C prog hW hal hplat hdiv (st := st₀) rfl rfl (fieldLocals_range_below _ _ _)
+      own₀ (d := .ret) (l := l) trivial (fun _ h => by cases h) s hstd hcal body st out' hb hl'
+    have hv' : s.execU xs = some v :=
+      Stmt.execU_of_exec_ok s xs v (by rw [compile_correct e s hc xs]; exact (ofResult_eq_some _ _).mp hv)
+    obtain ⟨Nb, hS'⟩ := hS.2 xs v hv'
+    refine ⟨Nb, fun fr mem ws hok hfrb hrep hargs hfree => ?_⟩
+    -- the frame of the call holds the words of the arguments
+    have hwl := repEnv_len W₀ R C (st := st₀) rfl Γ ls xs mem ws hpΓ hls' (RepEnvF.toRepEnv hrep)
+    have hctx : CtxRel (W₀.instW R C) st₀.resolve (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size))
+        (fun _ => True) fr xs { mem := mem, loc := L.Locals.init ws } := by
+      refine CtxRel_fields W₀ R C (st := st₀) rfl Γ ls xs (List.range (Layout.sizes ls)) 0 [] ws []
+        { mem := mem, loc := L.Locals.init ws } hok hfrb hpΓ hls' rfl (RepEnvF.toRepEnv hrep)
+        (RepEnvF.avoid W₀ R C hrep hpΓ hls') ?_
+      rw [List.nil_append, List.append_nil, ← hwl]
+      exact range_map_init _
+    -- the consumed parameters, owned
+    set P := outP (consumedPos ls (summ name).consumed) with hP
+    have hlenT : (Layout.tuple ls).size ≤ ws.length := by rw [hwl]; exact Nat.le_refl _
+    have hob : ∀ a, OwnBlock own₀ { mem := mem, loc := L.Locals.init ws } a → ownW (.tuple ls) ws P a := by
+      rintro a ⟨q, hq, hb⟩
+      simp only [hown₀, consumedPos, List.mem_map] at hq
+      obtain ⟨c, hc, rfl⟩ := hq
+      obtain ⟨le, n, hlc, -, hpos, hext⟩ := mem_consumedArgs hc
+      rw [ownW_iff _ _ _ a hlenT]
+      refine ⟨c.2.1, c.2.2, ⟨c.2.2, ?_, Nat.le_refl _⟩, ?_, hb⟩
+      · simp only [consumedPos, List.mem_map]; exact ⟨c, hc, rfl⟩
+      · rw [hpos, hext]; exact staticBlocks_ownAt _ _ _ (staticBlocks_tuple_at ls c.1 le n hlc) ws
+    have hown : OwnInv W₀ R C st₀.resolve (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size))
+        own₀ (fun _ => True) xs { mem := mem, loc := L.Locals.init ws } := by
+      refine ⟨?_, fun q hq => ⟨?_, fun a ha => hargs.1 a (hob a ⟨q, hq, ha⟩)⟩, fun q hq q' hq' hne a hb hb' => ?_, ?_⟩
+      · have hpw : own₀.Pairwise (fun p q => p.1 < q.1) := by
+          simp only [hown₀, consumedPos, List.pairwise_map]
+          exact (consumedArgs_pairwise ls _).imp fun h => h.2
+        exact (List.pairwise_map.mpr hpw).imp fun h => Nat.ne_of_lt h
+      · simp only [hown₀, consumedPos, List.mem_map] at hq
+        obtain ⟨c, hc, rfl⟩ := hq
+        obtain ⟨hcl, hcs⟩ := consumedArgs_lt hc
+        obtain ⟨le, n, hlc, -, hpos, -⟩ := mem_consumedArgs hc
+        have hsz : (ls.map Layout.size)[c.1]? = some 1 := by simp [hlc, Layout.size]
+        refine ⟨_, List.mem_of_getElem? (by rw [fieldLocals_get, hsz]; rfl), ?_⟩
+        rw [Nat.zero_add, posOf_eq]
+        have hget := range_slice_get (Layout.sizes ls) (posOf ls c.1) 1 0 (by omega)
+          (by rw [Nat.add_zero, ← hpos]; exact hcs)
+        have h1 : (c.2.1, c.2.2).1 = posOf ls c.1 + 0 := by simp [hpos]
+        rw [h1]
+        exact List.mem_of_getElem? hget
+      · have hq₁ := hq; have hq₁' := hq'
+        simp only [hown₀, consumedPos, List.mem_map] at hq hq'
+        obtain ⟨c, hc, rfl⟩ := hq
+        obtain ⟨c', hc', rfl⟩ := hq'
+        obtain ⟨le, n, hlc, -, hpos, hext⟩ := mem_consumedArgs hc
+        obtain ⟨le', n', hlc', -, hpos', hext'⟩ := mem_consumedArgs hc'
+        refine hargs.2.1 c.2.1 c.2.2 c'.2.1 c'.2.2 ⟨c.2.2, hq₁, Nat.le_refl _⟩ ⟨c'.2.2, hq₁', Nat.le_refl _⟩ hne
+          (by rw [hpos, hext]; exact staticBlocks_ownAt _ _ _ (staticBlocks_tuple_at ls c.1 le n hlc) ws)
+          (by rw [hpos', hext']; exact staticBlocks_ownAt _ _ _ (staticBlocks_tuple_at ls c'.1 le' n' hlc') ws) a hb hb'
+      · intro τ' v l' _ hl₁
+        have hk := Var.getElem?_toNat v
+        obtain ⟨lk, hlk, hlk'⟩ := layoutsAt_get _ _ _ hls' v.toNat (subst R C τ') (by
+          rw [substs_eq_map, List.getElem?_map, hk]; rfl)
+        have hll : l' = lk := by
+          have : layout st₀.resolve τ' = .ok lk := hlk'
+          rw [hl₁] at this; cases this; rfl
+        subst hll
+        have hkl : v.toNat < ls.length := by rcases List.getElem?_eq_some_iff.mp hlk with ⟨h, -⟩; exact h
+        have hlsk : ls[v.toNat] = l' := by rw [List.getElem?_eq_some_iff] at hlk; obtain ⟨_, h⟩ := hlk; exact h
+        have hsz : (ls.map Layout.size)[v.toNat]? = some l'.size := by simp [hlk]
+        refine ⟨_, by rw [fieldLocals_get, hsz]; rfl, fun hpl x hx hob' => ?_,
+          fun hnp => absurd (Var.plainB hpΓ v) hnp⟩
+        rw [Nat.zero_add, posOf_eq] at hx
+        have hps := PosSub_at ls v.toNat hkl
+        rw [hlsk] at hps
+        have hsl : posOf ls v.toNat + l'.size ≤ ws.length := by rw [hwl]; exact hps.1
+        rw [← hwl] at hx
+        rw [range_slice_map ws _ _ hsl] at hx
+        have hslen : ((ws.drop (posOf ls v.toNat)).take l'.size).length = l'.size := by
+          simp only [List.length_take, List.length_drop]; omega
+        rcases fpWO_mono mem l' _ x hx (P' := fun i => P (posOf ls v.toNat + i)) with hO | hW'
+        · exact hargs.2.2 x ((hps.2 ws (by rw [hwl]; rfl)).1 mem P x hO) (hob x hob')
+        · rw [ownW_iff l' _ _ x (by omega)] at hW'
+          obtain ⟨j, e, ⟨hP', hnown⟩, hat, -⟩ := hW'
+          have hj := ownAt_lt l' _ j e hat
+          obtain ⟨e', he', hle⟩ := hP'
+          exact hnown ⟨posOf ls v.toNat + j, e', range_slice_get _ _ _ _ hj (by omega), he', hle⟩
+    obtain ⟨s₁, ws', ⟨n, hn⟩, hm, htop, hrep', hout'⟩ := hS' fr { mem := mem, loc := L.Locals.init ws }
+      (hctx.mono fun _ _ => trivial) (hown.mono W₀ R C fun _ _ => trivial) hfree
+    refine ⟨n, s₁.mem, ws', ?_, hm.mono hob, htop, hrep',
+      OutW.weaken (OutW.sub hout' (outP_of_covers hcov')) (fun y hy => Or.inl (hob y hy)) (Nat.le_refl _)⟩
+    have hinv : (L.invoke prog (L.exec prog n) name ws).run { mem := mem, loc := L.Locals.init [] } =
+        .ok ((L.Sig.ret ws').retVal, { mem := s₁.mem, loc := L.Locals.init [] }) := by
+      unfold L.invoke
+      exact L.run_bind_of (lookupFn_of prog name _ hlook _) (callFn_of (L.exec prog n) _ _ mem (L.Locals.init []) _ s₁ hn)
+    unfold L.run
+    rw [hinv]
+    simp only [Except.map, L.Sig.retVal, L.Sig.retOr]
 
 /-! ## The crate -/
 
@@ -175,36 +307,38 @@ noncomputable def Inst.model (I : Inst (F := F) (G := G) W₀) :
     Env N (W₀.instW I.R I.C).env I.Γ → Result (I.τ.denote (W₀.instW I.R I.C).env) :=
   fun xs => I.e.denote xs
 
-/-- An instance compiled into the program: its IR (with the standard comparisons), its L
-function at its name, the layout of its result -/
-def InstOK (I : Inst (F := F) (G := G) W₀) : Prop :=
+/-- An instance compiled into the program with the summaries `summ`: its IR (with the
+standard comparisons), its L function at its name, the layout of its result -/
+def InstOK (summ : Summs) (I : Inst (F := F) (G := G) W₀) : Prop :=
   ∃ (s : Stmt N F G (W₀.instW I.R I.C).env I.Γ (.result I.τ)) (fd : L.FunDecl)
-    (insts : List (String × List (Ty N) × List CArg)) (l : Layout),
-    compile I.e = .ok s ∧ s.std ∧ compileFn (subst I.R I.C) (substCArg I.C) s = .ok (fd, insts) ∧
+    (insts : List (String × List (Ty N) × List CArg)) (out : Out) (l : Layout),
+    compile I.e = .ok s ∧ s.std ∧ compileFn summ I.name (subst I.R I.C) (substCArg I.C) s = .ok (fd, insts, out) ∧
     prog.lookup I.name = some fd ∧ layoutAt (layoutF (maxDepth - 1)) (subst I.R I.C I.τ) = .ok l
 
-/-- The callees of the IR of an instance are correct -/
-def Inst.callees (I : Inst (F := F) (G := G) W₀) : Prop :=
-  ∀ s, compile I.e = .ok s → s.callees W₀ I.R I.C prog
+/-- The callees of the IR of an instance are correct at their summaries -/
+def Inst.callees (summ : Summs) (I : Inst (F := F) (G := G) W₀) : Prop :=
+  ∀ s, compile I.e = .ok s → s.callees W₀ I.R I.C prog summ
 
 include hplat hW hal in
 /-- The crate theorem: the instances of a program in an order where the callees of each
 precede it are all correct, provided the callees of each follow from the correctness of
 the earlier instances (`hcal`: the models of the call sites are the denotations of the
 instances called, by the denotation theorems of the crate) -/
-theorem crate_correct (hdiv : DivOK prog) (insts : List (Inst (F := F) (G := G) W₀))
-    (hok : ∀ I ∈ insts, InstOK W₀ prog I)
+theorem crate_correct (hdiv : DivOK prog) (summ : Summs) (insts : List (Inst (F := F) (G := G) W₀))
+    (hok : ∀ I ∈ insts, InstOK W₀ prog summ I)
     (hcal : ∀ (i : Nat) (hi : i < insts.length),
-      (∀ (j : Nat) (hj : j < i), CalleeOKR W₀ insts[j].R insts[j].C prog insts[j].name insts[j].model) →
-      insts[i].callees W₀ prog) :
-    ∀ (i : Nat) (hi : i < insts.length), CalleeOKR W₀ insts[i].R insts[i].C prog insts[i].name insts[i].model := by
+      (∀ (j : Nat) (hj : j < i),
+        CalleeOKR W₀ insts[j].R insts[j].C prog insts[j].name (summ insts[j].name) insts[j].model) →
+      insts[i].callees W₀ prog summ) :
+    ∀ (i : Nat) (hi : i < insts.length),
+      CalleeOKR W₀ insts[i].R insts[i].C prog insts[i].name (summ insts[i].name) insts[i].model := by
   intro i
   induction i using Nat.strongRecOn with
   | ind i ih =>
     intro hi
-    obtain ⟨s, fd, calls, l, hc, hstd, hfn, hlook, hl⟩ := hok insts[i] (List.getElem_mem hi)
-    exact fn_correct W₀ _ _ prog hW hal hplat hdiv insts[i].e s hc hstd
-      (hcal i hi (fun j hj => ih j hj (by omega)) s hc) fd calls hfn insts[i].name hlook l hl
+    obtain ⟨s, fd, calls, out, l, hc, hstd, hfn, hlook, hl⟩ := hok insts[i] (List.getElem_mem hi)
+    exact fn_correct W₀ _ _ prog hW hal hplat hdiv summ insts[i].e s hc hstd
+      (hcal i hi (fun j hj => ih j hj (by omega)) s hc) fd calls out insts[i].name hfn hlook l hl
 
 end
 

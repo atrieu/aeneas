@@ -2554,3 +2554,137 @@ which generalizes the indices into heterogeneous equalities.
 **Next.** G4 (calls: parameters consumed, results owned, `let (a, b) ← f x` through the
 tuple patterns) and G5 (loop states owned across iterations, where the 12 setter stores of
 dalek are).
+
+### L.5d G4 Calls: the design (2026-12-12)
+
+**Summaries.** Each instance has a summary (`Summ`): the parameters it consumes (by index,
+arrays: blocks it may write, and return in its result) and the owned positions of its
+result (`Out`). The compiler takes a table of them by instance name (`Summs`), a parameter
+of `stmt` and `compileFn`; the crate theorem holds for any table the compiler accepts. The
+callee contract (`CalleeOKR … sm impl`): from arguments whose consumed positions hold blocks
+below the top, pairwise disjoint, avoided by the residual footprints of all the arguments
+(`ArgsOwned`), the run writes below the initial top only in those blocks (`MemExtW`), its
+result represents the model at the frame (`RepF fr`) and owns the positions of the summary,
+in consumed or fresh blocks (`OutW`, `OutOK` with the provenance as a parameter).
+
+**Stages.**
+- *G4.1, owned results.* The out of a call is the callee's `owned`; `compileFn` checks the
+  body's out covers its own summary; summaries computed callees first (the call graph,
+  the recursive instances empty). Consumed parameters not yet (a summary with any is
+  refused). Dalek: the 7 stores into call results.
+- *G4.2, consumed parameters.* The body compiled with the consumed parameters' locals
+  owned (the locals of the parameters are the argument words); at a call, the argument of
+  a consumed parameter transferred when it is a variable whose local holds an owned block
+  covering it, read by no other argument nor after the call, else copied into a fresh
+  block; the other arguments at the frame of the transferred blocks (the arguments run one
+  by one, each at its frame, `RunsTo.det`).
+- *G4.3, the summaries on dalek.* A parameter consumed when its body stores into it in
+  place or transfers it (the body compiled with it owned differs); measured on dalek.
+
+### L.5d G4.1 Calls owning their results (2026-12-12)
+
+**Summaries** (`CompileL.lean`). `Summ`: the consumed parameters (indices; none yet) and the
+owned positions of the result. `stmt`, `branches` and `compileFn` take the table `summ`
+(`Summs`, by instance name); the value of a crate call owns the positions of its callee's
+summary (`callOut`, which refuses a callee consuming parameters), as does a global's;
+`compileFn summ name` refuses a summary with consumed parameters and checks that the body's
+owned positions cover the summary's (`outCovers`), returning them. `compileCrate` compiles
+the instances once with empty summaries (the instances and the call graph), then again
+callees first (a depth-first order of the call graph), each with the summaries of its
+callees, its own set to its body's owned positions (the recursive instances keep empty
+ones); the program is the second compilation.
+
+**The contract** (`CompileLExpr.lean`, `CompileLFoot.lean`). `CalleeOKR … name sm impl`: from
+arguments whose consumed positions (`consumedPos`: the words of the array parameters
+consumed) are owned (`ArgsOwned`: blocks below the top, pairwise disjoint, avoided by the
+residual footprint of the arguments' tuple), the run writes below the old top only in those
+blocks, and the result owns the summary's positions (`OutW`: `OutOK` with the provenance as
+a parameter, `OutOK own s₀ = OutW (OwnBlock own s₀) (top s₀.mem)`; `outP`, `OutW.sub`,
+`OutW.weaken` moved here). `Stmt.callees … summ` states the contract at the summary of each
+callee.
+
+**Proofs.** `ExprRes.callR` gives the owned positions of the call's value in fresh blocks
+(a callee consuming nothing: `ArgsOwned` is trivial, its write set empty); `StmtResO.ofRun`
+takes a run with owned positions to the destination; the call and global cases use them.
+`stmt_correctO`, the statement theorem of a body (no owned local) with its owned positions;
+`fn_correct summ … name` concludes `CalleeOKR … (summ name)` (the covered positions,
+`outP_of_covers`); `crate_correct` holds for any table. The modinv example and the tests
+follow the new signatures.
+
+**Validation.** `Aeneas` builds, no `sorry`, the axioms unchanged. Dalek: 224 of the 331 stores
+in place (218 before), 107 copies (113), 261 allocations (267): in `FieldElement2625::reduce`,
+`FieldElement51::to_bytes` and the four `MontgomeryPoint::to_edwards`, a store into the result
+of a call, which its callee owns, is now in place. `Tests/L.lean`: a callee storing into its parameter by copy
+(`arr_mk`, its result owning the copy, checked by `compileFn`; a larger summary refused)
+and its caller updating the result in place with the summary, by copy without.
+`tests/lean` builds (4,068 jobs), the modinv example with the new `fn_correct`.
+
+**Next.** G4.2, the consumed parameters.
+
+### L.5d G4.2 Consumed parameters (2026-12-12)
+
+**The compiler** (`CompileL.lean`). A summary may consume parameters (by index): the arrays
+of elements without blocks among them (`consumedArgs`: index, position of the parameter's
+word in the arguments, `posOf`, and extent of its block), whose positions (`consumedPos`)
+are owned in the body, the locals of the parameters being the words of the arguments
+(`compileFn` compiles the body with them owned). At a call of a crate function, the
+arguments are compiled as before, then each consumed one passed (`passArgs`): transferred
+when it is a variable read once among the arguments, whose local holds an owned block
+covering the extent, read by no other argument (`IExprs.fvsExcept`) nor after the call (it
+is not live: the store-in-place rule of G3), else copied into a fresh block (`allocTo`,
+`copyBlock`) whose offset replaces the argument. `callOut` no longer refuses consumption.
+
+**The contract** (`CompileLExpr.lean`). `CalleeOKR … name sm impl`: from arguments whose
+consumed positions are owned (`ArgsOwned` at `outP (consumedPos ls sm.consumed)`), the run
+writes below the old top only into the consumed blocks (`MemExtW` at their `ownW`), and the
+result owns the summary's positions in consumed or fresh blocks (`OutW (ownW …) (top m)`).
+
+**Proofs** (`CompileLInPlace.lean`, `CompileLCrate.lean`). The arguments run one by one,
+each at its frame (`exprs_mask`: those outside a mask `T` also at the frame `G` of the
+transferred blocks, the run unique by `RunsTo.det`), so that the argument words of the
+transferred blocks are owned and avoided by the residual footprints of the others; the
+copies (`passArgs_eq`: `passArgs` is `copyArgs` of the arguments not transferred) run with
+`copyArgs_run` (an invariant `CopyInv`: fresh blocks above the old top, pairwise disjoint,
+with the words of the arguments), and the environment still holds at the extended memory
+(`RepEnvF_copies`, `RepF_copy_block`). `ArgsOwned` of the arguments follows (the positions of
+the consumed words, `RepEnvF_at`, `layoutAt_block_inv`); the callee's writes are in the
+transferred blocks, which no live variable reads, or in the copies; its value owns the
+positions of its summary (`crate_call_caseO`). `fn_correct` starts the body with the
+consumed positions owned (`OwnInv` from `ArgsOwned`, the parameters' locals by `PosSub_at`)
+and concludes `CalleeOKR` at the summary.
+
+**Validation.** `Tests/L.lean`: `arr_mk` consuming its parameter stores into it in place;
+a caller reading its array after the call copies it (the copy moves from the callee to the
+caller), a caller whose array is dead after the call transfers it (no copy at all).
+`Aeneas` builds, no `sorry`, the axioms unchanged; `tests/lean` builds (4,068 jobs). With
+`compileCrate` still consuming nothing, dalek's program is unchanged.
+
+### L.5d G4.3 The summaries on dalek (2026-12-12)
+
+**Inference** (`CompileL.lean`, `compileCrate`). Callees first, each instance not recursive
+tries its candidate parameters (the arrays of elements without blocks, `consumedArgs`), one
+at a time: a parameter is consumed when the instance compiled with it consumed has fewer
+block copies (`copiesIn`, static) and the instance and its direct callers together, each
+compiled with the candidate summary (its owned positions computed with it), have no more.
+The first version kept every parameter saving a copy in the body: on dalek 30 instances
+consumed, but the consumption climbed the call chains (`FieldElement51::square` consumed its
+`self` to transfer it to `square_limbs`), and callers reading their arrays after the calls
+copied them at each call site, so 142 copies instead of 107 (the same at run time, more
+code); the callers' copies in the cost fix it. `#deep_l` lists the consumed parameters as
+comments of the text.
+
+**Dalek.** 15 instances consume a parameter: `FieldElement51::reduce` and `to_bytes`,
+`FieldElement2625::reduce_carry`, and 12 loop bodies with their loop states. Of the 32 call
+sites of these, 19 transfer their block (the 8 calls of `to_bytes`, 10 of the 11 of
+`reduce_carry`, `to_bytes` to `reduce`) and 13 copy (the 12 loop states, the loop functions
+not owning their states, and one in `FieldElement2625::reduce`). 239 of the 331 stores in
+place (224), 105 copies (107: 92 at stores, 13 at calls), 259 allocations (261); at run time
+the transferring calls save the copies `reduce_carry` (two) and `reduce` did, and the loop
+bodies copy at the call instead of in the body, once per iteration as before (G5, owning the
+loop states across iterations, transfers them). `#deep_l` takes 7 min 15 s with the build
+(6 min 25 s before). `Tests/L.lean`: `compileCrate` on `arr_mk` and a caller transferring
+its array infers the summary (consumed `[0]`, owned `[(0, 4)]`) and the program runs with no
+copy. `Aeneas` builds, no `sorry`, the axioms unchanged; `tests/lean` builds.
+
+**Next.** G5, the loop states owned across iterations (the loop function transfers its state
+to a body consuming it: the 12 copies at calls, the stores into loop states).

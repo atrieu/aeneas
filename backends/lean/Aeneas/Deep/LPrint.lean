@@ -42,7 +42,8 @@ variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [Repr N] 
   [DecidableEq N]
 
 /-- Compile the crate and print it; the report lists the functions not compiled and the
-recursive instances (outside the correctness theorem of phase L), and the stores the
+recursive instances (outside the correctness theorem of phase L), the parameters each instance
+consumes (its summary, phase L.5d G4), and the stores the
 analysis of phase L.5 would do in place (`CompileLOwn`: a summary per configuration in the
 notes, the decisions of each instance with consumed parameters, calls and loop states as
 comments of the text) -/
@@ -51,9 +52,11 @@ def program (fns : List (AnyDeep N F G)) : Report :=
   let failures := o.failures.map (s!"# " ++ ·) ++
     o.recursive.map (s!"# {·}: recursive (outside the theorem of phase L)") ++
     (if roundTrip o.prog then [] else ["# the text does not parse back to the program"])
+  let consumed := o.summaries.filterMap fun (n, sm) =>
+    if sm.consumed.isEmpty then none else some s!"# {n}: consumes its parameters {sm.consumed}"
   let (notes, stores) := CompileLOwn.report fns o.insts
   let stores := stores.map (s!"# stores: " ++ ·)
-  let text := serProg o.prog ++ "\n" ++ "\n".intercalate (failures ++ notes.map (s!"# " ++ ·) ++ stores) ++ "\n"
+  let text := serProg o.prog ++ "\n" ++ "\n".intercalate (failures ++ consumed ++ notes.map (s!"# " ++ ·) ++ stores) ++ "\n"
   { text, printed := o.prog.length - 3, total := o.prog.length - 3 + o.failures.length,
     failures := failures.toArray, notes := notes.toArray }
 

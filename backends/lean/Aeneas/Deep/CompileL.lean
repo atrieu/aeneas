@@ -1029,6 +1029,20 @@ abbrev Own := List (Nat × Nat)
 blocks (when the layout has one there, within the extent) the value owns -/
 abbrev Out := List (Nat × Nat)
 
+/-- The summary of a function (phase L.5d G4): the parameters it consumes (by index: arrays
+whose blocks it may write and return) and the owned positions of its result -/
+structure Summ where
+  consumed : List Nat := []
+  owned : Out := []
+  deriving Inhabited, Repr
+
+/-- The summaries of the instances, by name -/
+abbrev Summs := String → Summ
+
+/-- Every position of `sub` is one of `out`, with an extent at least as large -/
+def outCovers (out sub : Out) : Bool :=
+  sub.all fun p => out.any fun q => q.1 == p.1 && p.2 ≤ q.2
+
 /-! ### The stores in place (phase L.5c) -/
 
 mutual
@@ -1058,6 +1072,23 @@ mutual
     | [] => true
     | ls :: vs => noBlockLs ls && noBlockLss vs
 end
+
+/-- The consumed parameters (phase L.5d G4.2), at the layouts `ls` of the parameters: those
+of `consumed` which are arrays of elements without blocks, each with the position of its
+word in the words of the arguments and the extent of its block -/
+def consumedArgs (ls : List Layout) (consumed : List Nat) : List (Nat × Nat × Nat) :=
+  (List.range ls.length).filterMap fun i =>
+    if consumed.contains i then
+      match (ls[i]? : Option Layout) with
+      | some (.block le n) => if noBlockL le then some (i, ((ls.take i).map Layout.size).sum, n * le.size) else none
+      | _ => none
+    else none
+
+/-- The positions in the words of the arguments of the consumed parameters, with the extents
+of their blocks -/
+def consumedPos (ls : List Layout) (consumed : List Nat) : Out :=
+  (consumedArgs ls consumed).map fun p => (p.2.1, p.2.2)
+
 
 /-- The locals of the variables `xs` -/
 def ctxLocals (ctx : Ctx) (xs : List Nat) : List Nat := xs.flatMap fun i => ctx[i]?.getD []
@@ -1236,6 +1267,49 @@ def letValue {Γ : List (Ty N)} {α : Ty N} (st : St N) (own : Own) (ctx : Ctx) 
     let v ← expr st ctx e
     pure (v, valOut st.resolve own e v.vals)
 
+/-- The owned positions of the value of a call: a fresh block (a store by copy), or the
+owned positions of the summary of the callee (phase L.5d G4) -/
+def callOut (summ : Summs) (st : St N) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N) :
+    E Out :=
+  match f with
+  | .crate fn => pure (summ (funName (ctorName fn) (targs.map st.resolve) (cargs.map st.resolveC))).owned
+  | .prim _ => pure (copyOut st.resolve f τ)
+
+/-- The variables the arguments other than the `i`-th read -/
+def _root_.Aeneas.Deep.IR.IExprs.fvsExcept {Γ tys : List (Ty N)} : IExprs N F G σ Γ tys → Nat → List Nat
+  | .nil, _ => []
+  | .cons _ es, 0 => es.fvs
+  | .cons e es, i + 1 => e.fvs ++ es.fvsExcept i
+
+/-- The argument `i`, whose word `j` in the words `vals` of the arguments is the offset of the
+block of `e` words of a consumed parameter, is transferred (phase L.5d G4.2): the word is a
+local holding an owned block covering it, once among the words, read by no other argument -/
+def transferable {Γ tys : List (Ty N)} (own : Own) (ctx : Ctx) (args : IExprs N F G σ Γ tys) (vals : List L.Expr)
+    (i j e : Nat) : Bool :=
+  match vals[j]? with
+  | some (.var la) => vals.count (.var la) == 1 && (own.any fun p => p.1 == la && e ≤ p.2) &&
+      !(ctxLocals ctx (args.fvsExcept i)).contains la
+  | _ => false
+
+/-- The arguments of a call passed to its consumed parameters `cs` (index, position, extent):
+transferred, or copied into a fresh block (the decisions on the words `vals` of the arguments) -/
+def passArgs {Γ tys : List (Ty N)} (own : Own) (ctx : Ctx) (args : IExprs N F G σ Γ tys) (vals : List L.Expr) :
+    List (Nat × Nat × Nat) → Val N → Val N
+  | [], as => as
+  | (i, j, e) :: cs, as =>
+    if transferable own ctx args vals i j e then passArgs own ctx args vals cs as
+    else
+      let (sa, o, st) := allocTo as.st (word e)
+      let as' : Val N := { stmts := as.stmts ++ sa ++ [copyBlock (.var o) (as.vals.getD j (word 0)) (word e)],
+                           vals := as.vals.set j (.var o), st := st }
+      passArgs own ctx args vals cs as'
+
+omit [FunNames F N] in
+theorem callOut_prim (summ : Summs) (st : St N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N) :
+    callOut summ st (.prim p : FunRef F) targs cargs τ = .ok (copyOut st.resolve (.prim p : FunRef F) τ) := rfl
+
+variable (summ : Summs)
+
 mutual
   /-- The statements of a statement of the IR, its value going to `d`, and the owned
   positions of its value; `own`, the owned blocks of the context not read after the
@@ -1282,16 +1356,23 @@ mutual
         pure (v.stmts ++ yield d v.vals, v.st, [(0, ext)])
       | none => do
         checkSig st f targs cargs inputs (.result τ)
-        let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
-        let v ← call (← exprs st ctx args) f targs cargs τ
-        pure (v.stmts ++ yield d v.vals, v.st, copyOut st.resolve f τ)
+        let lsIn ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
+        let o ← callOut summ st f targs cargs τ
+        let as ← exprs st ctx args
+        -- the arguments of the consumed parameters: transferred or copied (phase L.5d G4.2)
+        let as := match f with
+          | .crate fn => passArgs own ctx args as.vals (consumedArgs lsIn
+              (summ (funName (ctorName fn) (targs.map st.resolve) (cargs.map st.resolveC))).consumed) as
+          | .prim _ => as
+        let v ← call as f targs cargs τ
+        pure (v.stmts ++ yield d v.vals, v.st, o)
     | .global g targs cargs τ _ => do
       let n ← slots st.resolve τ
       let (targs', cargs') := resolveArgs st targs cargs
       checkTy st (.result τ) (subst targs' cargs' (GlobalNames.ty (N := N) g))
       let (name, st) := crateInst st (ctorName g) targs cargs
       let (ss, ls, st) := callTo st name n []
-      pure (ss ++ yield d (vars ls), st, [])
+      pure (ss ++ yield d (vars ls), st, (summ name).owned)
     | .scalarBinop op ty a b =>
       if wide ty then do
         check64 (shiftRhs op)
@@ -1387,18 +1468,21 @@ end
 
 /-- The context of the parameters of a function: the first locals, the slots of each
 parameter in order; and their number -/
-def paramCtx (resolve : Ty N → Ty N) (Γ : List (Ty N)) : E (Ctx × Nat) := do
+def paramCtx (resolve : Ty N → Ty N) (Γ : List (Ty N)) : E (Ctx × Nat × List Layout) := do
   let ls ← mapE (fun τ => do
     if !τ.plainB then throw s!"the parameter type {reprStr τ} is not plain"
     layout resolve τ) Γ
-  pure (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size), Layout.sizes ls)
+  pure (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size), Layout.sizes ls, ls)
 
-/-- The L function of a compiled body, and the instances it calls -/
-def compileFn (resolve : Ty N → Ty N) (resolveC : CArg → CArg) {Γ : List (Ty N)} {τ : Ty N}
-    (s : Stmt N F G σ Γ τ) : E (L.FunDecl × List (String × List (Ty N) × List CArg)) := do
-  let (ctx, np) ← paramCtx resolve Γ
-  let (body, st, _) ← stmt { next := np, resolve, resolveC } ctx [] .ret s
-  pure ({ nparams := np, nlocals := st.next, body := seqOf body }, st.insts)
+/-- The L function of a compiled body (the instance `name`, whose summary it checks), the
+instances it calls, and the owned positions of its result -/
+def compileFn (name : String) (resolve : Ty N → Ty N) (resolveC : CArg → CArg) {Γ : List (Ty N)} {τ : Ty N}
+    (s : Stmt N F G σ Γ τ) : E (L.FunDecl × List (String × List (Ty N) × List CArg) × Out) := do
+  let (ctx, np, ls) ← paramCtx resolve Γ
+  -- the consumed parameters, owned (their locals are the words of the arguments)
+  let (body, st, out) ← stmt summ { next := np, resolve, resolveC } ctx (consumedPos ls (summ name).consumed) .ret s
+  if !outCovers out (summ name).owned then throw "the owned positions of the summary"
+  pure ({ nparams := np, nlocals := st.next, body := seqOf body }, st.insts, out)
 
 end
 
@@ -1442,6 +1526,16 @@ structure Outcome (N : Type) where
   recursive : List String
   /-- The instances compiled (name, base name, arguments), in the order of `prog` -/
   insts : List (String × String × List (Ty N) × List CArg) := []
+  /-- The summaries the program was compiled with (phase L.5d G4), the others empty -/
+  summaries : List (String × Summ) := []
+
+/-- The block copies of a body (static count) -/
+def copiesIn : L.Stmt → Nat
+  | .seq s t => copiesIn s + copiesIn t
+  | .ite _ s t => copiesIn s + copiesIn t
+  | .while _ s => copiesIn s
+  | .copy64 .. => 1
+  | _ => 0
 
 /-- Compile the functions of a crate: the closed ones, then the instances they reach (a
 worklist, as the C printer) -/
@@ -1471,9 +1565,9 @@ partial def compileCrate (fns : List (AnyDeep N F G)) : Outcome N := Id.run do
       match compile f.e with
       | .error u => failures := failures ++ [s!"{name}: not compiled ({reprStr u})"]
       | .ok s =>
-        match compileFn resolve resolveC s with
+        match compileFn (fun _ => {}) name resolve resolveC s with
         | .error m => failures := failures ++ [s!"{name}: not compiled to L ({m})"]
-        | .ok (fd, insts) =>
+        | .ok (fd, insts, _) =>
           prog := prog ++ [(name, fd)]
           compiled := compiled ++ [(name, base, targs, cargs)]
           edges := edges ++ [(name, insts.map fun (b, ts, cs) => funName b ts cs)]
@@ -1490,8 +1584,68 @@ partial def compileCrate (fns : List (AnyDeep N F G)) : Outcome N := Id.run do
       stack := ((edges.lookup n).getD []) ++ stack
     pure out
   let recursive := (edges.map (·.1)).filter fun n => (reach n).contains n
-  pure { prog := prog ++ [("__udiv64", udiv), ("__urem64", urem), ("__alloc", allocFn)], failures, recursive,
-         insts := compiled }
+  -- the summaries (phase L.5d G4), callees first: each instance compiled with the summaries of
+  -- its callees, the recursive ones empty; its consumed parameters the arrays whose ownership
+  -- saves a copy in its body without adding copies to it and its callers together (a caller
+  -- which cannot transfer its argument copies it), and the owned positions of its result
+  let mut order : List String := []
+  let mut visited : List String := []
+  for (root, _) in edges do
+    let mut stack : List (String × Bool) := [(root, false)]
+    while !stack.isEmpty do
+      let (n, post) := stack.head!
+      stack := stack.tail
+      if post then
+        order := order ++ [n]
+        continue
+      if visited.contains n then continue
+      visited := n :: visited
+      stack := ((edges.lookup n).getD []).map (·, false) ++ (n, true) :: stack
+  -- the copies in the body of an instance compiled with the summaries `summ`
+  let copiesOf (summ : Summs) (name : String) : Nat := Id.run do
+    let some (base, targs, cargs) := compiled.lookup name | pure 0
+    let some f := fns.find? (·.name == base) | pure 0
+    let .ok s := compile f.e | pure 0
+    let .ok (fd, _, _) := compileFn summ name (subst targs cargs) (substCArg cargs) s | pure 0
+    pure (copiesIn fd.body)
+  let mut table : List (String × Summ) := []
+  let mut bodies : List (String × L.FunDecl) := []
+  for name in order do
+    let some (base, targs, cargs) := compiled.lookup name | continue
+    let some f := fns.find? (·.name == base) | continue
+    match compile f.e with
+    | .error _ => continue
+    | .ok s =>
+      let resolve := subst targs cargs
+      let resolveC := substCArg cargs
+      let summAt (sm : Summ) : Summs := fun n => if n == name then sm else (table.lookup n).getD {}
+      let summOf (c : List Nat) : Summ :=
+        match compileFn (summAt { consumed := c }) name resolve resolveC s with
+        | .ok (_, _, out) => { consumed := c, owned := out }
+        | .error _ => { consumed := c }
+      let callers := (edges.filter fun e => e.1 != name && e.2.contains name).map (·.1)
+      -- the copies of the instance and of its callers, with the consumed parameters `c`
+      let cost (c : List Nat) : Nat × Nat :=
+        let summ := summAt (summOf c)
+        (copiesOf summ name, (callers.map (copiesOf summ)).sum)
+      let mut kept : List Nat := []
+      if !recursive.contains name then
+        let cands := match paramCtx resolve f.Γ with
+          | .ok (_, _, ls) => consumedArgs ls (List.range ls.length)
+          | .error _ => []
+        if !cands.isEmpty then
+          let (own₀, callers₀) := cost []
+          for (i, _, _) in cands do
+            let (own₁, callers₁) := cost [i]
+            if own₁ < own₀ && own₁ + callers₁ ≤ own₀ + callers₀ then kept := kept ++ [i]
+      match compileFn (summAt { consumed := kept }) name resolve resolveC s with
+      | .error m => failures := failures ++ [s!"{name}: not compiled to L with the summaries ({m})"]
+      | .ok (fd, _, out) =>
+        bodies := (name, fd) :: bodies
+        if !recursive.contains name then table := (name, { consumed := kept, owned := out }) :: table
+  let prog' := prog.map fun (name, fd) => (name, (bodies.lookup name).getD fd)
+  pure { prog := prog' ++ [("__udiv64", udiv), ("__urem64", urem), ("__alloc", allocFn)], failures, recursive,
+         insts := compiled, summaries := table }
 
 end
 

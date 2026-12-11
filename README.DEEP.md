@@ -110,10 +110,13 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   `Array.update` on an array (of any element) the function owns (a fresh array, a copy, the
   result of a store, a value moved out of variables, through tuple patterns, or owned by
   every branch) and does not read after, and the setter of a borrow of an owned array of
-  elements without blocks (`let (x, back) ← index_mut a i; let a' := back v`). On dalek,
-  218 of the 331 stores (485 allocations down to 266). The analysis of
-  `#deep_l` (`CompileLOwn.lean`) reports what the next steps would add: 306 stores with
-  consumed parameters and loop states owned across iterations.
+  elements without blocks (`let (x, back) ← index_mut a i; let a' := back v`). Across calls
+  (phase L.5d G4), each instance has a summary, inferred callees first: the array
+  parameters it consumes (stores into in place; its callers transfer a dead owned array and
+  copy the others) and the positions of its result it owns. On dalek, 239 of the 331 stores
+  in place, 105 copies (13 at calls, 12 of them of loop states), 485 allocations down to
+  259. The analysis of `#deep_l` (`CompileLOwn.lean`) reports what the next step would add
+  (306 stores with consumed parameters and loop states owned across iterations).
 
 ## What the C looks like
 

@@ -32,8 +32,18 @@ def compileTo {Γ : List (Ty TypeName)} {τ : Ty TypeName} (name : String)
   match compile e with
   | .error _ => none
   | .ok s =>
-    match compileFn id id s with
-    | .ok (fd, _) => some (name, fd)
+    match compileFn (fun _ => {}) name id id s with
+    | .ok (fd, _, _) => some (name, fd)
+    | .error _ => none
+
+/-- The same, with summaries of the callees (phase L.5d G4) -/
+def compileToS {Γ : List (Ty TypeName)} {τ : Ty TypeName} (summ : Summs) (name : String)
+    (e : Expr TypeName FunName GlobalName ⟨[], []⟩ Γ τ) : Option (String × _root_.L.FunDecl) :=
+  match compile e with
+  | .error _ => none
+  | .ok s =>
+    match compileFn summ name id id s with
+    | .ok (fd, _, _) => some (name, fd)
     | .error _ => none
 
 def fns : List (Option (String × _root_.L.FunDecl)) := [
@@ -463,6 +473,97 @@ def runO (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word �
 -- `a` read after the store: the setter copies
 #guard runO "borrow_set_live" [5] == some ([4, 0], [5, 5, 5, 5, 5, 7, 5, 5])
 
+/-! ## Calls whose results own their blocks (phase L.5d G4.1)
+
+The summary of a callee gives the owned positions of its result; the compiler checks them
+on the callee's body (`compileFn`) and gives them to the value of the call. -/
+
+/-- A store into a parameter, by copy: the result owns its (fresh) block -/
+def arr_mk.deep : Deep [Arr4] (.result Arr4) :=
+  update4L .zero 1 (by decide) 9 (by decide)
+
+/-- A call whose result owns its block (the callee's summary): the update after it stores in
+place, and the array passed is intact -/
+def use_arr_mk.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.bind (.call (.crate FunName.arr_mk) [] [] [Arr4] (.result Arr4) rfl rfl (.cons (.var .zero) .nil)) .var
+      -- b=0, a=1, x=2
+      (.bind (update4L .zero 0 (by decide) 7 (by decide)) .var
+        -- c=0, b=1, a=2, x=3
+        (.ok (.tuple (.cons (.var .zero) (.cons (.var (.succ (.succ .zero))) .nil))))))
+
+def summG4 : Summs := fun n => if n == "arr_mk" then { owned := [(0, 4)] } else {}
+
+def fnsG4 (summ : Summs) : List (Option (String × _root_.L.FunDecl)) := [
+  compileToS summ "arr_mk" arr_mk.deep,
+  compileToS summ "use_arr_mk" use_arr_mk.deep]
+
+#guard (fnsG4 summG4).all (·.isSome)
+-- a summary claiming more than the body owns is refused
+#guard (compileToS (fun _ => { owned := [(0, 4), (1, 4)] }) "arr_mk" arr_mk.deep).isNone
+
+def runG4 (summ : Summs) (f : String) (args : List _root_.L.Word) :
+    Option (List _root_.L.Word × List _root_.L.Word) :=
+  match _root_.L.run ((fnsG4 summ).filterMap id ++ [("__alloc", allocFn)]) 100000 f args (arena []) with
+  | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
+  | .error _ => none
+
+-- with the summary, the result of `arr_mk` (its copy of `a` at 4) is owned: the update stores
+-- into it
+#guard runG4 summG4 "use_arr_mk" [5] == some ([4, 0], [5, 5, 5, 5, 7, 9, 5, 5])
+-- without, a copy
+#guard runG4 (fun _ => {}) "use_arr_mk" [5] == some ([8, 0], [5, 5, 5, 5, 5, 9, 5, 5, 7, 9, 5, 5])
+
+/-! ## Consumed parameters (phase L.5d G4.2)
+
+A callee consuming its array parameter stores into it in place; the caller transfers its
+owned block when the argument is dead after the call, and copies it otherwise. -/
+
+/-- The same callee, consuming its parameter: the store is in place -/
+def summG4c : Summs := fun n => if n == "arr_mk" then { consumed := [0], owned := [(0, 4)] } else {}
+
+/-- The argument dead after the call: transferred -/
+def use_arr_mk2.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.bind (.call (.crate FunName.arr_mk) [] [] [Arr4] (.result Arr4) rfl rfl (.cons (.var .zero) .nil)) .var
+      -- b=0, a=1, x=2
+      (update4L .zero 0 (by decide) 7 (by decide)))
+
+def fnsG4c : List (Option (String × _root_.L.FunDecl)) := [
+  compileToS summG4c "arr_mk" arr_mk.deep,
+  compileToS summG4c "use_arr_mk" use_arr_mk.deep,
+  compileToS summG4c "use_arr_mk2" use_arr_mk2.deep]
+
+#guard fnsG4c.all (·.isSome)
+
+def runG4c (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word × List _root_.L.Word) :=
+  match _root_.L.run (fnsG4c.filterMap id ++ [("__alloc", allocFn)]) 100000 f args (arena []) with
+  | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
+  | .error _ => none
+
+-- `a` read after the call: the caller copies it (at 4), the callee stores into the copy, the
+-- caller's update into the result, both in place
+#guard runG4c "use_arr_mk" [5] == some ([4, 0], [5, 5, 5, 5, 7, 9, 5, 5])
+-- `a` dead after the call: its block is transferred, no copy at all
+#guard runG4c "use_arr_mk2" [5] == some ([0], [7, 9, 5, 5])
+
+/-! ## The summaries of a crate (phase L.5d G4.3)
+
+`compileCrate` infers the summaries, callees first: `arr_mk` consumes its parameter (which
+saves the copy of its update) and owns its result, and its caller transfers its block. -/
+
+def crateG4 : Outcome TypeName := compileCrate [
+  ⟨"use_arr_mk2", 0, 0, ⟨[], []⟩, [U32W], .result Arr4, use_arr_mk2.deep⟩,
+  ⟨"arr_mk", 0, 0, ⟨[], []⟩, [Arr4], .result Arr4, arr_mk.deep⟩]
+
+#guard crateG4.failures.isEmpty
+#guard (crateG4.summaries.lookup "arr_mk").map (fun s => (s.consumed, s.owned)) == some ([0], [(0, 4)])
+#guard (match _root_.L.run crateG4.prog 100000 "use_arr_mk2" [5] (arena []) with
+  | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
+  | .error _ => none) == some ([0], [7, 9, 5, 5])
+
 /-! ## The signature tables of the driver
 
 The driver compiles a crate whose function or global instance is noncomputable (axiomatized
@@ -494,7 +595,7 @@ run_meta do
     checks := checks.push (← mkAppM ``Ty.beq #[t₁, t₂])
   let all ← checks.foldlM (fun acc b => mkAppM ``and #[acc, b]) (mkConst ``true)
   let ok ← unsafe evalExpr' Bool ``Bool all (safety := .unsafe)
-  unless ok && checks.size == 2 * fi.ctors.length + gi.ctors.length && fi.ctors.length == 8 do
+  unless ok && checks.size == 2 * fi.ctors.length + gi.ctors.length && fi.ctors.length == 9 do
     throwError "the signature tables differ from the instances"
 
 end Aeneas.Deep.Tests.L

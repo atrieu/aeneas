@@ -114,13 +114,13 @@ theorem word_u64 (x : U64) : scalarWord (.u .U64) x = UInt64.ofBitVec x.bv := by
 
 theorem inv_mod_l_correct (hplat : System.Platform.numBits = 64) (prog : L.Prog) (hdiv : DivOK prog)
     (hal : AllocOK prog) {s} (hc : Compile.compile inv_mod.deep = .ok s) (hstd : s.std)
-    (hcal : s.callees WEnv.closed [] [] prog)
-    {fd insts} (hfn : compileFn (subst [] []) (substCArg []) s = .ok (fd, insts))
+    (hcal : s.callees WEnv.closed [] [] prog (fun _ => {}))
+    {fd insts out} (hfn : compileFn (fun _ => {}) "inv_mod" (subst [] []) (substCArg []) s = .ok (fd, insts, out))
     (hlook : prog.lookup "inv_mod" = some fd) (a v : U64) (hv : inv_mod a = .ok v) :
     ∃ Nb, ∀ mem : L.Mem, ArenaOK mem → Nb ≤ free mem → ∃ n mem',
       L.run prog n "inv_mod" [UInt64.ofBitVec a.bv] mem = .ok ([UInt64.ofBitVec v.bv], mem') ∧ MemExt mem mem' := by
-  obtain ⟨ls, l, hls, hl, hrun⟩ := fn_correct WEnv.closed [] [] prog closed_mono hal hplat hdiv inv_mod.deep s hc
-    hstd hcal fd insts hfn "inv_mod" hlook .word rfl
+  obtain ⟨ls, l, hls, hl, hrun⟩ := fn_correct WEnv.closed [] [] prog closed_mono hal hplat hdiv (fun _ => {})
+    inv_mod.deep s hc hstd hcal fd insts out "inv_mod" hfn hlook .word rfl
   -- the layouts the compiler found: one word each
   have hl' : l = .word := by
     have : layoutAt (layoutF (maxDepth - 1)) (subst [] [] (Ty.scalar (N := TypeName) (.u .U64))) =
@@ -136,11 +136,13 @@ theorem inv_mod_l_correct (hplat : System.Platform.numBits = 64) (prog : L.Prog)
     show Option.ofResult (inv_mod.deep.denote (a ::ₑ .nil)) = some v
     rw [ofResult_eq_some, ← inv_mod.deep_eq]; exact hv)
   refine ⟨Nb, fun mem hok hfree => ?_⟩
-  obtain ⟨n, mem', ws', hrun', hext, -, hrep⟩ := hNb (fun _ => False) mem [UInt64.ofBitVec a.bv] hok (fun _ h => h.elim)
-    ⟨[UInt64.ofBitVec a.bv], [], (RepF_scalar _ _ _ _ _ _).mpr (by rw [Rep_scalar, word_u64]), rfl, rfl⟩ hfree
+  obtain ⟨n, mem', ws', hrun', hext, -, hrep, -⟩ := hNb (fun _ => False) mem [UInt64.ofBitVec a.bv] hok (fun _ h => h.elim)
+    ⟨[UInt64.ofBitVec a.bv], [], (RepF_scalar _ _ _ _ _ _).mpr (by rw [Rep_scalar, word_u64]), rfl, rfl⟩
+    (ArgsOwned_none outP_nil _ _ _) hfree
   rw [RepF_scalar, Rep_scalar, word_u64] at hrep
   subst hrep
-  exact ⟨n, mem', hrun', hext⟩
+  -- `inv_mod` consumes no parameter: it writes nothing below the old top
+  exact ⟨n, mem', hrun', hext.mono fun _ h => ownW_none outP_nil _ _ _ h⟩
 
 end
 
