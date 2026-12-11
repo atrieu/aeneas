@@ -323,6 +323,48 @@ def alias_update.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
         -- c=0, b=1, a=2, x=3
         (.ok (.tuple (.cons (.var .zero) (.cons (.var (.succ (.succ .zero))) .nil))))))
 
+local notation "Arr2" => Ty.array Arr4 (CArg.lit 2 (by decide))
+
+/-- `[a; 2]`, an array of arrays -/
+def repeat2 {Γ : List (Ty TypeName)} (a : Var TypeName Γ Arr4) : Deep Γ Arr2 :=
+  .call (.prim .arrayRepeat) [Arr4] [.lit 2 (by decide)] [Arr4] Arr2 rfl rfl (.cons (.var a) .nil)
+
+/-- `a.update(i, x)`, an array of arrays -/
+def update2 {Γ : List (Ty TypeName)} (a : Var TypeName Γ Arr2) (i : Nat) (h : i ≤ Std.UScalar.cMax .Usize)
+    (x : Var TypeName Γ Arr4) : Deep Γ (.result Arr2) :=
+  .call (.prim .arrayUpdate) [Arr4] [.lit 2 (by decide)] [Arr2, .scalar (.u .Usize), Arr4] (.result Arr2)
+    rfl rfl (.cons (.var a) (.cons (.uscalarLit .Usize i h) (.cons (.var x) .nil)))
+
+/-- Two updates of an array of arrays: the first a copy (the block of `[r; 2]` is not owned),
+the second in place (the copy owns its block) -/
+def nested_update2.deep : Deep [U32W] (.result Arr2) :=
+  .let_ (repeat4 .zero) .var
+    -- r=0, x=1
+    (.let_ (repeat2 .zero) .var
+      -- a=0, r=1, x=2
+      (.let_ (repeat4 (.succ (.succ .zero))) .var
+        -- s=0, a=1, r=2, x=3
+        (.bind (update2 (.succ .zero) 0 (by decide) .zero) .var
+          -- b=0, s=1, a=2, r=3, x=4
+          (update2 .zero 1 (by decide) (.succ .zero)))))
+
+/-- A rename moves the owned block: the update after it is in place -/
+def move_update.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.let_ (.var .zero) .var
+      -- b=0, a=1, x=2
+      (update4L .zero 0 (by decide) 7 (by decide)))
+
+/-- Both branches store in place into `a`; their value owns the block, the update after too -/
+def branch_update.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.bind (.ite (.eq (.var (.succ .zero)) (.uscalarLit .U32 5 (by decide)))
+        (update4L .zero 0 (by decide) 1 (by decide)) (update4L .zero 1 (by decide) 2 (by decide))) .var
+      -- b=0, a=1, x=2
+      (update4L .zero 2 (by decide) 3 (by decide)))
+
 #guard storesOf {} fresh_set.deep == some (["setter:in-place"], [])
 #guard storesOf {} fresh_set_live.deep == some (["setter:copy(aliased)"], [])
 #guard storesOf {} fresh_update2.deep == some (["arrayUpdate:in-place", "arrayUpdate:in-place"], [])
@@ -340,7 +382,10 @@ def fnsO : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "fresh_update2" fresh_update2.deep,
   compileTo "fill3" fill3.deep,
   compileTo "update_keep" update_keep.deep,
-  compileTo "alias_update" alias_update.deep]
+  compileTo "alias_update" alias_update.deep,
+  compileTo "nested_update2" nested_update2.deep,
+  compileTo "move_update" move_update.deep,
+  compileTo "branch_update" branch_update.deep]
 
 #guard fnsO.all (·.isSome)
 
@@ -360,6 +405,14 @@ def runO (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word �
 -- the array before the update is read after it: a copy
 #guard runO "update_keep" [5] == some ([0, 4], [5, 5, 5, 5, 5, 5, 5, 5])
 #guard runO "alias_update" [5] == some ([4, 0], [5, 5, 5, 5, 5, 5, 5, 5])
+-- an array of arrays (phase L.5d G3.2): `r` at 0, `[r; 2]` at 4, `s` at 6; the first update
+-- copies `[r; 2]` to 10 (`[6, 0]`), the second stores into the copy in place (`[6, 6]`)
+#guard runO "nested_update2" [5] == some ([10], [5, 5, 5, 5, 0, 0, 5, 5, 5, 5, 6, 6])
+-- a rename moves the owned block: the update stores into it
+#guard runO "move_update" [5] == some ([0], [7, 5, 5, 5])
+-- both branches store into the block of `a`, and so does the update after them
+#guard runO "branch_update" [5] == some ([0], [1, 5, 3, 5])
+#guard runO "branch_update" [4] == some ([0], [4, 2, 3, 4])
 
 /-! ## The signature tables of the driver
 

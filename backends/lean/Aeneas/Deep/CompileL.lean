@@ -1020,9 +1020,14 @@ def fieldLocals (ls : List Nat) (off : Nat) : List Nat → List (List Nat)
   | [] => []
   | n :: sizes => (ls.drop off).take n :: fieldLocals ls (off + n) sizes
 
-/-- The owned blocks of a context (phases L.5c, L.5d G3): variables by index, each holding
-an array of scalars in a block which no representation of another live variable reads -/
-abbrev Own := List Nat
+/-- The owned blocks of a context (phases L.5c, L.5d G3): locals, each with the extent of
+the block whose offset it holds, a block which no representation of a live variable reads
+but through the local -/
+abbrev Own := List (Nat × Nat)
+
+/-- The owned positions of a value (phase L.5d G3.2): words, each with an extent, whose
+blocks (when the layout has one there, within the extent) the value owns -/
+abbrev Out := List (Nat × Nat)
 
 /-! ### The stores in place (phase L.5c) -/
 
@@ -1038,46 +1043,140 @@ mutual
     | t :: ts => Ty.flatB t && Tys.flatB ts
 end
 
-/-- An array of scalars -/
-def scalarArray : Ty N → Bool
-  | .array (.scalar _) _ => true
-  | _ => false
+mutual
+  /-- A layout without containers -/
+  def noBlockL : Layout → Bool
+    | .word | .limbs _ => true
+    | .tuple ls => noBlockLs ls
+    | .adt _ vs => noBlockLss vs
+    | .cf a b => noBlockL a && noBlockL b
+    | _ => false
+  def noBlockLs : List Layout → Bool
+    | [] => true
+    | l :: ls => noBlockL l && noBlockLs ls
+  def noBlockLss : List (List Layout) → Bool
+    | [] => true
+    | ls :: vs => noBlockLs ls && noBlockLss vs
+end
 
-/-- The owned block in a context extended by `n` variables -/
-def Own.shift (own : Own) (n : Nat) : Own := own.map (· + n)
+/-- The locals of the variables `xs` -/
+def ctxLocals (ctx : Ctx) (xs : List Nat) : List Nat := xs.flatMap fun i => ctx[i]?.getD []
 
-/-- A call storing in place: `Array.update` on a variable holding an owned block, of an
-array of scalars, the variable read nowhere else in the call -/
-def inPlaceArgs {Γ : List (Ty N)} (own : Own) (f : FunRef F) {inputs : List (Ty N)} (τ : Ty N)
-    (args : IExprs N F G σ Γ inputs) : Bool :=
+/-- The owned blocks whose locals none of the variables `xs` holds -/
+def Own.unread (own : Own) (ctx : Ctx) (xs : List Nat) : Own :=
+  own.filter fun p => !(ctxLocals ctx xs).contains p.1
+
+/-- A call storing in place: `Array.update` on a variable whose local holds an owned block
+covering the array, the local read nowhere else in the call; the extent of the block of
+the array -/
+def inPlaceArgs {Γ : List (Ty N)} (resolve : Ty N → Ty N) (own : Own) (ctx : Ctx) (f : FunRef F)
+    {inputs : List (Ty N)} (τ : Ty N) (args : IExprs N F G σ Γ inputs) : Option Nat :=
   match f, args with
   | .prim .arrayUpdate, .cons (τ := τ₁) (.var a) rest =>
-    own.contains a.toNat && !rest.fvs.contains a.toNat && Ty.beq τ₁ τ && scalarArray τ
-  | _, _ => false
+    match ctx[a.toNat]?, layout resolve τ with
+    | some [la], .ok (.block le n) =>
+      if (own.any fun p => p.1 == la && n * le.size ≤ p.2) && !(ctxLocals ctx rest.fvs).contains la &&
+        Ty.beq τ₁ τ then some (n * le.size) else none
+    | _, _ => none
+  | _, _ => none
 
-theorem inPlaceArgs_nil {Γ : List (Ty N)} (f : FunRef F) {inputs : List (Ty N)} (τ : Ty N)
-    (args : IExprs N F G σ Γ inputs) : inPlaceArgs [] f τ args = false := by
-  unfold inPlaceArgs; split <;> simp
+@[simp] theorem Own.unread_nil (ctx : Ctx) (xs : List Nat) : Own.unread [] ctx xs = [] := rfl
 
-/-- A statement storing in place -/
-def inPlaceS {Γ : List (Ty N)} {τ : Ty N} (own : Own) : Stmt N F G σ Γ τ → Bool
-  | .call f _ _ _ τ _ _ args => inPlaceArgs own f τ args
-  | _ => false
+theorem inPlaceArgs_nil {Γ : List (Ty N)} (resolve : Ty N → Ty N) (ctx : Ctx) (f : FunRef F)
+    {inputs : List (Ty N)} (τ : Ty N) (args : IExprs N F G σ Γ inputs) : inPlaceArgs resolve [] ctx f τ args = none := by
+  unfold inPlaceArgs; split
+  · split <;> simp
+  · rfl
 
-/-- The variable a statement stores into (`Array.update` on a variable) -/
-def storeVar {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Option Nat
-  | .call (.prim .arrayUpdate) _ _ _ _ _ _ (.cons (.var a) _) => some a.toNat
-  | _ => none
+/-- The owned positions of the value of a call: the fresh block of a store by copy -/
+def copyOut (resolve : Ty N → Ty N) (f : FunRef F) (τ : Ty N) : Out :=
+  match f, layout resolve τ with
+  | .prim .arrayUpdate, .ok (.block le n) => [(0, n * le.size)]
+  | _, _ => []
 
 /-- The variables of a list read by a term, of descriptors without blocks: its value is in
 blocks the run allocates (phase L.5d G3) -/
 def flatVars (Γ : List (Ty N)) (xs : List Nat) : Bool :=
   xs.all fun i => (Γ[i]?.map Ty.flatB).getD false
 
-/-- A statement storing into an array of scalars (`Array.update` on a variable) -/
-def storeS {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Bool
-  | .call (.prim .arrayUpdate) _ _ _ τ _ _ (.cons (.var _) _) => scalarArray τ
-  | _ => false
+/-- A fresh array whose elements have no block: its block is owned -/
+def freshOut : Layout → Out
+  | .block le n => if noBlockL le then [(0, n * le.size)] else []
+  | _ => []
+
+/-- The same, at the layout of a type -/
+def freshOutT (resolve : Ty N → Ty N) (τ : Ty N) : Out :=
+  match layout resolve τ with
+  | .ok l => freshOut l
+  | .error _ => []
+
+mutual
+  /-- The positions of the blocks a value of the layout has whatever its tags (tuples,
+  structures, the container a setter captured), with their extents -/
+  def staticBlocks : Layout → List (Nat × Nat)
+    | .block le n => [(0, n * le.size)]
+    | .tuple ls => staticBlockss ls
+    | .adt false [fs] => staticBlockss fs
+    | .setter lc => staticBlocks lc
+    | .back lb => staticBlocks lb
+    | _ => []
+  def staticBlockss : List Layout → List (Nat × Nat)
+    | [] => []
+    | l :: ls => staticBlocks l ++ (staticBlockss ls).map fun p => (l.size + p.1, p.2)
+end
+
+/-- The owned blocks a binding passes on: those its continuation reads (their locals held
+by its live variables, `live`) and its value does not (`fvs`), all of them when the value has
+no block (its layout `lα`) -/
+def Own.kept (own : Own) (ctx : Ctx) (live fvs : List Nat) (lα : Layout) : Own :=
+  own.filter fun p => (ctxLocals ctx live).contains p.1 && (noBlockL lα || !(ctxLocals ctx fvs).contains p.1)
+
+/-- The owned blocks a variable bound to a value gets: the owned positions of the value
+(`out`) at the blocks its layout `lα` has whatever its tags, at the locals `ls` of the
+variable -/
+def Own.bound (isVar : Bool) (lα : Layout) (ls : List Nat) (out : Out) : Own :=
+  if isVar then (staticBlocks lα).filterMap fun p =>
+    if out.any (fun q => q.1 == p.1 && p.2 ≤ q.2) then (ls[p.1]?).map fun l => (l, p.2) else none
+  else []
+
+/-- The owned blocks of the continuation of a binding -/
+def bindOwn (own : Own) (ctx : Ctx) (live fvs : List Nat) (isVar : Bool) (lα : Layout) (ls : List Nat)
+    (out : Out) : Own :=
+  own.kept ctx live fvs lα ++ Own.bound isVar lα ls out
+
+/-- The owned positions of a value moved out of variables: its words read off a local
+holding an owned block, once -/
+def moveOut (own : Own) (vals : List L.Expr) : Out :=
+  (List.range vals.length).filterMap fun j =>
+    match vals[j]? with
+    | some (L.Expr.var la) =>
+      if vals.count (L.Expr.var la) == 1 then (own.find? (·.1 == la)).map fun p => (j, p.2) else none
+    | _ => none
+
+mutual
+  /-- A term whose value is made of the values of variables: variables, and tuples and
+  `ControlFlow`s of such terms -/
+  def _root_.Aeneas.Deep.IR.IExpr.isMove {Γ : List (Ty N)} {τ : Ty N} : IExpr N F G σ Γ τ → Bool
+    | .var _ => true
+    | .tuple es => es.isMove
+    | .continue_ _ _ e => e.isMove
+    | .break_ _ _ e => e.isMove
+    | _ => false
+  def _root_.Aeneas.Deep.IR.IExprs.isMove {Γ : List (Ty N)} {tys : List (Ty N)} : IExprs N F G σ Γ tys → Bool
+    | .nil => true
+    | .cons e es => e.isMove && es.isMove
+end
+
+/-- The owned positions of the value of a term (of a plain descriptor): moved out of
+variables, or a fresh array -/
+def valOut {Γ : List (Ty N)} {τ : Ty N} (resolve : Ty N → Ty N) (own : Own) (e : IExpr N F G σ Γ τ)
+    (vals : List L.Expr) : Out :=
+  let o := if e.isMove && τ.plainB then moveOut own vals else []
+  if o.isEmpty && flatVars Γ e.fvs && τ.plainB then freshOutT resolve τ else o
+
+/-- The owned positions of the value of either of two statements -/
+def outMerge (o₁ o₂ : Out) : Out :=
+  o₁.filterMap fun p => (o₂.find? (·.1 == p.1)).map fun q => (p.1, min p.2 q.2)
 
 /-- A variable pattern -/
 def _root_.Aeneas.Deep.Pat.isVar {α : Ty N} {Δ : List (Ty N)} : Pat N α Δ → Bool
@@ -1091,88 +1190,69 @@ def primInPlace (as : Val N) (targs : List (Ty N)) (cargs : List CArg) : E (Val 
   | a :: i :: x => pure { stmts := as.stmts ++ storeWords a i k x, vals := [a], st := as.st }
   | _ => throw "the arguments of the update"
 
-/-- The owned block of the bound statement of `let p ← s; k`: the block `s` stores in place
-into, when its variable is not read by `k`; otherwise none -/
-def ownBound {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)} (own : Own) (s : Stmt N F G σ Γ α) (p : Pat N α' Δ)
-    (k : Stmt N F G σ (Δ ++ Γ) τ) : Own :=
-  match storeVar s with
-  | some a => if inPlaceS own s && p.isVar && !(down Δ.length k.fvs).contains a then [a] else []
-  | none => []
-
-/-- The owned blocks after binding a value of descriptor `α` to the `n` variables of `p`:
-a fresh array of scalars bound to a variable owns its block (`fresh`), the others keep
-theirs; a value without blocks keeps them all; any other value keeps the owned blocks of
-the variables it does not read (`fvs`, by the footprints of phase L.5d G2) -/
-def ownBind (own : Own) {α : Ty N} {Δ : List (Ty N)} (p : Pat N α Δ) (fresh : Bool) (fvs : List Nat) : Own :=
-  if fresh && p.isVar && scalarArray α then 0 :: own.shift 1
-  else if α.flatB then own.shift Δ.length
-  else Own.shift (own.filter (!fvs.contains ·)) Δ.length
-
-/-- The owned blocks of the continuation of `let p ← s; k`: the result of a store in place
-owns the block of the variable of the store; a store by copy, or a statement reading
-variables without blocks only, gives a fresh block -/
-def ownCont {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)} (own : Own) (s : Stmt N F G σ Γ α) (p : Pat N α' Δ)
-    (k : Stmt N F G σ (Δ ++ Γ) τ) : Own :=
-  match ownBound own s p k with
-  | [a] => 0 :: Own.shift (own.erase a) 1
-  | _ => ownBind own p (storeS s || flatVars Γ s.fvs) s.fvs
-
 mutual
-  /-- The statements of a statement of the IR, its value going to `d`; `own`, the owned
-  blocks of the context not read after the statement -/
+  /-- The statements of a statement of the IR, its value going to `d`, and the owned
+  positions of its value; `own`, the owned blocks of the context not read after the
+  statement -/
   def stmt {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (own : Own) (d : Dest) :
-      Stmt N F G σ Γ τ → E (List L.Stmt × St N)
+      Stmt N F G σ Γ τ → E (List L.Stmt × St N × Out)
     | .pure (τ := τ) e => do
       -- a `Result`-typed pure expression would be a value without a layout
       if τ.isResult then throw "a pure expression in Result"
       let v ← expr st ctx e
-      pure (v.stmts ++ yield d v.vals, v.st)
+      pure (v.stmts ++ yield d v.vals, v.st, valOut st.resolve own e v.vals)
     | .ret e => do
       let v ← expr st ctx e
-      pure (v.stmts ++ yield d v.vals, v.st)
-    | .fail _ _ => pure ([.abort (word 0)], st)
-    | .letVal (α := α) e p k => do
+      pure (v.stmts ++ yield d v.vals, v.st, valOut st.resolve own e v.vals)
+    | .fail _ _ => pure ([.abort (word 0)], st, [])
+    | .letVal (α := α) (Δ := Δ) e p k => do
       -- the bound value has a layout (its variables are related to their locals), at a
       -- plain descriptor (the words of its components have the sizes of their layouts)
       if !α.plainB then throw s!"the bound type {reprStr α} is not plain"
-      let _ ← slots st.resolve α
+      let lα ← layout st.resolve α
       let v ← expr st ctx e
       let (ss, ls, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p ls
-      let (sk, st) ← stmt st (vs ++ ctx) (ownBind own p (flatVars Γ e.fvs) e.fvs) d k
-      pure (v.stmts ++ ss ++ sk, st)
-    | .letStmt (α := α) s p k | .bindStmt (α := α) s p k => do
+      let live := down Δ.length k.fvs
+      let (sk, st, out) ← stmt st (vs ++ ctx)
+        (bindOwn own ctx live e.fvs p.isVar lα ls (valOut st.resolve (own.unread ctx live) e v.vals)) d k
+      pure (v.stmts ++ ss ++ sk, st, out)
+    | .letStmt (α := α) (Δ := Δ) s p k | .bindStmt (α := α) (Δ := Δ) s p k => do
       if !α.plainB then throw s!"the bound type {reprStr α} is not plain"
-      let (ls, st) := fresh st (← slots st.resolve α)
-      let (ss, st) ← stmt st ctx (ownBound own s p k) (.locals ls) s
+      let lα ← layout st.resolve α
+      let (ls, st) := fresh st lα.size
+      let live := down Δ.length k.fvs
+      let (ss, st, out) ← stmt st ctx (own.unread ctx live) (.locals ls) s
+      let out := if out.isEmpty && flatVars Γ s.fvs then freshOut lα else out
       let vs ← bindPat st.resolve p ls
-      let (sk, st) ← stmt st (vs ++ ctx) (ownCont own s p k) d k
-      pure (ss ++ sk, st)
+      let (sk, st, out) ← stmt st (vs ++ ctx) (bindOwn own ctx live s.fvs p.isVar lα ls out) d k
+      pure (ss ++ sk, st, out)
     | .call f targs cargs inputs τ _ _ args =>
-      if inPlaceArgs own f τ args then do
+      match inPlaceArgs st.resolve own ctx f τ args with
+      | some ext => do
         checkSig st f targs cargs inputs (.result τ)
         let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
         let v ← primInPlace (← exprs st ctx args) targs cargs
-        pure (v.stmts ++ yield d v.vals, v.st)
-      else do
-      checkSig st f targs cargs inputs (.result τ)
-      let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
-      let v ← call (← exprs st ctx args) f targs cargs τ
-      pure (v.stmts ++ yield d v.vals, v.st)
+        pure (v.stmts ++ yield d v.vals, v.st, [(0, ext)])
+      | none => do
+        checkSig st f targs cargs inputs (.result τ)
+        let _ ← layoutsAt (layoutF (maxDepth - 1)) (inputs.map st.resolve)
+        let v ← call (← exprs st ctx args) f targs cargs τ
+        pure (v.stmts ++ yield d v.vals, v.st, copyOut st.resolve f τ)
     | .global g targs cargs τ _ => do
       let n ← slots st.resolve τ
       let (targs', cargs') := resolveArgs st targs cargs
       checkTy st (.result τ) (subst targs' cargs' (GlobalNames.ty (N := N) g))
       let (name, st) := crateInst st (ctorName g) targs cargs
       let (ss, ls, st) := callTo st name n []
-      pure (ss ++ yield d (vars ls), st)
+      pure (ss ++ yield d (vars ls), st, [])
     | .scalarBinop op ty a b =>
       if wide ty then do
         check64 (shiftRhs op)
         let va ← expr st ctx a
         let vb ← expr va.st ctx b
         let vs ← wideOp op ty va.vals vb.vals
-        pure (va.stmts ++ vb.stmts ++ yield d vs, vb.st)
+        pure (va.stmts ++ vb.stmts ++ yield d vs, vb.st, [])
       else do
       check64 ty
       check64 (op.rhsTy ty)
@@ -1183,29 +1263,29 @@ mutual
       | some f =>
         if isSigned ty then throw "signed division is not supported"
         let (sc, ls, st) := callTo st f 1 [a, b]
-        pure (ss ++ sc ++ yield d (vars ls), st)
-      | none => pure (ss ++ yield d [← scalarOp op ty a b], st)
+        pure (ss ++ sc ++ yield d (vars ls), st, [])
+      | none => pure (ss ++ yield d [← scalarOp op ty a b], st, [])
     | .neg ty a =>
       if wide (.i ty) then do
         let va ← expr st ctx a
-        pure (va.stmts ++ yield d (subL (litL 2 0) va.vals), va.st)
+        pure (va.stmts ++ yield d (subL (litL 2 0) va.vals), va.st, [])
       else do
       check64 (.i ty)
       let (a, st, ss) ← one (← expr st ctx a)
-      pure (ss ++ yield d [norm (.i ty) (.bin .sub (word 0) a)], st)
-    | .assert _ => pure (yield d [word 0], st)
+      pure (ss ++ yield d [norm (.i ty) (.bin .sub (word 0) a)], st, [])
+    | .assert _ => pure (yield d [word 0], st, [])
     | .ite c t e => do
       let (c, st, ss) ← cond st ctx c
-      let (st', st) ← stmt st ctx [] d t
-      let (se, st) ← stmt st ctx [] d e
-      pure (ss ++ [.ite c (seqOf st') (seqOf se)], st)
+      let (st', st, ot) ← stmt st ctx own d t
+      let (se, st, oe) ← stmt st ctx own d e
+      pure (ss ++ [.ite c (seqOf st') (seqOf se)], st, outMerge ot oe)
     | .switch T (inst := _) targs cargs shape _ scrut brs => do
       checkShape st T targs cargs shape 0
       let (tagged, vs) ← adtLayout st.resolve T targs cargs
       let v ← expr st ctx scrut
       let (ss, ls, st) := materialize v.st v.vals
-      let (sb, st) ← branches st ctx d tagged vs ls 0 brs
-      pure (v.stmts ++ ss ++ sb, st)
+      let (sb, st, out) ← branches st ctx (own.unread ctx scrut.fvs) d tagged vs ls 0 brs
+      pure (v.stmts ++ ss ++ sb, st, out.getD [])
     | .loop (α := α) (β := β) p init body => do
       if !(Ty.controlFlow α β).plainB then throw "the types of the loop are not plain"
       let na ← slots st.resolve α
@@ -1214,12 +1294,12 @@ mutual
       let (ss, stl, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p stl
       let (cf, st) := fresh st (1 + na + nb)
-      let (sb, st) ← stmt st (vs ++ ctx) [] (.locals cf) body
+      let (sb, st, _) ← stmt st (vs ++ ctx) [] (.locals cf) body
       let update := sets stl (vars ((cf.drop 1).take na))
       let done := yield d (vars (cf.drop (1 + na))) ++ [.brk]
       let w : L.Stmt := .while (.cmp .eq (word 0) (word 0))
         (seqOf (sb ++ [.ite (.cmp .eq (.var cf.head!) (word 0)) (seqOf update) (seqOf done)]))
-      pure (v.stmts ++ ss ++ [w], st)
+      pure (v.stmts ++ ss ++ [w], st, [])
     | .borrow (α := α) m targs cargs inputs _ _ args p k => do
       -- the element, and the backward function as the container's words then the index
       checkSig st (FunRef.prim (F := F) m.prim) targs cargs inputs (.result α)
@@ -1236,23 +1316,25 @@ mutual
           pure (sc, cl, st)
         | _, _ => throw "borrow"
       let vs ← bindPat st.resolve p ls
-      let (sk, st) ← stmt st (vs ++ ctx) [] d k
-      pure (as.stmts ++ sl ++ sk, st)
+      let (sk, st, _) ← stmt st (vs ++ ctx) [] d k
+      pure (as.stmts ++ sl ++ sk, st, [])
   termination_by structural s => s
 
   /-- The branches of a `switch` on the locals `ls` of the scrutinee, whose layout is
-  `(tagged, vs)`, from variant `i` on -/
+  `(tagged, vs)`, from variant `i` on; the owned positions of their values (none without
+  a branch) -/
   def branches {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
-      (st : St N) (ctx : Ctx) (d : Dest) (tagged : Bool) (vs : List (List Layout))
-      (ls : List Nat) (i : Nat) : SBranches N F G σ Γ shape τ → E (List L.Stmt × St N)
-    | .nil => pure ([], st)
+      (st : St N) (ctx : Ctx) (own : Own) (d : Dest) (tagged : Bool) (vs : List (List Layout))
+      (ls : List Nat) (i : Nat) : SBranches N F G σ Γ shape τ → E (List L.Stmt × St N × Option Out)
+    | .nil => pure ([], st, none)
     | .cons b bs => do
       let (off, sizes) := variantOffset tagged vs i
-      let (sb, st) ← stmt st (fieldLocals ls off sizes ++ ctx) [] d b
+      let (sb, st, ob) ← stmt st (fieldLocals ls off sizes ++ ctx) own d b
       if tagged then
-        let (rest, st) ← branches st ctx d tagged vs ls (i + 1) bs
-        pure ([.ite (.cmp .eq (.var ls.head!) (word i)) (seqOf sb) (seqOf rest)], st)
-      else pure (sb, st)
+        let (rest, st, orest) ← branches st ctx own d tagged vs ls (i + 1) bs
+        pure ([.ite (.cmp .eq (.var ls.head!) (word i)) (seqOf sb) (seqOf rest)], st,
+          some ((orest.map (outMerge ob)).getD ob))
+      else pure (sb, st, some ob)
   termination_by structural brs => brs
 end
 
@@ -1268,7 +1350,7 @@ def paramCtx (resolve : Ty N → Ty N) (Γ : List (Ty N)) : E (Ctx × Nat) := do
 def compileFn (resolve : Ty N → Ty N) (resolveC : CArg → CArg) {Γ : List (Ty N)} {τ : Ty N}
     (s : Stmt N F G σ Γ τ) : E (L.FunDecl × List (String × List (Ty N) × List CArg)) := do
   let (ctx, np) ← paramCtx resolve Γ
-  let (body, st) ← stmt { next := np, resolve, resolveC } ctx [] .ret s
+  let (body, st, _) ← stmt { next := np, resolve, resolveC } ctx [] .ret s
   pure ({ nparams := np, nlocals := st.next, body := seqOf body }, st.insts)
 
 end

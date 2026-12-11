@@ -2392,3 +2392,109 @@ variable to drop.
 **Next.** G3.2 (owned components: tuples, structures and projections, the setter of a
 borrow, the result of a branch) pays with the calls and the loops: G4, then G5, bringing it
 in where they need it.
+
+### L.5d G3.2 Owned components: the design (2026-12-12)
+
+**What the sites need.** Of dalek's 307 array and slice stores (`build/dalek-trial/StoreShapes.lean`),
+none goes through a projection (every container is a variable); 241 are into arrays of
+scalars, 50 into arrays of arrays (all in loops), 12 through the setter of a borrow and 4
+into slices (all in loops). The loops call their bodies, which return `cont (a, b, …)`
+from a `match`, as functions. So G4 and G5 need from G3.2: owned *positions* in values
+(tuples, `continue`/`break` payloads, call results), owned arrays of any element, the
+ownership of the result of a statement (after a chain or a branch), and the setters.
+Projections are left out (no site); slices too (arrays only, as planned).
+
+**Owned locals.** `Own` becomes a list of owned locals with their extents
+(`List (Nat × Nat)`): `OwnBlock own s` is the union of the blocks at those locals. The
+*residual footprint* `fpWO m l ws os` (`CompileLFoot.lean`) is the footprint without the
+top-level blocks at the positions of `ws` flagged owned in `os` (with their extents), the
+footprints of their elements included; `fpW` is within the residual and the flagged
+blocks. `OwnInv`: the owned locals are locals of the context, below the top, pairwise
+disjoint; an owned local is held by at most one live variable; the residual footprint of
+every live variable (its owned locals flagged) avoids every owned block.
+
+**The statement theorem.** A statement receives the owned locals it may consume (those of
+variables dead after it); it writes, below the old top, only their blocks, and its result
+comes with owned positions (`out`): blocks consumed or fresh, pairwise disjoint, which its
+residual footprint avoids. The compiler returns `out` with the statements. A chain gives
+its bound statement the owned locals of the variables its continuation does not read, and
+its continuation the others it does not alias (by the frame of G3.0) and the owned
+positions of the bound value at the pattern's locals. Producers of owned positions: a store
+in place (the block of the container), a store by copy (fresh, any element), a value whose
+variables have no blocks (fresh arrays of elements without blocks), a value built from
+variables (`var`, tuples, constructors, `continue`/`break`) which moves their consumable
+owned locals, a branch (the positions owned in every branch). The setter of a borrow takes
+the owned container; applying it (`let x := f v`) stores in place.
+
+**Stages.** (1) `fpWO` and its lemmas; (2) owned locals, arrays of any element, the
+decisions of G3.1 (dalek 218); (3) owned results: moves and branches; (4) setters.
+
+### L.5d G3.2 Owned locals and owned results, stages 1 to 3 (2026-12-12)
+
+**Stage 1, residual footprints** (`CompileLFoot.lean`). An ownership predicate on the
+positions of a value (`P j e`: the block of `e` words whose offset is word `j` is owned);
+`ownAt` (position `j` is an active block start of `e` words, in the variants the tags
+select), `ownW` (the owned blocks: at the owned active block starts), `fpWO` (the residual
+footprint: without them, their elements kept). The footprint is their union (`fpW_split`);
+fewer owned positions, a larger residual footprint by the blocks no longer owned
+(`fpWO_mono`); the owned blocks by position (`ownW_iff`), the extent of a position unique
+(`ownAt_unique`, by the disjoint ranges of the variants), memories which agree on the
+footprint give the same footprints (`fpW_agree`, `fpWO_agree`); the residual footprints of
+tuples, `continue`/`break` words, ADT words, single blocks; the static blocks of a layout
+(`staticBlocks`: through tuples, structures, setters), active whatever the words.
+
+**Stage 2, owned locals** (`CompileL.lean`, `CompileLInPlace.lean`). `Own` is a list of
+owned locals with the extents of their blocks (no longer variables): `OwnBlock own s` reads
+the blocks off the locals, so binders do not shift it. `OwnInv`: distinct locals of the
+context, blocks below the top and pairwise disjoint, and the residual footprint of every
+live variable (its owned locals flagged, `ownP`) avoiding every owned block. A statement
+receives the owned locals not held by the variables read after it (`Own.unread`); a
+binding passes on those its continuation reads and its value does not, all of them when the
+value has no block (`Own.kept`), and gives a variable pattern the owned positions of the
+value at the static blocks of its layout (`Own.bound`, `bindOwn`; a tuple pattern gets none
+yet). The store in place takes
+any element (`inplace_run`: the elements and the value stored avoid the block, the latter by
+running the other arguments at the frame of the block and identifying the runs,
+`RunsTo.det`), the store by copy gives a fresh block for any element (`copyStoreV_run`
+exposes the arena before the copy: the elements are below the block). The statement
+theorem: `StmtResO … own S d ss st' l out val`, its value owning `out` (`OutOK`: the owned
+blocks below the top, owned before or fresh, pairwise disjoint, the residual footprint
+avoiding them, words for the layout). `bind_cont` gives the continuation of any binding its
+context relation and owned locals; the three binding cases share it (`bindS_run`).
+
+**Stage 3, owned results.** `stmt` returns the owned positions of its value: a store in
+place (the block of the container), a store by copy (fresh), a value reading variables
+without blocks (a fresh array of elements without blocks), a move (`valOut`: variables,
+tuples, `continue`/`break` of such, at a plain descriptor; the words read off an owned
+local once, `moveOut`), a branch (`ite`, `switch`: the positions owned by every branch,
+`outMerge`; the branches compiled with the owned locals, those of a `switch` minus the ones
+its scrutinee reads). The proofs: `move_decomp` (the residual footprint of a moved value is
+within that of one of its variables, at its offset) and `move_ok`; `ite_case`,
+`switch_caseO` with `BranchesPO` (the fields at the frame of the owned blocks).
+
+**Validation.** `Aeneas` builds, no `sorry`, the axioms unchanged. The L program of dalek
+is byte-identical to G3.1's (218 of the 331 stores in place, 113 copies, 266 allocations):
+the stores the new rules reach are in loop bodies and callees, which G4 and G5 will own.
+`Tests/L.lean`: an array of arrays (`nested_update2`: the copy of `[r; 2]` owns its block,
+the next update stores into it), a rename (`move_update`), a branch storing in place in both
+arms (`branch_update`), all without the copies G3.1 made. `tests/lean` builds (4,068 jobs).
+`CompileLInPlace.lean` grows from 2,503 to 3,352 lines, `CompileLFoot.lean` from 1,014 to
+1,968; ≈ 21,000 proof lines.
+
+**Lessons.** Owned locals rather than owned variables made the binders free (no shifts) and
+let a value own positions inside it. An ownership predicate on positions with the layout's
+extents, the residual footprint defined by the same recursion as the footprint, made the
+split exact. A run computed twice at two frames is one run (`RunsTo.det`): the frame of a
+part of the arguments of a call is cheap. Stating the statement theorem's result as
+`OutOK` on the words, not on the values, kept every case local.
+
+**Not done: stage 4 (setters).** A borrow binds `(x, back)`, a tuple pattern: passing the
+owned block of the container to `back` needs ownership through tuple patterns (the static
+positions of each variable of the pattern, a decomposition of the residual footprint along
+the pattern, as `bindPat_ctx` does for the footprint), which G4 needs too (`let (a, b) ← f x`)
+and G5 (the loop state). Then `let a := back v` with `back` owning its container stores in
+place (the store of `inplace_run`, the container and the index read off the setter's
+locals). On dalek the 12 setter stores are all in loop bodies.
+
+**Next.** Ownership through tuple patterns and stage 4, then G4 (calls) and G5 (loops),
+where the owned positions pay.

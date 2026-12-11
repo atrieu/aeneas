@@ -41,7 +41,7 @@
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
    an arena (a bump allocator, value semantics by copying). The proofs
-   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Foot,Expr,Ops,Stmt,InPlace,Crate}.lean`, `IRFree.lean`, ≈ 19,300 lines, no
+   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Foot,Expr,Ops,Stmt,InPlace,Crate}.lean`, `IRFree.lean`, ≈ 21,000 lines, no
    `sorry`) give `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if
    `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
    some fuel runs the L function `f` on words representing `args` to words representing
@@ -106,9 +106,10 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   64-bit backend; of the others, 275 do not compile to the IR, 85 use the opaque
   `subtle::Choice`, 10 `step_by`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
-  The stores in place within a function are done and proved (phase L.5c): `Array.update`
-  on an array of scalars the function owns (the result of a store) and does not read
-  after. On dalek, 199 of the 331 stores (485 allocations down to 286). The analysis of
+  The stores in place within a function are done and proved (phases L.5c, L.5d G3):
+  `Array.update` on an array (of any element) the function owns (a fresh array, a copy, the
+  result of a store, a value moved out of variables or owned by every branch) and does not
+  read after. On dalek, 218 of the 331 stores (485 allocations down to 266). The analysis of
   `#deep_l` (`CompileLOwn.lean`) reports what the next steps would add: 306 stores with
   consumed parameters and loop states owned across iterations.
 

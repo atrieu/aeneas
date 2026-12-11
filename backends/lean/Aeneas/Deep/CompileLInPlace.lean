@@ -3,17 +3,19 @@ public import Aeneas.Deep.CompileLStmt
 public import Aeneas.Deep.IRFree
 @[expose] public section
 
-/-! # The stores in place, and the statement theorem (phase L.5c)
+/-! # The stores in place, and the statement theorem (phases L.5c, L.5d G3)
 
-The compiler stores in place into the block of an array of scalars which it owns: a block
-which no representation of another variable reads, held by a variable which the rest of
-the program does not read. The owned blocks of a context are groups of variables (`Own`):
-the first holds the block, the others are its dead aliases, the variables consumed by the
-stores in place before. The statement theorem is stated for a context with owned blocks
-(`StmtResO`): its precondition relates the variables the statement reads only (the
-context relation on the live variables, phase L.5d G1: the dead aliases, whose block
-changed, are not among them), and the run writes, below the old top of the arena, only the
-owned blocks. -/
+The compiler stores in place into a block it owns: the block of an array whose offset an
+*owned local* holds (`Own`, with the extent of the block), a block no representation of a
+live variable reads but through the local, the local held by no variable the rest of the
+program reads. A statement receives the owned locals it may consume (those not read after
+it) and writes, below the old top of the arena, only their blocks; its value comes with
+*owned positions* (`Out`, phase L.5d G3.2): words whose blocks the value owns, consumed or
+fresh, pairwise disjoint, which the rest of its representation does not read (`OutOK`). A
+binding passes on the owned locals its continuation reads and its value does not, and gives
+a variable bound to the value the owned positions at the blocks of the value's layout. The
+statement theorem is stated for these (`StmtResO`); its precondition relates the variables
+the statement reads only (the context relation on the live variables, phase L.5d G1). -/
 
 namespace Aeneas.Deep.CompileLCorrect
 
@@ -30,93 +32,198 @@ variable (hW : W₀.mono) (hal : AllocOK prog)
 variable (hplat : System.Platform.numBits = 64)
 variable {fr : Nat → Prop}
 
-/-! ## The owned block -/
+/-! ## The owned blocks -/
 
-/-- The block of the variable `v`: its layout is a block of `n` elements of `le.size`
-words, its local holds the offset `off` -/
-def BlockOf (resolve : Ty N → Ty N) (ctx : Ctx) (s : L.St) {Γ : List (Ty N)} {τ : Ty N}
-    (v : Var N Γ τ) (off len : Nat) : Prop :=
-  ∃ le n la, layout resolve τ = .ok (.block le n) ∧ ctx[v.toNat]? = some [la] ∧ (s.loc la).toNat = off ∧
-    len = n * le.size
+/-- The words of the arena the stores in place may write: the blocks of the owned locals -/
+def OwnBlock (own : Own) (s : L.St) (x : Nat) : Prop :=
+  ∃ p ∈ own, blockAt (s.loc p.1).toNat p.2 x
 
-/-- The words of the arena the stores in place may write: the blocks of the owned variables -/
-def OwnBlock (resolve : Ty N → Ty N) (ctx : Ctx) (own : Own) (Γ : List (Ty N)) (s : L.St) (x : Nat) : Prop :=
-  ∃ (τ : Ty N) (v : Var N Γ τ) (off len : Nat), v.toNat ∈ own ∧ BlockOf resolve ctx s v off len ∧
-    off ≤ x ∧ x < off + len
+/-- The positions of a variable, of locals `ls`, holding owned blocks which cover the block
+of the layout there -/
+def ownP (own : Own) (ls : List Nat) (j e : Nat) : Prop :=
+  ∃ la e', ls[j]? = some la ∧ (la, e') ∈ own ∧ e ≤ e'
 
-/-- The owned blocks of a context (phase L.5d G3): each variable of `own` holds an array of
-scalars in its block, below the top of the arena, the blocks pairwise disjoint; the
-representation of every other live variable (`lv`) has a footprint below the top of the
-arena which avoids them all, and so does its computed footprint (`fpW`, phase L.5d G2)
-when its descriptor is plain -/
+/-- The owned positions of a value -/
+def outP (out : Out) (j e : Nat) : Prop := ∃ e', (j, e') ∈ out ∧ e ≤ e'
+
+/-- The representations of the live variables (`lv`) avoid the owned blocks: the residual
+footprint of a variable of a plain descriptor (without the owned blocks it holds), the
+footprint of the others -/
+def OwnVars (resolve : Ty N → Ty N) (ctx : Ctx) (own : Own) (lv : Nat → Prop) {Γ : List (Ty N)}
+    (env : Env N (W₀.instW R C).env Γ) (s : L.St) : Prop :=
+  ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), lv v.toNat → layout resolve τ = .ok l →
+    ∃ ls, ctx[v.toNat]? = some ls ∧
+      (τ.plain → ∀ x, fpWO s.mem l (ls.map s.loc) (ownP own ls) x → ¬ OwnBlock own s x) ∧
+      (¬ τ.plain → ∃ S, Fp (W₀.instW R C) s.mem l τ (v.get env) (ls.map s.loc) S ∧
+        (∀ x, S x → x < top s.mem) ∧ ∀ x, S x → ¬ OwnBlock own s x)
+
+/-- The owned blocks of a context (phase L.5d G3.2): the locals of `own` are distinct locals
+of the context, their blocks below the top of the arena and pairwise disjoint, and the
+representations of the live variables avoid them -/
 def OwnInv (resolve : Ty N → Ty N) (ctx : Ctx) (own : Own) (lv : Nat → Prop) {Γ : List (Ty N)}
     (env : Env N (W₀.instW R C).env Γ) (s : L.St) : Prop :=
-  own.Nodup ∧
-  (∀ h ∈ own, ∃ (τ : Ty N) (v : Var N Γ τ) (ty : ScalarTy) (k : CArg) (off len : Nat), v.toNat = h ∧
-    τ = .array (.scalar ty) k ∧ BlockOf resolve ctx s v off len ∧ off + len ≤ top s.mem) ∧
-  (∀ (τ τ' : Ty N) (v : Var N Γ τ) (v' : Var N Γ τ') (off len off' len' x : Nat), v.toNat ∈ own →
-    v'.toNat ∈ own → v.toNat ≠ v'.toNat → BlockOf resolve ctx s v off len → BlockOf resolve ctx s v' off' len' →
-    off ≤ x → x < off + len → ¬ (off' ≤ x ∧ x < off' + len')) ∧
-  (∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), lv v.toNat → layout resolve τ = .ok l → v.toNat ∉ own →
-    ∃ (ls : List Nat) (S : Nat → Prop), ctx[v.toNat]? = some ls ∧ Fp (W₀.instW R C) s.mem l τ (v.get env) (ls.map s.loc) S ∧
-      (∀ x, S x → x < top s.mem) ∧ (∀ x, S x → ¬ OwnBlock resolve ctx own Γ s x) ∧
-      (τ.plain → FpW (W₀.instW R C) s.mem l τ (v.get env) (ls.map s.loc) ∧
-        ∀ x, fpW s.mem l (ls.map s.loc) x → ¬ OwnBlock resolve ctx own Γ s x))
+  (own.map Prod.fst).Nodup ∧
+  (∀ p ∈ own, (∃ ls ∈ ctx, p.1 ∈ ls) ∧ ∀ x, blockAt (s.loc p.1).toNat p.2 x → x < top s.mem) ∧
+  (∀ p ∈ own, ∀ q ∈ own, p.1 ≠ q.1 → ∀ x, blockAt (s.loc p.1).toNat p.2 x → ¬ blockAt (s.loc q.1).toNat q.2 x) ∧
+  OwnVars W₀ R C resolve ctx own lv env s
+
+/-- The owned positions `out` of a value (its words `ws` at the layout `l`, in the memory
+`m`) computed from the state `s₀` with the owned locals `own`: their blocks below the top of
+the arena, owned in `s₀` or fresh, pairwise disjoint, avoided by the residual footprint (and
+words for all the positions of the layout) -/
+def OutOK (own : Own) (s₀ : L.St) (m : L.Mem) (l : Layout) (ws : List L.Word) (out : Out) : Prop :=
+  (∀ a, ownW l ws (outP out) a → a < top m ∧ (OwnBlock own s₀ a ∨ top s₀.mem ≤ a)) ∧
+  OwnDisj l ws (outP out) ∧
+  (∀ a, fpWO m l ws (outP out) a → ¬ ownW l ws (outP out) a) ∧
+  (out ≠ [] → l.size ≤ ws.length)
+
+/-- The result of compiling a statement, with owned locals (`StmtRes` without): for every
+environment on which the unchecked semantics returns a value, an arena bound such that from
+any state related to the environment on the live variables `S` (those the statement reads)
+and to the owned locals, with enough free words, the statements run to the destination with
+words representing the value, its owned positions `out`, writing below the old top of the
+arena only the owned blocks -/
+def StmtResO {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (own : Own) (S : Nat → Prop) (d : Dest)
+    (ss : List L.Stmt) (st' : St N) (l : Layout) (out : Out)
+    (val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)) : Prop :=
+  StOK st st' ∧ ∀ (env : Env N (W₀.instW R C).env Γ) (v : τ.value.denote (W₀.instW R C).env), val env = some v →
+    ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St),
+      CtxRel (W₀.instW R C) st.resolve ctx S fr env s₀ → OwnInv W₀ R C st.resolve ctx own S env s₀ →
+      Nb ≤ free s₀.mem → DestResW prog (OwnBlock own s₀) st d ss s₀ Nb
+        (fun m ws => RepF (W₀.instW R C) fr m l τ.value v ws ∧ OutOK own s₀ m l ws out)
+
+/-- The statement theorem, with owned locals -/
+def StmtPO (n : Nat) : Prop :=
+  ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
+    ∀ (own : Own) (d : Dest) (l : Layout), DestOK ctx st l d →
+    ∀ {Γ : List (Ty N)} {τ : Ty N} (s : Stmt N F G (W₀.instW R C).env Γ τ), sizeOf s ≤ n →
+    (∀ ls, d = .locals ls → τ.value.plain) → s.std → s.callees W₀ R C prog →
+    ∀ (ss : List L.Stmt) (st' : St N) (out : Out), stmt st ctx own d s = .ok (ss, st', out) →
+    layout st.resolve τ.value = .ok l → StmtResO W₀ R C prog st ctx own (· ∈ s.fvs) d ss st' l out s.execU
+
+/-! ### Basic facts -/
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem OwnBlock_nil (s : L.St) (x : Nat) : ¬ OwnBlock [] s x := by
+  rintro ⟨_, h, _⟩; simp at h
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- Fewer owned locals, fewer owned words -/
+theorem OwnBlock.sub {own own' : Own} {s : L.St} (h : ∀ p ∈ own', p ∈ own) {x : Nat}
+    (hx : OwnBlock own' s x) : OwnBlock own s x := by
+  obtain ⟨p, hp, hb⟩ := hx; exact ⟨p, h p hp, hb⟩
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- The owned blocks are read off the owned locals -/
+theorem OwnBlock_ext {own : Own} {s s' : L.St} (hloc : ∀ p ∈ own, s'.loc p.1 = s.loc p.1) (x : Nat) :
+    OwnBlock own s' x ↔ OwnBlock own s x := by
+  constructor
+  · rintro ⟨p, hp, hb⟩; exact ⟨p, hp, by rw [← hloc p hp]; exact hb⟩
+  · rintro ⟨p, hp, hb⟩; exact ⟨p, hp, by rw [hloc p hp]; exact hb⟩
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem ownP_nil (ls : List Nat) (j e : Nat) : ¬ ownP [] ls j e := by
+  rintro ⟨_, _, _, h, _⟩; simp at h
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem outP_nil (j e : Nat) : ¬ outP [] j e := by
+  rintro ⟨_, h, _⟩; simp at h
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- The owned locals are determined by their locals -/
+theorem own_eq_of_fst : ∀ {own : Own}, (own.map Prod.fst).Nodup → ∀ {p q : Nat × Nat}, p ∈ own → q ∈ own →
+    p.1 = q.1 → p = q
+  | [], _, _, _, hp, _, _ => by simp at hp
+  | r :: own, hnd, p, q, hp, hq, he => by
+    rw [List.map_cons, List.nodup_cons] at hnd
+    obtain ⟨hr, hnd⟩ := hnd
+    rcases List.mem_cons.mp hp with hp1 | hp1 <;> rcases List.mem_cons.mp hq with hq1 | hq1
+    · rw [hp1, hq1]
+    · rw [hp1] at he; exact absurd (List.mem_map.mpr ⟨q, hq1, he.symm⟩) hr
+    · rw [hq1] at he; exact absurd (List.mem_map.mpr ⟨p, hp1, he⟩) hr
+    · exact own_eq_of_fst hnd hp1 hq1 he
+
+/-- Fewer live variables -/
+theorem OwnVars.mono {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv lv' : Nat → Prop} {Γ : List (Ty N)}
+    {env : Env N (W₀.instW R C).env Γ} {s : L.St} (h : OwnVars W₀ R C resolve ctx own lv env s)
+    (hlv : ∀ i, lv' i → lv i) : OwnVars W₀ R C resolve ctx own lv' env s :=
+  fun τ v l hv hl => h τ v l (hlv _ hv) hl
 
 /-- Fewer live variables -/
 theorem OwnInv.mono {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv lv' : Nat → Prop} {Γ : List (Ty N)}
     {env : Env N (W₀.instW R C).env Γ} {s : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s)
     (hlv : ∀ i, lv' i → lv i) : OwnInv W₀ R C resolve ctx own lv' env s :=
-  ⟨h.1, h.2.1, h.2.2.1, fun τ v l hv hl hnot => h.2.2.2 τ v l (hlv _ hv) hl hnot⟩
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.mono W₀ R C hlv⟩
 
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-theorem OwnBlock_nil (resolve : Ty N → Ty N) (ctx : Ctx) (Γ : List (Ty N)) (s : L.St) (x : Nat) :
-    ¬ OwnBlock resolve ctx [] Γ s x := by
-  rintro ⟨_, _, _, _, h, _⟩; cases h
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- Fewer owned variables, fewer owned words -/
-theorem OwnBlock.sub {resolve : Ty N → Ty N} {ctx : Ctx} {own own' : Own} {Γ : List (Ty N)} {s : L.St}
-    (h : ∀ i ∈ own', i ∈ own) {x : Nat} (hx : OwnBlock resolve ctx own' Γ s x) : OwnBlock resolve ctx own Γ s x := by
-  obtain ⟨τ, v, off, len, hv, hb, h1, h2⟩ := hx
-  exact ⟨τ, v, off, len, h _ hv, hb, h1, h2⟩
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- The block of a variable is a function of the state -/
-theorem BlockOf.unique {resolve : Ty N → Ty N} {ctx : Ctx} {s : L.St} {Γ : List (Ty N)} {τ : Ty N}
-    {v : Var N Γ τ} {off len off' len' : Nat} (h : BlockOf resolve ctx s v off len)
-    (h' : BlockOf resolve ctx s v off' len') : off = off' ∧ len = len' := by
-  obtain ⟨le, n, la, hl, hla, rfl, rfl⟩ := h
-  obtain ⟨le', n', la', hl', hla', rfl, rfl⟩ := h'
-  rw [hl] at hl'; cases hl'
-  rw [hla] at hla'; cases hla'
-  exact ⟨rfl, rfl⟩
+/-- The owned blocks are below the top of the arena -/
+theorem OwnInv.below {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
+    {env : Env N (W₀.instW R C).env Γ} {s : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s) {x : Nat}
+    (hx : OwnBlock own s x) : x < top s.mem := by
+  obtain ⟨p, hp, hb⟩ := hx; exact (h.2.1 p hp).2 x hb
 
 include hW in
-/-- No owned variable: the context relation suffices -/
+/-- No owned local: the context relation suffices -/
 theorem OwnInv_nil {resolve : Ty N → Ty N} {ctx : Ctx} {lv : Nat → Prop} {Γ : List (Ty N)}
     {env : Env N (W₀.instW R C).env Γ} {s : L.St} (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s) :
     OwnInv W₀ R C resolve ctx [] lv env s := by
-  refine ⟨List.nodup_nil, ?_, ?_, ?_⟩
-  · intro _ h; simp at h
-  · intro _ _ _ _ _ _ _ _ _ h; simp at h
-  intro τ v l hv hl _
+  refine ⟨List.nodup_nil, fun _ h => by simp at h, fun _ h => by simp at h, fun τ v l hv hl => ?_⟩
   obtain ⟨ls, hls, hr⟩ := hc.vars τ v l hv hl
-  exact ⟨ls, _, hls, Rep_fp (instW_mono W₀ hW R C) hr, fun _ h => h, fun x _ hx => OwnBlock_nil _ _ _ _ x hx,
-    fun hpl => ⟨(hc.fp τ v l hv hl hpl ls hls).1, fun x _ hx => OwnBlock_nil _ _ _ _ x hx⟩⟩
+  exact ⟨ls, hls, fun _ x _ hx => OwnBlock_nil _ x hx,
+    fun _ => ⟨_, Rep_fp (instW_mono W₀ hW R C) hr, fun _ h => h, fun x _ hx => OwnBlock_nil _ x hx⟩⟩
 
-/-- The result of compiling a statement, with an owned block (`StmtRes` without): for every
-environment on which the unchecked semantics returns a value, an arena bound such that from
-any state related to the environment on the live variables `S` (those the statement reads)
-and to its owned block, with enough free words, the statements run to the destination with
-words representing the value, writing below the old top of the arena only the owned block -/
-def StmtResO {Γ : List (Ty N)} {τ : Ty N} (st : St N) (ctx : Ctx) (own : Own) (S : Nat → Prop) (d : Dest)
-    (ss : List L.Stmt) (st' : St N) (l : Layout)
-    (val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)) : Prop :=
-  StOK st st' ∧ ∀ (env : Env N (W₀.instW R C).env Γ) (v : τ.value.denote (W₀.instW R C).env), val env = some v →
-    ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St),
-      CtxRel (W₀.instW R C) st.resolve ctx S fr env s₀ → OwnInv W₀ R C st.resolve ctx own S env s₀ → Nb ≤ free s₀.mem →
-      DestResW prog (OwnBlock st.resolve ctx own Γ s₀) st d ss s₀ Nb (fun m ws => RepF (W₀.instW R C) fr m l τ.value v ws)
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- No owned position -/
+theorem OutOK_nil (own : Own) (s₀ : L.St) (m : L.Mem) (l : Layout) (ws : List L.Word) : OutOK own s₀ m l ws [] :=
+  ⟨fun a h => absurd h (ownW_none (outP_nil) l ws a), fun _ _ _ _ h => absurd h (outP_nil _ _),
+    fun a _ h => ownW_none (outP_nil) l ws a h, fun h => absurd rfl h⟩
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- Another state, owning more -/
+theorem OutOK.weaken {own own' : Own} {s₀ s₀' : L.St} {m : L.Mem} {l : Layout} {ws : List L.Word} {out : Out}
+    (h : OutOK own s₀ m l ws out) (hD : ∀ y, OwnBlock own s₀ y → OwnBlock own' s₀' y ∨ top s₀'.mem ≤ y)
+    (htop : top s₀'.mem ≤ top s₀.mem) : OutOK own' s₀' m l ws out := by
+  refine ⟨fun a ha => ⟨(h.1 a ha).1, ?_⟩, h.2.1, h.2.2.1, h.2.2.2⟩
+  rcases (h.1 a ha).2 with h1 | h1
+  · exact hD a h1
+  · exact Or.inr (Nat.le_trans htop h1)
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- Fewer owned positions -/
+theorem OutOK.sub {own : Own} {s₀ : L.St} {m : L.Mem} {l : Layout} {ws : List L.Word} {o o' : Out}
+    (h : OutOK own s₀ m l ws o) (hP : ∀ j e, outP o' j e → outP o j e) :
+    OutOK own s₀ m l ws o' := by
+  by_cases ho' : o' = []
+  · subst ho'; exact OutOK_nil _ _ _ _ _
+  have hne : o ≠ [] := by
+    intro he; subst he
+    obtain ⟨⟨j, e⟩, hm⟩ := List.exists_mem_of_ne_nil o' ho'
+    exact outP_nil j e (hP j e ⟨e, hm, Nat.le_refl _⟩)
+  have hlen := h.2.2.2 hne
+  refine ⟨fun a ha => h.1 a (ownW_mono hP l ws a ha), h.2.1.mono hP, fun a hf ho => ?_, fun _ => hlen⟩
+  rcases fpWO_mono m l ws a hf with hf | hd
+  · exact h.2.2.1 a hf (ownW_mono hP l ws a ho)
+  · rw [ownW_iff l ws _ a hlen] at hd ho
+    obtain ⟨j₁, e₁, ⟨hp₁, hn₁⟩, ha₁, hb₁⟩ := hd
+    obtain ⟨j₂, e₂, hp₂, ha₂, hb₂⟩ := ho
+    by_cases hj : j₁ = j₂
+    · subst hj
+      obtain rfl := ownAt_unique l ws j₁ e₁ e₂ ha₁ ha₂
+      exact hn₁ hp₂
+    · exact h.2.1 j₁ e₁ j₂ e₂ hp₁ (hP _ _ hp₂) hj ha₁ ha₂ a hb₁ hb₂
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- The owned positions of either of two values -/
+theorem outP_merge {o₁ o₂ : Out} {j e : Nat} (h : outP (outMerge o₁ o₂) j e) : outP o₁ j e ∧ outP o₂ j e := by
+  obtain ⟨e', hm, hle⟩ := h
+  simp only [outMerge, List.mem_filterMap, Option.map_eq_some_iff] at hm
+  obtain ⟨⟨j₁, e₁⟩, h₁, ⟨j₂, e₂⟩, hf, he⟩ := hm
+  simp only [Prod.mk.injEq] at he
+  obtain ⟨rfl, rfl⟩ := he
+  have h₂ := List.mem_of_find?_eq_some hf
+  have hj := List.find?_some hf
+  simp only [beq_iff_eq] at hj
+  subst hj
+  exact ⟨⟨e₁, h₁, by omega⟩, ⟨e₂, h₂, by omega⟩⟩
 
 omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 /-- A larger write set -/
@@ -128,24 +235,34 @@ theorem DestResW.mono_W {D D' : Nat → Prop} {st : St N} {d : Dest} {ss : List 
   | locals ls => obtain ⟨s₁, h₁, hm, ht, hout, hq⟩ := h; exact ⟨s₁, h₁, hm.mono hD, ht, hout, hq⟩
   | discard => obtain ⟨s₁, h₁, hfr⟩ := h; exact ⟨s₁, h₁, hfr.mono_W hD⟩
 
-/-- A statement compiled without stores in place, with any owned block -/
+/-- A statement compiled without stores in place and without owned positions, with any owned
+locals -/
 theorem StmtRes.toO {Γ : List (Ty N)} {τ : Ty N} {st st' : St N} {ctx : Ctx} {d : Dest} {ss : List L.Stmt}
     {l : Layout} {val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)} {S : Nat → Prop}
     (h : StmtRes W₀ R C prog st ctx S d ss st' l val) (own : Own) :
-    StmtResO W₀ R C prog st ctx own S d ss st' l val := by
+    StmtResO W₀ R C prog st ctx own S d ss st' l [] val := by
   refine ⟨h.1, fun env v hv => ?_⟩
   obtain ⟨Nb, hrun⟩ := h.2 env v hv
-  exact ⟨Nb, fun fr s₀ hc _ hfree => DestResW.mono_W prog (fun _ h => h.elim) (hrun fr s₀ hc hfree)⟩
+  refine ⟨Nb, fun fr s₀ hc _ hfree => ?_⟩
+  have := hrun fr s₀ hc hfree
+  cases d with
+  | ret => obtain ⟨s₁, ws, h₁, hm, ht, hq⟩ := this; exact ⟨s₁, ws, h₁, hm.mono fun _ h => h.elim, ht, hq, OutOK_nil _ _ _ _ _⟩
+  | locals ls => obtain ⟨s₁, h₁, hm, ht, hout, hq⟩ := this; exact ⟨s₁, h₁, hm.mono fun _ h => h.elim, ht, hout, hq, OutOK_nil _ _ _ _ _⟩
+  | discard => obtain ⟨s₁, h₁, hfr⟩ := this; exact ⟨s₁, h₁, hfr.mono_W fun _ h => h.elim⟩
 
 include hW in
-/-- Without an owned block, the statement theorem of phases L.3 and L.4 -/
+/-- Without owned locals, the statement theorem of phases L.3 and L.4 -/
 theorem StmtResO.toRes {Γ : List (Ty N)} {τ : Ty N} {st st' : St N} {ctx : Ctx} {d : Dest} {ss : List L.Stmt}
-    {l : Layout} {S : Nat → Prop} {val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)}
-    (h : StmtResO W₀ R C prog st ctx [] S d ss st' l val) : StmtRes W₀ R C prog st ctx S d ss st' l val := by
+    {l : Layout} {S : Nat → Prop} {out : Out} {val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)}
+    (h : StmtResO W₀ R C prog st ctx [] S d ss st' l out val) : StmtRes W₀ R C prog st ctx S d ss st' l val := by
   refine ⟨h.1, fun env v hv => ?_⟩
   obtain ⟨Nb, hrun⟩ := h.2 env v hv
-  exact ⟨Nb, fun fr s₀ hc hfree => DestResW.mono_W prog (fun x hx => OwnBlock_nil _ _ _ _ x hx)
-    (hrun fr s₀ hc (OwnInv_nil W₀ R C hW hc) hfree)⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  have := hrun fr s₀ hc (OwnInv_nil W₀ R C hW hc) hfree
+  cases d with
+  | ret => obtain ⟨s₁, ws, h₁, hm, ht, hq, -⟩ := this; exact ⟨s₁, ws, h₁, hm.mono fun x hx => OwnBlock_nil _ x hx, ht, hq⟩
+  | locals ls => obtain ⟨s₁, h₁, hm, ht, hout, hq, -⟩ := this; exact ⟨s₁, h₁, hm.mono fun x hx => OwnBlock_nil _ x hx, ht, hout, hq⟩
+  | discard => obtain ⟨s₁, h₁, hfr⟩ := this; exact ⟨s₁, h₁, hfr.mono_W fun x hx => OwnBlock_nil _ x hx⟩
 
 /-- More live variables -/
 theorem StmtRes.mono_lv {Γ : List (Ty N)} {τ : Ty N} {st st' : St N} {ctx : Ctx} {d : Dest} {ss : List L.Stmt}
@@ -156,19 +273,11 @@ theorem StmtRes.mono_lv {Γ : List (Ty N)} {τ : Ty N} {st st' : St N} {ctx : Ct
   obtain ⟨Nb, hrun⟩ := h.2 env v hv
   exact ⟨Nb, fun fr s₀ hc hfree => hrun fr s₀ (hc.mono hS) hfree⟩
 
-/-- The statement theorem, with owned blocks -/
-def StmtPO (n : Nat) : Prop :=
-  ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
-    ∀ (own : Own) (d : Dest) (l : Layout), DestOK ctx st l d →
-    ∀ {Γ : List (Ty N)} {τ : Ty N} (s : Stmt N F G (W₀.instW R C).env Γ τ), sizeOf s ≤ n → (∀ ls, d = .locals ls → τ.value.plain) →
-    s.std → s.callees W₀ R C prog → ∀ (ss : List L.Stmt) (st' : St N), stmt st ctx own d s = .ok (ss, st') →
-    layout st.resolve τ.value = .ok l → StmtResO W₀ R C prog st ctx own (· ∈ s.fvs) d ss st' l s.execU
-
 include hW in
 theorem StmtPO.toP {n : Nat} (h : StmtPO (F := F) (G := G) W₀ R C prog n) : StmtP (F := F) (G := G) W₀ R C prog n :=
-  fun st hres hresC ctx hctxb d l hd _ _ _ s hlv hsz hdp hstd hcal ss st' hs hl =>
+  fun st hres hresC ctx hctxb d l hd _ _ _ s hlv hsz hdp hstd hcal ss st' out hs hl =>
     StmtRes.mono_lv W₀ R C prog
-      ((h st hres hresC ctx hctxb [] d l hd s hsz hdp hstd hcal ss st' hs hl).toRes W₀ R C prog hW) hlv
+      ((h st hres hresC ctx hctxb [] d l hd s hsz hdp hstd hcal ss st' out hs hl).toRes W₀ R C prog hW) hlv
 
 /-! ### Values without blocks -/
 
@@ -284,175 +393,6 @@ theorem FpW_flat {W : WEnv N} {m : L.Mem} {l : Layout} {τ : Ty N} {x : τ.denot
     ⟨(flat_aux (sizeOf τ)).1 W τ (Nat.le_refl _) hf l x ws m m' h,
       fun a => ⟨fun h => absurd h (hno m' a), fun h => absurd h (hno m a)⟩⟩⟩, hno m⟩
 
-/-! ### The owned blocks under binders and extensions -/
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-theorem OwnBlock_cons {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {Γ : List (Ty N)} {s : L.St}
-    (ls : List Nat) (τ : Ty N) (x : Nat) :
-    OwnBlock resolve (ls :: ctx) (Own.shift own 1) (τ :: Γ) s x ↔ OwnBlock resolve ctx own Γ s x := by
-  constructor
-  · rintro ⟨τ', v, off, len, hh, ⟨le, n, la, hl, hla, hoff, hlen⟩, h1, h2⟩
-    cases v with
-    | zero => simp [Own.shift, Var.toNat] at hh
-    | succ v =>
-      exact ⟨τ', v, off, len, by simpa [Own.shift, Var.toNat] using hh,
-        ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩, h1, h2⟩
-  · rintro ⟨τ', v, off, len, hh, ⟨le, n, la, hl, hla, hoff, hlen⟩, h1, h2⟩
-    exact ⟨τ', .succ v, off, len, by simpa [Own.shift, Var.toNat] using hh,
-      ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩, h1, h2⟩
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- A new owned variable first -/
-theorem OwnBlock_cons0 {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {Γ : List (Ty N)} {s : L.St}
-    (ls : List Nat) (τ : Ty N) (x : Nat) :
-    OwnBlock resolve (ls :: ctx) (0 :: Own.shift own 1) (τ :: Γ) s x ↔
-      (∃ off len, BlockOf resolve (ls :: ctx) s (.zero : Var N (τ :: Γ) τ) off len ∧ off ≤ x ∧ x < off + len) ∨
-        OwnBlock resolve ctx own Γ s x := by
-  constructor
-  · rintro ⟨τ', v, off, len, hh, hb, h1, h2⟩
-    cases v with
-    | zero => exact Or.inl ⟨off, len, hb, h1, h2⟩
-    | succ v =>
-      refine Or.inr ((OwnBlock_cons ls τ x).mp ⟨τ', .succ v, off, len, ?_, hb, h1, h2⟩)
-      simpa [Own.shift, Var.toNat] using hh
-  · rintro (⟨off, len, hb, h1, h2⟩ | hx)
-    · exact ⟨τ, .zero, off, len, by simp [Var.toNat], hb, h1, h2⟩
-    · obtain ⟨τ', v, off, len, hh, hb, h1, h2⟩ := (OwnBlock_cons ls τ x).mpr hx
-      exact ⟨τ', v, off, len, List.mem_cons_of_mem _ hh, hb, h1, h2⟩
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- The block of a variable is read off the locals of the context -/
-theorem BlockOf_ext {resolve : Ty N → Ty N} {ctx : Ctx} {Γ : List (Ty N)} {s s' : L.St}
-    (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s'.loc y = s.loc y) {τ : Ty N} (v : Var N Γ τ) (off len : Nat) :
-    BlockOf resolve ctx s' v off len ↔ BlockOf resolve ctx s v off len := by
-  constructor
-  · rintro ⟨le, n, la, hl, hla, hoff, hlen⟩
-    exact ⟨le, n, la, hl, hla, by rw [← hloc _ (List.mem_of_getElem? hla) la (by simp)]; exact hoff, hlen⟩
-  · rintro ⟨le, n, la, hl, hla, hoff, hlen⟩
-    exact ⟨le, n, la, hl, hla, by rw [hloc _ (List.mem_of_getElem? hla) la (by simp)]; exact hoff, hlen⟩
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- The owned blocks are read off the locals of the context -/
-theorem OwnBlock_ext {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {Γ : List (Ty N)} {s s' : L.St}
-    (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s'.loc y = s.loc y) (x : Nat) :
-    OwnBlock resolve ctx own Γ s' x ↔ OwnBlock resolve ctx own Γ s x := by
-  constructor
-  · rintro ⟨τ, v, off, len, hh, hb, h1, h2⟩
-    exact ⟨τ, v, off, len, hh, (BlockOf_ext hloc v off len).mp hb, h1, h2⟩
-  · rintro ⟨τ, v, off, len, hh, hb, h1, h2⟩
-    exact ⟨τ, v, off, len, hh, (BlockOf_ext hloc v off len).mpr hb, h1, h2⟩
-
-/-- The owned blocks in an extension of the memory which keeps the locals of the context -/
-theorem OwnInv_ext {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N (W₀.instW R C).env Γ} {s s' : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s)
-    (hm : MemExt s.mem s'.mem) (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s'.loc y = s.loc y) :
-    OwnInv W₀ R C resolve ctx own lv env s' := by
-  obtain ⟨hnd, hown, hdis, hsafe⟩ := h
-  refine ⟨hnd, fun h hh => ?_, fun τ τ' v v' off len off' len' x hv hv' hne hb hb' =>
-    hdis τ τ' v v' off len off' len' x hv hv' hne ((BlockOf_ext hloc v _ _).mp hb) ((BlockOf_ext hloc v' _ _).mp hb'),
-    fun τ' v' l hv' hl' hnot => ?_⟩
-  · obtain ⟨τ, v, ty, k, off, len, hv, hτ, hb, htop⟩ := hown h hh
-    exact ⟨τ, v, ty, k, off, len, hv, hτ, (BlockOf_ext hloc v off len).mpr hb, Nat.le_trans htop hm.le_top⟩
-  · obtain ⟨ls, S, hls, hfp, hbelow, havoid, hplain⟩ := hsafe τ' v' l hv' hl' hnot
-    have hmapl : ls.map s'.loc = ls.map s.loc :=
-      List.map_congr_left fun y hy => hloc ls (List.mem_of_getElem? hls) y hy
-    refine ⟨ls, S, hls, ?_, fun x hx => Nat.lt_of_lt_of_le (hbelow x hx) hm.le_top,
-      fun x hx hob => havoid x hx ((OwnBlock_ext hloc x).mp hob), fun hpl => ?_⟩
-    · rw [hmapl]
-      exact hfp.stable hm (fun _ h => h.elim)
-    · obtain ⟨hfpw, havw⟩ := hplain hpl
-      rw [hmapl]
-      exact ⟨hfpw.stable hm (fun _ h => h.elim), fun x hx hob =>
-        havw x (((hfpw.2 _ _ hm (fun _ h => h.elim)).2 x).mp hx) ((OwnBlock_ext hloc x).mp hob)⟩
-
-/-- A new variable, not owned, whose footprints avoid the owned blocks -/
-theorem OwnInv_cons {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N (W₀.instW R C).env Γ} {s : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s)
-    {τ : Ty N} (ls : List Nat) (x : τ.denote (W₀.instW R C).env)
-    (hx : ∀ l, layout resolve τ = .ok l → ∃ S, Fp (W₀.instW R C) s.mem l τ x (ls.map s.loc) S ∧
-      (∀ a, S a → a < top s.mem) ∧ (∀ a, S a → ¬ OwnBlock resolve ctx own Γ s a) ∧
-      (τ.plain → FpW (W₀.instW R C) s.mem l τ x (ls.map s.loc) ∧
-        ∀ a, fpW s.mem l (ls.map s.loc) a → ¬ OwnBlock resolve ctx own Γ s a)) :
-    OwnInv W₀ R C resolve (ls :: ctx) (Own.shift own 1) (liveExt 1 lv) (x ::ₑ env) s := by
-  obtain ⟨hnd, hown, hdis, hsafe⟩ := h
-  refine ⟨List.Nodup.map (fun a b h => by simpa using h) hnd, fun h hh => ?_, fun τ₁ τ₂ v₁ v₂ off len off' len' y
-    hv₁ hv₂ hne hb₁ hb₂ => ?_, fun τ' v' l hv' hl' hnot => ?_⟩
-  · simp only [Own.shift, List.mem_map] at hh
-    obtain ⟨h₀, hh₀, rfl⟩ := hh
-    obtain ⟨τ₀, v, ty, k, off, len, hv, hτ, ⟨le, n, la, hl, hla, hoff, hlen⟩, htop⟩ := hown h₀ hh₀
-    exact ⟨τ₀, .succ v, ty, k, off, len, by simp [Var.toNat, hv], hτ,
-      ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩, htop⟩
-  · cases v₁ with
-    | zero => simp [Own.shift, Var.toNat] at hv₁
-    | succ v₁ =>
-    cases v₂ with
-    | zero => simp [Own.shift, Var.toNat] at hv₂
-    | succ v₂ =>
-    obtain ⟨le, n, la, hl, hla, hoff, hlen⟩ := hb₁
-    obtain ⟨le', n', la', hl', hla', hoff', hlen'⟩ := hb₂
-    exact hdis _ _ v₁ v₂ off len off' len' y (by simpa [Own.shift, Var.toNat] using hv₁)
-      (by simpa [Own.shift, Var.toNat] using hv₂) (by simpa [Var.toNat] using hne)
-      ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩
-      ⟨le', n', la', hl', by simpa [Var.toNat] using hla', hoff', hlen'⟩
-  · cases v' with
-    | zero =>
-      obtain ⟨S, hfp, hbelow, havoid, hplain⟩ := hx l hl'
-      exact ⟨ls, S, rfl, hfp, hbelow, fun y hy hob => havoid y hy ((OwnBlock_cons ls _ y).mp hob),
-        fun hpl => ⟨(hplain hpl).1, fun y hy hob => (hplain hpl).2 y hy ((OwnBlock_cons ls _ y).mp hob)⟩⟩
-    | succ v' =>
-      have hnot' : v'.toNat ∉ own := fun hm => hnot (by simp [Own.shift, Var.toNat, hm])
-      obtain ⟨ls', S, hls, hfp, hbelow, havoid, hplain⟩ :=
-        hsafe τ' v' l (by simpa [liveExt, Var.toNat] using hv') hl' hnot'
-      exact ⟨ls', S, by simpa [Var.toNat] using hls, hfp, hbelow,
-        fun y hy hob => havoid y hy ((OwnBlock_cons ls _ y).mp hob),
-        fun hpl => ⟨(hplain hpl).1, fun y hy hob => (hplain hpl).2 y hy ((OwnBlock_cons ls _ y).mp hob)⟩⟩
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-theorem OwnBlock_append {resolve : Ty N → Ty N} {s : L.St} :
-    ∀ {Δ Γ : List (Ty N)} (vs ctx : Ctx) (own : Own), vs.length = Δ.length → ∀ (x : Nat),
-      OwnBlock resolve (vs ++ ctx) (Own.shift own Δ.length) (Δ ++ Γ) s x ↔ OwnBlock resolve ctx own Γ s x
-  | [], _, [], ctx, own, _, x => by simp [Own.shift]
-  | _ :: _, _, [], _, _, hlen, _ => by simp at hlen
-  | [], _, _ :: _, _, _, hlen, _ => by simp at hlen
-  | τ :: Δ, Γ, ls :: vs, ctx, own, hlen, x => by
-    have hsh : Own.shift own (τ :: Δ).length = Own.shift (Own.shift own Δ.length) 1 := by
-      simp only [Own.shift, List.map_map, List.length_cons]
-      congr 1
-    rw [hsh, List.cons_append, List.cons_append, OwnBlock_cons]
-    exact OwnBlock_append vs ctx own (by simpa using hlen) x
-
-/-- New variables, not owned, whose footprints avoid the owned blocks -/
-theorem OwnInv_append {resolve : Ty N → Ty N} {lv : Nat → Prop} {s : L.St} :
-    ∀ {Δ Γ : List (Ty N)} (vs : Ctx) (ctx : Ctx) (b : Env N (W₀.instW R C).env Δ)
-      (env : Env N (W₀.instW R C).env Γ) (own : Own), vs.length = Δ.length →
-      OwnInv W₀ R C resolve ctx own lv env s →
-      (∀ (τ : Ty N) (v : Var N Δ τ) (l : Layout), layout resolve τ = .ok l → ∃ ls, vs[v.toNat]? = some ls ∧
-        ∃ S, Fp (W₀.instW R C) s.mem l τ (v.get b) (ls.map s.loc) S ∧ (∀ a, S a → a < top s.mem) ∧
-          (∀ a, S a → ¬ OwnBlock resolve ctx own Γ s a) ∧
-          (τ.plain → FpW (W₀.instW R C) s.mem l τ (v.get b) (ls.map s.loc) ∧
-            ∀ a, fpW s.mem l (ls.map s.loc) a → ¬ OwnBlock resolve ctx own Γ s a)) →
-      OwnInv W₀ R C resolve (vs ++ ctx) (Own.shift own Δ.length) (liveExt Δ.length lv) (b.append env) s
-  | [], _, [], ctx, .nil, env, own, _, h, _ => by
-    simpa [Own.shift, Env.append] using OwnInv.mono W₀ R C h (lv' := liveExt 0 lv) fun i hi => by simpa using hi
-  | _ :: _, _, [], _, .cons _ _, _, _, hlen, _, _ => by simp at hlen
-  | [], _, _ :: _, _, .nil, _, _, hlen, _, _ => by simp at hlen
-  | τ :: Δ, Γ, ls :: vs, ctx, .cons x b, env, own, hlen, h, hb => by
-    have hvsl : vs.length = Δ.length := by simpa using hlen
-    have ih := OwnInv_append vs ctx b env own hvsl h (fun τ' v l hl => by
-      obtain ⟨ls', hls', hfp⟩ := hb τ' (.succ v) l hl
-      exact ⟨ls', by simpa [Var.toNat] using hls', hfp⟩)
-    have := OwnInv_cons W₀ R C ih ls x (fun l hl => by
-      obtain ⟨ls', hls', S, hfp, hbelow, havoid, hplain⟩ := hb τ .zero l hl
-      simp only [Var.toNat, List.getElem?_cons_zero, Option.some.injEq] at hls'
-      subst hls'
-      exact ⟨S, hfp, hbelow, fun a ha hob => havoid a ha ((OwnBlock_append vs ctx own hvsl a).mp hob),
-        fun hpl => ⟨(hplain hpl).1, fun a ha hob =>
-          (hplain hpl).2 a ha ((OwnBlock_append vs ctx own hvsl a).mp hob)⟩⟩)
-    have hsh : Own.shift (Own.shift own Δ.length) 1 = Own.shift own (τ :: Δ).length := by
-      simp only [Own.shift, List.map_map, List.length_cons]
-      congr 1
-    rw [hsh] at this
-    exact OwnInv.mono W₀ R C this (liveExt_succ _ lv)
 
 omit [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 /-- The type of a variable is the entry of its context at its index -/
@@ -460,235 +400,6 @@ theorem Var.getElem?_toNat : ∀ {Γ : List (Ty N)} {τ : Ty N} (v : Var N Γ τ
   | _ :: _, _, .zero => rfl
   | _ :: _, _, .succ v => by simpa [Var.toNat] using Var.getElem?_toNat v
 
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- The footprint of an owned array of scalars is its block -/
-theorem owner_fp {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {s : L.St}
-    {Γ : List (Ty N)} {τ : Ty N} {ty : ScalarTy} {k : CArg} (hτ : τ = .array (.scalar ty) k) {v : Var N Γ τ}
-    {off len : Nat} (hb : BlockOf resolve ctx s v off len) {l : Layout} (hl : layout resolve τ = .ok l)
-    {ls : List Nat} (hls : ctx[v.toNat]? = some ls) {x : Nat} (hx : fpW s.mem l (ls.map s.loc) x) :
-    off ≤ x ∧ x < off + len := by
-  obtain ⟨le, n, la, hl', hla, rfl, rfl⟩ := hb
-  rw [hl] at hl'; cases hl'
-  rw [hls] at hla; cases hla
-  simp only [List.map_cons, List.map_nil] at hx
-  rw [fpW_block_one] at hx
-  rcases hx with hb' | ⟨i, hi, hf⟩
-  · exact hb'
-  · -- the elements are scalars: no block
-    exfalso
-    subst hτ hres
-    have hl2 : layoutAt (layoutF (maxDepth - 1)) (.array (.scalar ty) (substCArg C k)) = .ok (.block le n) := hl
-    obtain ⟨_, _, le', -, hle', -, hb⟩ := layoutAt_array _ _ _ _ hl2
-    cases hb
-    have hnb : noBlockL le = true := by
-      rcases layoutAt_scalar' _ ty le hle' with ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> rfl
-    exact fpW_noBlock _ le hnb _ x hf
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- The elements of an array of scalars have no container -/
-theorem scalarArray_elem {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ty : ScalarTy} {k : CArg}
-    {le : Layout} {n : Nat} (hl : layout resolve (.array (.scalar ty) k) = .ok (.block le n)) : noBlockL le = true := by
-  subst hres
-  have hl2 : layoutAt (layoutF (maxDepth - 1)) (.array (.scalar ty) (substCArg C k)) = .ok (.block le n) := hl
-  obtain ⟨_, _, le', -, hle', -, hb⟩ := layoutAt_array _ _ _ _ hl2
-  cases hb
-  rcases layoutAt_scalar' _ ty le hle' with ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> rfl
-
-/-- Fewer owned variables: the others not read, or holding blocks of their own -/
-theorem OwnInv.restrict {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {own own' : Own}
-    {lv : Nat → Prop} {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s : L.St}
-    (h : OwnInv W₀ R C resolve ctx own lv env s) (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s)
-    (hsub : ∀ i ∈ own', i ∈ own) (hnd : own'.Nodup) : OwnInv W₀ R C resolve ctx own' lv env s := by
-  obtain ⟨-, hown, hdis, hsafe⟩ := h
-  refine ⟨hnd, fun h hh => hown h (hsub h hh), fun τ τ' v v' off len off' len' x hv hv' hne hb hb' =>
-    hdis τ τ' v v' off len off' len' x (hsub _ hv) (hsub _ hv') hne hb hb', fun τ v l hv hl hnot => ?_⟩
-  by_cases hmem : v.toNat ∈ own
-  · -- a demoted owner: its footprint is its block, disjoint from the others
-    obtain ⟨τ₀, v₀, ty, k, off, len, hv₀, hτ, hb, htop⟩ := hown _ hmem
-    have hτ0 : τ = τ₀ := by
-      have h1 := Var.getElem?_toNat v; have h2 := Var.getElem?_toNat v₀
-      rw [hv₀] at h2; rw [h1] at h2; exact Option.some.inj h2
-    subst hτ0
-    have hbv : BlockOf resolve ctx s v off len := by
-      obtain ⟨le, n, la, hl₁, hla, hoff, hlen⟩ := hb
-      exact ⟨le, n, la, hl₁, by rw [← hv₀]; exact hla, hoff, hlen⟩
-    subst hτ
-    obtain ⟨ls, hls, -⟩ := hc.vars _ v l hv hl
-    have hpl : (Ty.array (.scalar ty) k : Ty N).plain := rfl
-    obtain ⟨hfpw, -⟩ := hc.fp _ v l hv hl hpl ls hls
-    have havoid : ∀ x, fpW s.mem l (ls.map s.loc) x → ¬ OwnBlock resolve ctx own' Γ s x := by
-      rintro x hx ⟨τ₁, v₁, off₁, len₁, hv₁, hb₁, h1, h2⟩
-      have hin := owner_fp R C hres rfl hbv hl hls hx
-      have hne : v.toNat ≠ v₁.toNat := fun he => hnot (he ▸ hv₁)
-      exact hdis _ _ v v₁ off len off₁ len₁ x hmem (hsub _ hv₁) hne hbv hb₁ hin.1 hin.2 ⟨h1, h2⟩
-    exact ⟨ls, fpW s.mem l (ls.map s.loc), hls, fun D m' hm hD => (hfpw.2 D m' hm hD).1, hfpw.1, havoid,
-      fun _ => ⟨hfpw, havoid⟩⟩
-  · obtain ⟨ls, S, hls, hfp, hbelow, havoid, hplain⟩ := hsafe τ v l hv hl hmem
-    exact ⟨ls, S, hls, hfp, hbelow, fun x hx hob => havoid x hx (OwnBlock.sub hsub hob),
-      fun hpl => ⟨(hplain hpl).1, fun x hx hob => (hplain hpl).2 x hx (OwnBlock.sub hsub hob)⟩⟩
-
-/-- Another frame, which the footprints of the live variables avoid -/
-theorem CtxRel.reframe {W : WEnv N} {resolve : Ty N → Ty N} {ctx : Ctx} {lv : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N W.env Γ} {s : L.St} (h : CtxRel W resolve ctx lv fr env s) (F : Nat → Prop)
-    (hF : ∀ a, F a → a < top s.mem)
-    (hav : ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), lv v.toNat → layout resolve τ = .ok l → τ.plain →
-      ∀ ls, ctx[v.toNat]? = some ls → ∀ a, F a → ¬ fpW s.mem l (ls.map s.loc) a) :
-    CtxRel W resolve ctx lv F env s :=
-  ⟨h.ok, h.vars, hF, fun τ v l hv hl hpl ls hls => ⟨(h.fp τ v l hv hl hpl ls hls).1, hav τ v l hv hl hpl ls hls⟩⟩
-
-/-- The frame of a value which does not read the owned variables `kept`: their blocks too -/
-theorem CtxRel.keep {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {own kept : Own}
-    {lv : Nat → Prop} {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s : L.St}
-    (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s) (hown : OwnInv W₀ R C resolve ctx own lv env s)
-    (hkept : ∀ i ∈ kept, i ∈ own ∧ ¬ lv i) :
-    CtxRel (W₀.instW R C) resolve ctx lv (fun a => fr a ∨ OwnBlock resolve ctx kept Γ s a) env s := by
-  obtain ⟨-, hownb, hdis, hsafe⟩ := hown
-  refine hc.reframe _ (fun a ha => ha.elim (hc.below a) ?_) fun τ v l hv hl hpl ls hls a ha hf => ?_
-  · rintro ⟨τ₁, v₁, off₁, len₁, hv₁, hb₁, h1, h2⟩
-    obtain ⟨τ₀, v₀, ty, k, off, len, hv₀, hτ, hb, htop⟩ := hownb _ (hkept _ hv₁).1
-    have hτ' : τ₁ = τ₀ := by
-      have e1 := Var.getElem?_toNat v₁; have e2 := Var.getElem?_toNat v₀
-      rw [hv₀] at e2; rw [e1] at e2; exact Option.some.inj e2
-    subst hτ'
-    have hb₀ : BlockOf resolve ctx s v₁ off len := by
-      obtain ⟨le, n, la, hl₁, hla, hoff, hlen⟩ := hb
-      exact ⟨le, n, la, hl₁, by rw [← hv₀]; exact hla, hoff, hlen⟩
-    obtain ⟨rfl, rfl⟩ := BlockOf.unique hb₁ hb₀
-    omega
-  rcases ha with ha | ha
-  · exact (hc.fp τ v l hv hl hpl ls hls).2 a ha hf
-  · obtain ⟨τ₁, v₁, off₁, len₁, hv₁, hb₁, h1, h2⟩ := ha
-    by_cases hmem : v.toNat ∈ own
-    · obtain ⟨τ₀, v₀, ty, k, off, len, hv₀, hτ, hb, -⟩ := hownb _ hmem
-      have hτ0 : τ = τ₀ := by
-        have e1 := Var.getElem?_toNat v; have e2 := Var.getElem?_toNat v₀
-        rw [hv₀] at e2; rw [e1] at e2; exact Option.some.inj e2
-      subst hτ0
-      have hbv : BlockOf resolve ctx s v off len := by
-        obtain ⟨le, n, la, hl₁, hla, hoff, hlen⟩ := hb
-        exact ⟨le, n, la, hl₁, by rw [← hv₀]; exact hla, hoff, hlen⟩
-      have hin := owner_fp R C hres hτ hbv hl hls hf
-      have hne : v.toNat ≠ v₁.toNat := fun he => (hkept _ hv₁).2 (he ▸ hv)
-      exact hdis _ _ v v₁ off len off₁ len₁ a hmem (hkept _ hv₁).1 hne hbv hb₁ hin.1 hin.2 ⟨h1, h2⟩
-    · obtain ⟨ls', S, hls', -, -, -, hplain⟩ := hsafe τ v l hv hl hmem
-      rw [hls] at hls'; cases hls'
-      exact (hplain hpl).2 a hf (OwnBlock.sub (fun i hi => (hkept i hi).1) ⟨τ₁, v₁, off₁, len₁, hv₁, hb₁, h1, h2⟩)
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- The frame of a value which reads variables without blocks only: the arena below its top -/
-theorem CtxRel.flat {W : WEnv N} {resolve : Ty N → Ty N} {ctx : Ctx} {lv : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N W.env Γ} {s : L.St} (hc : CtxRel W resolve ctx lv fr env s)
-    (hflat : ∀ (τ : Ty N) (v : Var N Γ τ), lv v.toNat → τ.flatB = true) :
-    CtxRel W resolve ctx lv (fun a => a < top s.mem) env s :=
-  hc.reframe _ (fun _ h => h) fun τ v l hv hl _ ls hls a _ hf => by
-    obtain ⟨ls', hls', hr⟩ := hc.vars τ v l hv hl
-    rw [hls] at hls'; cases hls'
-    exact (FpW_flat (hflat τ v hv) hr).2 a hf
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-/-- The same variable, by its index -/
-theorem BlockOf.of_toNat {resolve : Ty N → Ty N} {ctx : Ctx} {s : L.St} {Γ : List (Ty N)} {τ τ' : Ty N}
-    {v : Var N Γ τ} {v' : Var N Γ τ'} (h : v.toNat = v'.toNat) {off len : Nat}
-    (hb : BlockOf resolve ctx s v off len) : BlockOf resolve ctx s v' off len := by
-  have e1 := Var.getElem?_toNat v; have e2 := Var.getElem?_toNat v'
-  rw [h, e2] at e1
-  obtain rfl := (Option.some.inj e1).symm
-  obtain ⟨le, n, la, hl, hla, hoff, hlen⟩ := hb
-  exact ⟨le, n, la, hl, by rw [← h]; exact hla, hoff, hlen⟩
-
-/-- An owned block is below the top of the arena -/
-theorem OwnInv.block_top {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N (W₀.instW R C).env Γ} {s : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s) {τ : Ty N}
-    (v : Var N Γ τ) {off len : Nat} (hv : v.toNat ∈ own) (hb : BlockOf resolve ctx s v off len) :
-    off + len ≤ top s.mem := by
-  obtain ⟨τ₀, v₀, -, -, off₀, len₀, hv₀, -, hb₀, htop⟩ := h.2.1 _ hv
-  obtain ⟨rfl, rfl⟩ := BlockOf.unique hb (BlockOf.of_toNat hv₀ hb₀)
-  exact htop
-
-/-- A new variable owning a fresh block (at or above the top of the arena before); the other
-owned blocks stay owned -/
-theorem OwnInv_fresh {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N (W₀.instW R C).env Γ} {s₀ s : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s₀)
-    (hm : MemExt s₀.mem s.mem) (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s.loc y = s₀.loc y)
-    {τ : Ty N} {ty : ScalarTy} {k : CArg} (hτ : τ = .array (.scalar ty) k) {le : Layout} {n : Nat}
-    (hl : layout resolve τ = .ok (.block le n)) (l₀ : Nat) (x : τ.denote (W₀.instW R C).env)
-    (hfresh : ∀ y, (s.loc l₀).toNat ≤ y → y < (s.loc l₀).toNat + n * le.size → top s₀.mem ≤ y)
-    (hfit : (s.loc l₀).toNat + n * le.size ≤ top s.mem) :
-    OwnInv W₀ R C resolve ([l₀] :: ctx) (0 :: Own.shift own 1) (liveExt 1 lv) (x ::ₑ env) s := by
-  have hold : ∀ {τ' : Ty N} (v : Var N Γ τ') (off len : Nat), v.toNat ∈ own → BlockOf resolve ctx s₀ v off len →
-      off + len ≤ top s₀.mem := fun v _ _ hv hb => OwnInv.block_top W₀ R C h v hv hb
-  obtain ⟨hnd, hown, hdis, hsafe⟩ := h
-  have hbnew : BlockOf resolve ([l₀] :: ctx) s (.zero : Var N (τ :: Γ) τ) (s.loc l₀).toNat (n * le.size) :=
-    ⟨le, n, l₀, hl, rfl, rfl, rfl⟩
-  have hsucc : ∀ {τ' : Ty N} (v : Var N Γ τ') (off len : Nat),
-      BlockOf resolve ([l₀] :: ctx) s (.succ v : Var N (τ :: Γ) τ') off len ↔ BlockOf resolve ctx s₀ v off len := by
-    intro τ' v off len
-    rw [← BlockOf_ext hloc v off len]
-    constructor
-    · rintro ⟨le, n, la, hl, hla, hoff, hlen⟩; exact ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩
-    · rintro ⟨le, n, la, hl, hla, hoff, hlen⟩; exact ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩
-  have hmemS : ∀ (i : Nat), i + 1 ∈ (0 :: Own.shift own 1) ↔ i ∈ own := fun i => by simp [Own.shift]
-  have hnew : ∀ y, OwnBlock resolve ([l₀] :: ctx) (0 :: Own.shift own 1) (τ :: Γ) s y →
-      top s₀.mem ≤ y ∨ OwnBlock resolve ctx own Γ s₀ y := by
-    intro y hy
-    rcases (OwnBlock_cons0 [l₀] τ y).mp hy with ⟨off, len, hb, h1, h2⟩ | hy
-    · obtain ⟨rfl, rfl⟩ := BlockOf.unique hb hbnew; exact Or.inl (hfresh y h1 h2)
-    · exact Or.inr ((OwnBlock_ext hloc y).mp hy)
-  refine ⟨?_, fun h hh => ?_, fun τ₁ τ₂ v₁ v₂ off len off' len' y hv₁ hv₂ hne hb₁ hb₂ => ?_,
-    fun τ' v' l hv' hl' hnot => ?_⟩
-  · exact List.nodup_cons.mpr ⟨by simp [Own.shift], List.Nodup.map (fun a b h => by simpa using h) hnd⟩
-  · rcases List.mem_cons.mp hh with rfl | hh
-    · exact ⟨τ, .zero, ty, k, _, _, rfl, hτ, hbnew, hfit⟩
-    · simp only [Own.shift, List.mem_map] at hh
-      obtain ⟨h₀, hh₀, rfl⟩ := hh
-      obtain ⟨τ₀, v, ty₀, k₀, off, len, hv, hτ₀, hb, htop⟩ := hown h₀ hh₀
-      exact ⟨τ₀, .succ v, ty₀, k₀, off, len, by simp [Var.toNat, hv], hτ₀, (hsucc v off len).mpr hb,
-        Nat.le_trans htop hm.le_top⟩
-  · cases v₁ with
-    | zero =>
-      cases v₂ with
-      | zero => exact absurd rfl hne
-      | succ v₂ =>
-        obtain ⟨rfl, rfl⟩ := BlockOf.unique hb₁ hbnew
-        have := hold v₂ _ _ ((hmemS _).mp hv₂) ((hsucc v₂ off' len').mp hb₂)
-        intro h1 h2 ⟨h3, h4⟩
-        have := hfresh y h1 h2
-        omega
-    | succ v₁ =>
-      cases v₂ with
-      | zero =>
-        obtain ⟨rfl, rfl⟩ := BlockOf.unique hb₂ hbnew
-        have := hold v₁ _ _ ((hmemS _).mp hv₁) ((hsucc v₁ off len).mp hb₁)
-        intro h1 h2 ⟨h3, h4⟩
-        have := hfresh y h3 h4
-        omega
-      | succ v₂ =>
-        exact hdis _ _ v₁ v₂ off len off' len' y ((hmemS _).mp hv₁) ((hmemS _).mp hv₂)
-          (by simpa [Var.toNat] using hne) ((hsucc v₁ off len).mp hb₁) ((hsucc v₂ off' len').mp hb₂)
-  · cases v' with
-    | zero => exact absurd (List.mem_cons_self) hnot
-    | succ v' =>
-      have hnot' : v'.toNat ∉ own := fun hm' => hnot ((hmemS _).mpr hm')
-      obtain ⟨ls, S, hls, hfp, hbelow, havoid, hplain⟩ :=
-        hsafe τ' v' l (by simpa [liveExt, Var.toNat] using hv') hl' hnot'
-      have hmapl : ls.map s.loc = ls.map s₀.loc :=
-        List.map_congr_left fun y hy => hloc ls (List.mem_of_getElem? hls) y hy
-      refine ⟨ls, S, by simpa [Var.toNat] using hls, ?_, fun y hy => Nat.lt_of_lt_of_le (hbelow y hy) hm.le_top,
-        fun y hy hob => ?_, fun hpl => ?_⟩
-      · show Fp _ _ _ _ _ _ _
-        rw [hmapl]; exact hfp.stable hm (fun _ h => h.elim)
-      · rcases hnew y hob with h1 | h1
-        · have := hbelow y hy; omega
-        · exact havoid y hy h1
-      · obtain ⟨hfpw, havw⟩ := hplain hpl
-        have hs := (hfpw.2 _ _ hm (fun _ h => h.elim)).2
-        show FpW _ _ _ _ _ _ ∧ _
-        rw [hmapl]
-        refine ⟨hfpw.stable hm (fun _ h => h.elim), fun y hy hob => ?_⟩
-        have hy₀ := (hs y).mp hy
-        rcases hnew y hob with h1 | h1
-        · have := hfpw.1 y hy₀; omega
-        · exact havw y hy₀ h1
 
 omit [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 theorem Tys.flatB_append : ∀ (a b : List (Ty N)), Tys.flatB (a ++ b) = (Tys.flatB a && Tys.flatB b)
@@ -737,58 +448,6 @@ theorem Var.plainB : ∀ {Δ : List (Ty N)} {τ : Ty N}, Tys.plainB Δ = true �
   | _ :: _, _, h, .zero => by simp only [Tys.plainB, Bool.and_eq_true] at h; exact h.1
   | _ :: _, _, h, .succ v => by simp only [Tys.plainB, Bool.and_eq_true] at h; exact Var.plainB h.2 v
 
-/-! ### The owned blocks past a binding (phase L.5d G3) -/
-
-/-- The frame of the value of a binding (`ownBind`): the arena below its top for a fresh
-array of scalars; the frame and the blocks of the owned variables it does not read for a
-value with blocks -/
-def bindFrame (resolve : Ty N → Ty N) (ctx : Ctx) (own : Own) {α : Ty N} {Δ : List (Ty N)} (p : Pat N α Δ)
-    (fresh : Bool) (fvs : List Nat) (fr : Nat → Prop) (Γ : List (Ty N)) (s : L.St) : Nat → Prop :=
-  if fresh && p.isVar && scalarArray α then fun a => a < top s.mem
-  else if α.flatB then fr
-  else fun a => fr a ∨ OwnBlock resolve ctx (own.filter (!fvs.contains ·)) Γ s a
-
-theorem bindFrame_below {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N (W₀.instW R C).env Γ} {s : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s)
-    {α : Ty N} {Δ : List (Ty N)} (p : Pat N α Δ) (fresh : Bool) (fvs : List Nat) (hfr : ∀ a, fr a → a < top s.mem) :
-    ∀ a, bindFrame resolve ctx own p fresh fvs fr Γ s a → a < top s.mem := by
-  unfold bindFrame
-  split
-  · exact fun _ h => h
-  split
-  · exact hfr
-  rintro a (ha | ⟨τ, v, off, len, hv, hb, h1, h2⟩)
-  · exact hfr a ha
-  · have := OwnInv.block_top W₀ R C h v (List.mem_of_mem_filter hv) hb; omega
-
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-theorem bindFrame_fr {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {Γ : List (Ty N)} {s : L.St}
-    {α : Ty N} {Δ : List (Ty N)} (p : Pat N α Δ) (fresh : Bool) (fvs : List Nat) (hfr : ∀ a, fr a → a < top s.mem) :
-    ∀ a, fr a → bindFrame resolve ctx own p fresh fvs fr Γ s a := by
-  unfold bindFrame
-  split
-  · exact hfr
-  split
-  · exact fun _ h => h
-  · exact fun _ h => Or.inl h
-
-/-- The context relation on the variables a bound value reads (`lve`), at its frame -/
-theorem bindFrame_ctx {st : St N} (hres : st.resolve = subst R C) {ctx : Ctx} {own : Own} {lv lve : Nat → Prop}
-    {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s : L.St} {α : Ty N} {Δ : List (Ty N)} (p : Pat N α Δ)
-    (fresh : Bool) (fvs : List Nat) (hc : CtxRel (W₀.instW R C) st.resolve ctx lv fr env s)
-    (hown : OwnInv W₀ R C st.resolve ctx own lv env s) (hle : ∀ i, lve i → lv i) (hfvs : ∀ i, lve i → i ∈ fvs)
-    (hfresh : (fresh && p.isVar && scalarArray α) = true → ∀ (τ : Ty N) (v : Var N Γ τ), lve v.toNat →
-      τ.flatB = true) :
-    CtxRel (W₀.instW R C) st.resolve ctx lve (bindFrame st.resolve ctx own p fresh fvs fr Γ s) env s := by
-  unfold bindFrame
-  split
-  · rename_i h
-    exact (hc.mono hle).flat (hfresh h)
-  split
-  · exact hc.mono hle
-  · refine CtxRel.keep W₀ R C hres (hc.mono hle) (OwnInv.mono W₀ R C hown hle) fun i hi => ?_
-    obtain ⟨h1, h2⟩ := List.mem_filter.mp hi
-    exact ⟨h1, fun hl => by simp [hfvs i hl] at h2⟩
 
 omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 /-- Writes above the old top of the arena are allowed by every write set -/
@@ -805,107 +464,6 @@ theorem DestResW.dropAbove {D : Nat → Prop} {st : St N} {d : Dest} {ss : List 
   | locals ls => obtain ⟨s₁, h₁, hm, ht, hout, hq⟩ := h; exact ⟨s₁, h₁, hm.dropAbove, ht, hout, hq⟩
   | discard => obtain ⟨s₁, h₁, hfr⟩ := h; exact ⟨s₁, h₁, hfr.1.dropAbove, hfr.2⟩
 
-set_option maxHeartbeats 1000000 in
-include hW in
-/-- The continuation of a binding whose value is in the locals `stl`, at the frame of
-`bindFrame` (phase L.5d G3): the context relation on the live variables of `k`, its owned
-blocks (`ownBind`), the owned words written below the old top only where `own` was -/
-theorem bind_cont {st : St N} (hres : st.resolve = subst R C) {ctx : Ctx} {own : Own} {Γ Δ : List (Ty N)}
-    {α : Ty N} (p : Pat N α Δ) (stl : List Nat) {vs : List (List Nat)} (hvs : bindPat st.resolve p stl = .ok vs)
-    (hpα : α.plain) {lα : Layout} (hlα : layout st.resolve α = .ok lα) (hstl : stl.length = lα.size)
-    {lv lvk : Nat → Prop} (hlvk : ∀ i, lvk i → liveExt Δ.length lv i) (fresh : Bool) (fvs : List Nat)
-    {env : Env N (W₀.instW R C).env Γ} (x : α.denote (W₀.instW R C).env) {s₀ s₂ : L.St}
-    (hc : CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀) (hown : OwnInv W₀ R C st.resolve ctx own lv env s₀)
-    (hm : MemExt s₀.mem s₂.mem) (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s₂.loc y = s₀.loc y)
-    (hx : RepF (W₀.instW R C) (bindFrame st.resolve ctx own p fresh fvs fr Γ s₀) s₂.mem lα α x (stl.map s₂.loc)) :
-    CtxRel (W₀.instW R C) st.resolve (vs ++ ctx) lvk fr ((p.bindEnv x).append env) s₂ ∧
-    OwnInv W₀ R C st.resolve (vs ++ ctx) (ownBind own p fresh fvs) lvk ((p.bindEnv x).append env) s₂ ∧
-    ∀ y, OwnBlock st.resolve (vs ++ ctx) (ownBind own p fresh fvs) (Δ ++ Γ) s₂ y →
-      OwnBlock st.resolve ctx own Γ s₀ y ∨ top s₀.mem ≤ y := by
-  have hvsl := (bindPat_length st.resolve).1 p stl vs hvs
-  have hFb := bindFrame_below W₀ R C hown p fresh fvs hc.below
-  have hcb : CtxRel (W₀.instW R C) st.resolve vs (fun _ => True) (bindFrame st.resolve ctx own p fresh fvs fr Γ s₀)
-      (p.bindEnv x) s₂ :=
-    (bindPat_ctx W₀ R C hres).1 p stl vs hvs hpα lα hlα x s₂ hm.ok
-      (fun a ha => Nat.lt_of_lt_of_le (hFb a ha) hm.le_top) hx
-  have hc₀ : CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₂ := CtxRel_ext (instW_mono W₀ hW R C) hc hm hloc
-  refine ⟨(CtxRel_append vs ctx _ _ hvsl (hcb.frame (bindFrame_fr p fresh fvs hc.below)) hc₀).mono hlvk, ?_⟩
-  unfold ownBind
-  by_cases hf : (fresh && p.isVar && scalarArray α) = true
-  · -- a fresh array: owned
-    rw [if_pos hf]
-    have hFe : bindFrame st.resolve ctx own p fresh fvs fr Γ s₀ = fun a => a < top s₀.mem := by
-      unfold bindFrame; rw [if_pos hf]
-    rw [hFe] at hx
-    simp only [Bool.and_eq_true] at hf
-    obtain ⟨⟨-, hpv⟩, hsa⟩ := hf
-    cases p with
-    | ignore => simp [Pat.isVar] at hpv
-    | tuple _ => simp [Pat.isVar] at hpv
-    | var =>
-    obtain ⟨ty, k, rfl⟩ : ∃ ty k, α = .array (.scalar ty) k := by
-      cases α with
-      | array e k => cases e with
-        | scalar ty => exact ⟨ty, k, rfl⟩
-        | _ => simp [scalarArray] at hsa
-      | _ => simp [scalarArray] at hsa
-    simp only [bindPat, Pure.pure, Except.pure, Except.ok.injEq] at hvs
-    subst hvs
-    have hlα' := hlα
-    rw [layout_eq R C st hres] at hlα'
-    obtain ⟨n, hn, le, -, hle, -, rfl⟩ := layoutAt_array _ _ _ _ hlα'
-    obtain ⟨l₀, rfl⟩ : ∃ l₀, stl = [l₀] := by
-      match stl, hstl with
-      | [l₀], _ => exact ⟨l₀, rfl⟩
-    have hr := hx.1
-    rw [Rep_block] at hr
-    obtain ⟨off, hws, -, htop, -⟩ := hr
-    simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at hws
-    have hoffl : off < 2 ^ 64 := by have := hm.ok.1; have := hm.ok.2; omega
-    have hoffv : (s₂.loc l₀).toNat = off := by rw [hws]; exact UInt64.toNat_ofNat_of_lt' hoffl
-    have hpl : (Ty.array (.scalar ty) k : Ty N).plain := rfl
-    have hfresh : ∀ y, (s₂.loc l₀).toNat ≤ y → y < (s₂.loc l₀).toNat + n * le.size → top s₀.mem ≤ y := by
-      intro y h1 h2
-      refine Nat.le_of_not_lt fun hy => (hx.2 hpl).2 y hy ?_
-      simp only [List.map_cons, List.map_nil]
-      rw [fpW_block_one]
-      exact Or.inl ⟨h1, h2⟩
-    refine ⟨OwnInv.mono W₀ R C (OwnInv_fresh W₀ R C hown hm hloc rfl hlα l₀ x hfresh (by rw [hoffv]; exact htop))
-      hlvk, fun y hy => ?_⟩
-    rcases (OwnBlock_cons0 [l₀] _ y).mp hy with ⟨off', len', hb, h1, h2⟩ | hy
-    · obtain ⟨rfl, rfl⟩ := BlockOf.unique hb ⟨le, n, l₀, hlα, rfl, rfl, rfl⟩
-      exact Or.inr (hfresh y h1 h2)
-    · exact Or.inl ((OwnBlock_ext hloc y).mp hy)
-  rw [if_neg hf]
-  by_cases hfl : α.flatB = true
-  · -- a value without blocks: every owned block stays owned
-    rw [if_pos hfl]
-    refine ⟨OwnInv.mono W₀ R C (OwnInv_append W₀ R C vs ctx _ _ _ hvsl (OwnInv_ext W₀ R C hown hm hloc) ?_) hlvk,
-      fun y hy => Or.inl ((OwnBlock_ext hloc y).mp ((OwnBlock_append vs ctx own hvsl y).mp hy))⟩
-    intro τ' v' l' hl'
-    obtain ⟨ls', hls', hrep⟩ := hcb.vars τ' v' l' trivial hl'
-    have hfv := Var.flatB (Pat.flatB_bound p hfl) v'
-    exact ⟨ls', hls', fun _ => False, Fp_flat hfv hrep _, fun _ h => h.elim, fun _ h => h.elim,
-      fun _ => ⟨(FpW_flat hfv hrep).1, fun a ha _ => (FpW_flat hfv hrep).2 a ha⟩⟩
-  · -- a value with blocks: the owned blocks of the variables it does not read stay owned
-    rw [if_neg hfl]
-    have hFe : bindFrame st.resolve ctx own p fresh fvs fr Γ s₀ =
-        fun a => fr a ∨ OwnBlock st.resolve ctx (own.filter (!fvs.contains ·)) Γ s₀ a := by
-      unfold bindFrame; rw [if_neg (by simpa using hf), if_neg hfl]
-    have hsub : ∀ i ∈ own.filter (!fvs.contains ·), i ∈ own := fun i hi => (List.mem_filter.mp hi).1
-    have hown_k := OwnInv.restrict W₀ R C hres hown hc hsub (hown.1.filter _)
-    have hplΔ := Pat.plainB_bound p hpα
-    refine ⟨OwnInv.mono W₀ R C (OwnInv_append W₀ R C vs ctx _ _ _ hvsl (OwnInv_ext W₀ R C hown_k hm hloc) ?_) hlvk,
-      fun y hy => Or.inl (OwnBlock.sub hsub ((OwnBlock_ext hloc y).mp ((OwnBlock_append vs ctx _ hvsl y).mp hy)))⟩
-    intro τ' v' l' hl'
-    obtain ⟨ls', hls', -⟩ := hcb.vars τ' v' l' trivial hl'
-    obtain ⟨hfpw, hav⟩ := hcb.fp τ' v' l' trivial hl' (Var.plainB hplΔ v') ls' hls'
-    rw [hFe] at hav
-    have havk : ∀ a, fpW s₂.mem l' (ls'.map s₂.loc) a →
-        ¬ OwnBlock st.resolve ctx (own.filter (!fvs.contains ·)) Γ s₂ a :=
-      fun a ha hob => hav a (Or.inr ((OwnBlock_ext hloc a).mp hob)) ha
-    exact ⟨ls', hls', fpW s₂.mem l' (ls'.map s₂.loc), fun D m' hmD hD => (hfpw.2 D m' hmD hD).1, hfpw.1, havk,
-      fun _ => ⟨hfpw, havk⟩⟩
 
 omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 /-- The variables read are of descriptors without blocks -/
@@ -915,18 +473,1006 @@ theorem flatVars_mem {Γ : List (Ty N)} {fvs : List Nat} (h : flatVars Γ fvs = 
   rw [Var.getElem?_toNat] at this
   simpa using this
 
-set_option maxHeartbeats 1000000 in
+
+/-! ### The footprints of the variables holding owned locals -/
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem mem_ctxLocals {ctx : Ctx} {xs : List Nat} {la : Nat} :
+    la ∈ ctxLocals ctx xs ↔ ∃ i ∈ xs, ∃ ls, ctx[i]? = some ls ∧ la ∈ ls := by
+  simp only [ctxLocals, List.mem_flatMap]
+  constructor
+  · rintro ⟨i, hi, hl⟩
+    cases h : ctx[i]? with
+    | none => rw [h] at hl; simp at hl
+    | some ls => rw [h] at hl; exact ⟨i, hi, ls, h, hl⟩
+  · rintro ⟨i, hi, ls, hls, hl⟩
+    exact ⟨i, hi, by rw [hls]; exact hl⟩
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- The footprint of a variable: its residual footprint and the blocks of its owned locals -/
+theorem fpW_owned {m : L.Mem} {l : Layout} {ls : List Nat} {loc : Nat → L.Word} (hlen : l.size ≤ ls.length)
+    (own : Own) {x : Nat} (hf : fpW m l (ls.map loc) x) :
+    fpWO m l (ls.map loc) (ownP own ls) x ∨ ∃ la e', la ∈ ls ∧ (la, e') ∈ own ∧ blockAt (loc la).toNat e' x := by
+  rcases (fpW_split m l _ (ownP own ls) x).mp hf with h | h
+  · exact Or.inl h
+  · rw [ownW_iff l _ _ x (by simpa using hlen)] at h
+    obtain ⟨j, e, ⟨la, e', hla, hmem, hle⟩, -, hb⟩ := h
+    refine Or.inr ⟨la, e', List.mem_of_getElem? hla, hmem, ?_⟩
+    have : (ls.map loc).getD j 0 = loc la := by simp [List.getD_eq_getElem?_getD, hla]
+    rw [this] at hb
+    have := hb.2
+    exact ⟨hb.1, by omega⟩
+
+/-- The words of a live variable at the layout of its type -/
+theorem CtxRel.len {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {lv : Nat → Prop}
+    {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s : L.St}
+    (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s) {τ : Ty N} (v : Var N Γ τ) {l : Layout} (hv : lv v.toNat)
+    (hl : layout resolve τ = .ok l) (hpl : τ.plain) {ls : List Nat} (hls : ctx[v.toNat]? = some ls) :
+    l.size ≤ ls.length := by
+  obtain ⟨ls', hls', hr⟩ := hc.vars τ v l hv hl
+  rw [hls] at hls'; cases hls'
+  have := Rep_length (k := maxDepth) (by rw [hres] at hl; exact hl) ((Rep_instW W₀ R C l τ hpl _ _ _).mp hr)
+  simp at this; omega
+
+/-- The footprint of a live variable avoids the owned blocks whose locals it does not hold -/
+theorem OwnInv.fpW_avoid {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {own : Own}
+    {lv : Nat → Prop} {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s : L.St}
+    (h : OwnInv W₀ R C resolve ctx own lv env s) (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s)
+    {τ : Ty N} (v : Var N Γ τ) {l : Layout} (hv : lv v.toNat) (hl : layout resolve τ = .ok l) (hpl : τ.plain)
+    {ls : List Nat} (hls : ctx[v.toNat]? = some ls) {D : Own} (hD : ∀ p ∈ D, p ∈ own ∧ p.1 ∉ ls) {x : Nat}
+    (hx : OwnBlock D s x) : ¬ fpW s.mem l (ls.map s.loc) x := by
+  intro hf
+  obtain ⟨p, hp, hb⟩ := hx
+  obtain ⟨ls', hls', hres', -⟩ := h.2.2.2 τ v l hv hl
+  rw [hls] at hls'; cases hls'
+  rcases fpW_owned (CtxRel.len W₀ R C hres hc v hv hl hpl hls) own hf with hO | ⟨la, e', hla, hmem, hb'⟩
+  · exact hres' hpl x hO ⟨p, (hD p hp).1, hb⟩
+  · have hne : la ≠ p.1 := fun he => (hD p hp).2 (he ▸ hla)
+    exact h.2.2.1 (la, e') hmem p (hD p hp).1 hne x hb' hb
+
+/-- Fewer owned locals (a filter of them) -/
+theorem OwnInv.filter {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {own : Own}
+    {lv : Nat → Prop} {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s : L.St}
+    (h : OwnInv W₀ R C resolve ctx own lv env s) (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s)
+    (q : Nat × Nat → Bool) : OwnInv W₀ R C resolve ctx (own.filter q) lv env s := by
+  obtain ⟨hnd, hent, hdis, hvars⟩ := h
+  have hsub : ∀ p ∈ own.filter q, p ∈ own := fun p hp => (List.mem_filter.mp hp).1
+  refine ⟨((List.filter_sublist).map Prod.fst).nodup hnd, fun p hp => hent p (hsub p hp),
+    fun p hp p' hp' => hdis p (hsub p hp) p' (hsub p' hp'), fun τ v l hv hl => ?_⟩
+  obtain ⟨ls, hls, hpl, hnpl⟩ := hvars τ v l hv hl
+  refine ⟨ls, hls, fun hp x hx hob => ?_, fun hnp => ?_⟩
+  · rcases fpWO_mono s.mem l _ x hx (P' := ownP own ls) with hO | hW'
+    · exact hpl hp x hO (OwnBlock.sub hsub hob)
+    · rw [ownW_iff l _ _ x (by simpa using CtxRel.len W₀ R C hres hc v hv hl hp hls)] at hW'
+      obtain ⟨j, e, ⟨⟨la, e', hla, hmem, hle⟩, hnot⟩, -, hb⟩ := hW'
+      have hloc : (ls.map s.loc).getD j 0 = s.loc la := by simp [List.getD_eq_getElem?_getD, hla]
+      rw [hloc] at hb
+      obtain ⟨p', hp', hb'⟩ := hob
+      by_cases hpe : p'.1 = la
+      · have := own_eq_of_fst hnd (hsub p' hp') hmem hpe
+        subst this
+        exact hnot ⟨_, _, hla, hp', hle⟩
+      · have := hb.2
+        exact hdis (la, e') hmem p' (hsub p' hp') (Ne.symm hpe) x ⟨hb.1, by dsimp only; omega⟩ hb'
+  · obtain ⟨S, hfp, hb, hav⟩ := hnpl hnp
+    exact ⟨S, hfp, hb, fun x hx hob => hav x hx (OwnBlock.sub hsub hob)⟩
+
+/-- Another frame, which the footprints of the live variables avoid -/
+theorem CtxRel.reframe {W : WEnv N} {resolve : Ty N → Ty N} {ctx : Ctx} {lv : Nat → Prop} {Γ : List (Ty N)}
+    {env : Env N W.env Γ} {s : L.St} (h : CtxRel W resolve ctx lv fr env s) (F : Nat → Prop)
+    (hF : ∀ a, F a → a < top s.mem)
+    (hav : ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), lv v.toNat → layout resolve τ = .ok l → τ.plain →
+      ∀ ls, ctx[v.toNat]? = some ls → ∀ a, F a → ¬ fpW s.mem l (ls.map s.loc) a) :
+    CtxRel W resolve ctx lv F env s :=
+  ⟨h.ok, h.vars, hF, fun τ v l hv hl hpl ls hls => ⟨(h.fp τ v l hv hl hpl ls hls).1, hav τ v l hv hl hpl ls hls⟩⟩
+
+/-- The frame of a value which does not read the owned locals `D` (none of its live variables
+holds them): their blocks too -/
+theorem CtxRel.keep {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {own : Own}
+    {lv : Nat → Prop} {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s : L.St}
+    (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s) (hown : OwnInv W₀ R C resolve ctx own lv env s)
+    (D : Own) (hD : ∀ p ∈ D, p ∈ own ∧ ∀ (τ : Ty N) (v : Var N Γ τ) (ls : List Nat), lv v.toNat →
+      ctx[v.toNat]? = some ls → p.1 ∉ ls) :
+    CtxRel (W₀.instW R C) resolve ctx lv (fun a => fr a ∨ OwnBlock D s a) env s := by
+  refine hc.reframe _ (fun a ha => ha.elim (hc.below a) fun hb => hown.below W₀ R C (OwnBlock.sub
+    (fun p hp => (hD p hp).1) hb)) fun τ v l hv hl hpl ls hls a ha hf => ?_
+  rcases ha with ha | ha
+  · exact (hc.fp τ v l hv hl hpl ls hls).2 a ha hf
+  · exact OwnInv.fpW_avoid W₀ R C hres hown hc v hv hl hpl hls
+      (fun p hp => ⟨(hD p hp).1, (hD p hp).2 τ v ls hv hls⟩) ha hf
+
+omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
+/-- The frame of a value which reads variables without blocks only: the arena below its top -/
+theorem CtxRel.flat {W : WEnv N} {resolve : Ty N → Ty N} {ctx : Ctx} {lv : Nat → Prop} {Γ : List (Ty N)}
+    {env : Env N W.env Γ} {s : L.St} (hc : CtxRel W resolve ctx lv fr env s)
+    (hflat : ∀ (τ : Ty N) (v : Var N Γ τ), lv v.toNat → τ.flatB = true) :
+    CtxRel W resolve ctx lv (fun a => a < top s.mem) env s :=
+  hc.reframe _ (fun _ h => h) fun τ v l hv hl _ ls hls a _ hf => by
+    obtain ⟨ls', hls', hr⟩ := hc.vars τ v l hv hl
+    rw [hls] at hls'; cases hls'
+    exact (FpW_flat (hflat τ v hv) hr).2 a hf
+
+/-- The context relation after writes into owned blocks which no live variable holds -/
+theorem CtxRel.extW {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {own : Own}
+    {lv : Nat → Prop} {Γ : List (Ty N)} {env : Env N (W₀.instW R C).env Γ} {s₀ s₂ : L.St}
+    (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s₀) (hown : OwnInv W₀ R C resolve ctx own lv env s₀)
+    {D : Own} (hD : ∀ p ∈ D, p ∈ own ∧ ∀ (τ : Ty N) (v : Var N Γ τ) (ls : List Nat), lv v.toNat →
+      ctx[v.toNat]? = some ls → p.1 ∉ ls)
+    (hm : MemExtW (OwnBlock D s₀) s₀.mem s₂.mem) (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s₂.loc y = s₀.loc y) :
+    CtxRel (W₀.instW R C) resolve ctx lv fr env s₂ := by
+  have hmapl : ∀ (ls : List Nat), ls ∈ ctx → ls.map s₂.loc = ls.map s₀.loc := fun ls hls =>
+    List.map_congr_left fun y hy => hloc ls hls y hy
+  have havw : ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), lv v.toNat → layout resolve τ = .ok l → τ.plain →
+      ∀ ls, ctx[v.toNat]? = some ls → ∀ a, OwnBlock D s₀ a → ¬ fpW s₀.mem l (ls.map s₀.loc) a :=
+    fun τ v l hv hl hpl ls hls a ha => OwnInv.fpW_avoid W₀ R C hres hown hc v hv hl hpl hls
+      (fun p hp => ⟨(hD p hp).1, (hD p hp).2 τ v ls hv hls⟩) ha
+  refine ⟨hm.ok, fun τ v l hv hl => ?_, fun a ha => Nat.lt_of_lt_of_le (hc.below a ha) hm.le_top,
+    fun τ v l hv hl hpl ls hls => ?_⟩
+  · obtain ⟨ls, hls, hr⟩ := hc.vars τ v l hv hl
+    refine ⟨ls, hls, ?_⟩
+    rw [hmapl ls (List.mem_of_getElem? hls)]
+    by_cases hpl : τ.plain
+    · exact ((hc.fp τ v l hv hl hpl ls hls).1.2 _ _ hm (havw τ v l hv hl hpl ls hls)).1
+    · obtain ⟨ls', hls', -, hnpl⟩ := hown.2.2.2 τ v l hv hl
+      rw [hls] at hls'; cases hls'
+      obtain ⟨S, hfp, -, hav⟩ := hnpl hpl
+      exact hfp _ _ hm fun a ha hs => hav a hs (OwnBlock.sub (fun p hp => (hD p hp).1) ha)
+  · rw [hmapl ls (List.mem_of_getElem? hls)]
+    obtain ⟨hfp, hav⟩ := hc.fp τ v l hv hl hpl ls hls
+    have hs := (hfp.2 _ _ hm (havw τ v l hv hl hpl ls hls)).2
+    exact ⟨hfp.stable hm (havw τ v l hv hl hpl ls hls), fun a ha hf => hav a ha ((hs a).mp hf)⟩
+
+
+/-! ### The owned locals past a binding -/
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem mem_unread {own : Own} {ctx : Ctx} {xs : List Nat} {p : Nat × Nat} :
+    p ∈ own.unread ctx xs ↔ p ∈ own ∧ p.1 ∉ ctxLocals ctx xs := by
+  simp [Own.unread, List.mem_filter]
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem mem_kept {own : Own} {ctx : Ctx} {live fvs : List Nat} {lα : Layout} {p : Nat × Nat} :
+    p ∈ own.kept ctx live fvs lα ↔
+      p ∈ own ∧ p.1 ∈ ctxLocals ctx live ∧ (noBlockL lα = true ∨ p.1 ∉ ctxLocals ctx fvs) := by
+  simp [Own.kept, List.mem_filter]
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem mem_bound {isVar : Bool} {lα : Layout} {ls : List Nat} {out : Out} {p : Nat × Nat} :
+    p ∈ Own.bound isVar lα ls out ↔ isVar = true ∧ ∃ j, (j, p.2) ∈ staticBlocks lα ∧
+      (∃ q ∈ out, q.1 = j ∧ p.2 ≤ q.2) ∧ ls[j]? = some p.1 := by
+  unfold Own.bound
+  cases isVar with
+  | false => simp
+  | true =>
+    simp only [↓reduceIte, List.mem_filterMap, true_and]
+    constructor
+    · rintro ⟨⟨j, e⟩, hj, hf⟩
+      split at hf
+      · rename_i hany
+        simp only [Option.map_eq_some_iff] at hf
+        obtain ⟨l, hl, rfl⟩ := hf
+        simp only [List.any_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hany
+        obtain ⟨q, hq, hq1, hq2⟩ := hany
+        exact ⟨j, hj, ⟨q, hq, hq1, hq2⟩, hl⟩
+      · cases hf
+    · rintro ⟨j, hj, ⟨q, hq, hq1, hq2⟩, hl⟩
+      refine ⟨(j, p.2), hj, ?_⟩
+      have hany : (out.any fun q => q.1 == j && decide (p.2 ≤ q.2)) = true := by
+        simp only [List.any_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+        exact ⟨q, hq, hq1, hq2⟩
+      simp only [hany, ↓reduceIte, hl, Option.map_some]
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem nodup_getElem?_inj : ∀ {ls : List Nat}, ls.Nodup → ∀ {i j a : Nat}, ls[i]? = some a → ls[j]? = some a → i = j
+  | [], _, _, _, _, hi, _ => by simp at hi
+  | _ :: _, _, 0, 0, _, _, _ => rfl
+  | b :: ls, h, 0, j + 1, a, hi, hj => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hi
+    subst hi
+    exact absurd (List.mem_of_getElem? (by simpa using hj)) (List.nodup_cons.mp h).1
+  | b :: ls, h, i + 1, 0, a, hi, hj => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hj
+    subst hj
+    exact absurd (List.mem_of_getElem? (by simpa using hi)) (List.nodup_cons.mp h).1
+  | b :: ls, h, i + 1, j + 1, a, hi, hj => by
+    simp only [List.getElem?_cons_succ] at hi hj
+    rw [nodup_getElem?_inj (List.nodup_cons.mp h).2 hi hj]
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- The locals a variable gets from the owned positions of its value are distinct -/
+theorem bound_nodup {isVar : Bool} {lα : Layout} {ls : List Nat} {out : Out} (hls : ls.Nodup) :
+    ((Own.bound isVar lα ls out).map Prod.fst).Nodup := by
+  have key : ∀ (c : Nat × Nat → Bool) (ps : List (Nat × Nat)), (ps.map Prod.fst).Nodup →
+      ((ps.filterMap fun p => if c p then (ls[p.1]?).map fun l => (l, p.2) else none).map Prod.fst).Nodup := by
+    intro c ps hps
+    induction ps with
+    | nil => simp
+    | cons p ps ih =>
+      rw [List.map_cons, List.nodup_cons] at hps
+      rw [List.filterMap_cons]
+      split
+      · exact ih hps.2
+      · rename_i b hb
+        rw [List.map_cons, List.nodup_cons]
+        refine ⟨fun hm => ?_, ih hps.2⟩
+        split at hb
+        · simp only [Option.map_eq_some_iff] at hb
+          obtain ⟨l, hl, rfl⟩ := hb
+          simp only [List.mem_map, List.mem_filterMap] at hm
+          obtain ⟨⟨l', e'⟩, ⟨p', hp', hf⟩, hl'⟩ := hm
+          split at hf
+          · simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hf
+            obtain ⟨l'', hl'', rfl, rfl⟩ := hf
+            simp only at hl'
+            subst hl'
+            have := nodup_getElem?_inj hls hl hl''
+            exact hps.1 (List.mem_map.mpr ⟨p', hp', this.symm⟩)
+          · cases hf
+        · cases hb
+  unfold Own.bound
+  cases isVar
+  · simp
+  · exact key _ _ (staticBlocks_nodup lα)
+
+/-- A variable first -/
+theorem OwnVars_cons {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
+    {τ : Ty N} {env : Env N (W₀.instW R C).env Γ} {s : L.St} (ls : List Nat) (x : τ.denote (W₀.instW R C).env)
+    (hx : ∀ l, layout resolve τ = .ok l →
+      (τ.plain → ∀ y, fpWO s.mem l (ls.map s.loc) (ownP own ls) y → ¬ OwnBlock own s y) ∧
+      (¬ τ.plain → ∃ S, Fp (W₀.instW R C) s.mem l τ x (ls.map s.loc) S ∧ (∀ y, S y → y < top s.mem) ∧
+        ∀ y, S y → ¬ OwnBlock own s y))
+    (h : OwnVars W₀ R C resolve ctx own lv env s) :
+    OwnVars W₀ R C resolve (ls :: ctx) own (liveExt 1 lv) (x ::ₑ env) s := by
+  intro τ' v l hv hl
+  cases v with
+  | zero => exact ⟨ls, rfl, hx l hl⟩
+  | succ v =>
+    obtain ⟨ls', hls', h1, h2⟩ := h τ' v l (by simpa [liveExt, Var.toNat] using hv) hl
+    exact ⟨ls', by simpa [Var.toNat] using hls', h1, h2⟩
+
+/-- The variables bound before (all live), then the context -/
+theorem OwnVars_append {resolve : Ty N → Ty N} {own : Own} {lv : Nat → Prop} {s : L.St} :
+    ∀ {Δ₁ Δ₂ : List (Ty N)} (vs₁ vs₂ : Ctx) (env₁ : Env N (W₀.instW R C).env Δ₁) (env₂ : Env N (W₀.instW R C).env Δ₂),
+      vs₁.length = Δ₁.length → OwnVars W₀ R C resolve vs₁ own (fun _ => True) env₁ s →
+      OwnVars W₀ R C resolve vs₂ own lv env₂ s →
+      OwnVars W₀ R C resolve (vs₁ ++ vs₂) own (liveExt Δ₁.length lv) (env₁.append env₂) s
+  | _, _, [], vs₂, .nil, env₂, _, _, h₂ => h₂.mono W₀ R C fun i hi => by simpa [liveExt] using hi
+  | _, _, _ :: _, _, .nil, _, h, _, _ => by simp at h
+  | _, _, [], _, .cons _ _, _, h, _, _ => by simp at h
+  | _, _, ls :: vs₁, vs₂, .cons x env₁, env₂, hlen, h₁, h₂ => by
+    simp only [List.cons_append, Env.append]
+    have h₁' : OwnVars W₀ R C resolve vs₁ own (fun _ => True) env₁ s := fun τ v l _ hl => by
+      obtain ⟨ls', hls', h1, h2⟩ := h₁ τ (.succ v) l trivial hl
+      exact ⟨ls', by simpa [Var.toNat] using hls', h1, h2⟩
+    refine (OwnVars_cons W₀ R C ls x (fun l hl => ?_)
+      (OwnVars_append vs₁ vs₂ env₁ env₂ (by simpa using hlen) h₁' h₂)).mono W₀ R C (liveExt_succ _ lv)
+    obtain ⟨ls', hls', h1, h2⟩ := h₁ _ .zero l trivial hl
+    simp only [Var.toNat, List.getElem?_cons_zero, Option.some.injEq] at hls'
+    subst hls'
+    exact ⟨h1, h2⟩
+
+/-- Variables of plain descriptors whose footprints avoid the owned blocks (a frame) -/
+theorem OwnVars_of_frame {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
+    {env : Env N (W₀.instW R C).env Γ} {s : L.St}
+    (hc : CtxRel (W₀.instW R C) resolve ctx lv (OwnBlock own s) env s)
+    (hpl : ∀ (τ : Ty N) (v : Var N Γ τ), lv v.toNat → τ.plain) : OwnVars W₀ R C resolve ctx own lv env s := by
+  intro τ v l hv hl
+  obtain ⟨ls, hls, -⟩ := hc.vars τ v l hv hl
+  exact ⟨ls, hls, fun hp y hy hob => (hc.fp τ v l hv hl hp ls hls).2 y hob (fpWO_fpW hy),
+    fun hnp => absurd (hpl τ v hv) hnp⟩
+
+
+set_option maxHeartbeats 4000000 in
+include hW in
+/-- The continuation of a binding (phase L.5d G3.2), whose value is in the locals `stl`: from
+a state related on the live variables of the binding (`lv`, those of `live` among them) to
+the owned locals `own`, a run writing below the old top only the owned blocks the
+continuation does not read, and a value which avoids the owned blocks passed on and owns
+`out`: the context relation on the live variables of the continuation, its owned locals
+(`bindOwn`), owned in the state before or fresh -/
+theorem bind_cont {st : St N} (hres : st.resolve = subst R C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
+    {own : Own} {Γ Δ : List (Ty N)} {α : Ty N} (p : Pat N α Δ) (stl : List Nat) {vs : List (List Nat)}
+    (hvs : bindPat st.resolve p stl = .ok vs) (hpα : α.plain) {lα : Layout} (hlα : layout st.resolve α = .ok lα)
+    (hstl : stl.length = lα.size) (hnd : stl.Nodup) (hfresh : ∀ x ∈ stl, st.next ≤ x)
+    {lv lvk : Nat → Prop} (live fvs : List Nat) (hlive : ∀ i ∈ live, lv i)
+    (hlvk : ∀ i, lvk i → liveExt Δ.length (· ∈ live) i) (out : Out)
+    {env : Env N (W₀.instW R C).env Γ} (x : α.denote (W₀.instW R C).env) {s₀ s₂ : L.St}
+    (hc : CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀) (hown : OwnInv W₀ R C st.resolve ctx own lv env s₀)
+    (hm : MemExtW (OwnBlock (own.unread ctx live) s₀) s₀.mem s₂.mem)
+    (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s₂.loc y = s₀.loc y)
+    (hx : RepF (W₀.instW R C) fr s₂.mem lα α x (stl.map s₂.loc))
+    (hxk : ∀ a, OwnBlock (own.kept ctx live fvs lα) s₀ a → ¬ fpW s₂.mem lα (stl.map s₂.loc) a)
+    (hxo : OutOK (own.unread ctx live) s₀ s₂.mem lα (stl.map s₂.loc) out) :
+    CtxRel (W₀.instW R C) st.resolve (vs ++ ctx) lvk fr ((p.bindEnv x).append env) s₂ ∧
+    OwnInv W₀ R C st.resolve (vs ++ ctx) (bindOwn own ctx live fvs p.isVar lα stl out) lvk
+      ((p.bindEnv x).append env) s₂ ∧
+    ∀ y, OwnBlock (bindOwn own ctx live fvs p.isVar lα stl out) s₂ y → OwnBlock own s₀ y ∨ top s₀.mem ≤ y := by
+  have hvsl := (bindPat_length st.resolve).1 p stl vs hvs
+  obtain ⟨hnd₀, hent₀, hdis₀, hvars₀⟩ := hown
+  have hown₀ : OwnInv W₀ R C st.resolve ctx own lv env s₀ := ⟨hnd₀, hent₀, hdis₀, hvars₀⟩
+  -- the owned locals are locals of the context: below `st.next`, unchanged
+  have hown_lt : ∀ q ∈ own, q.1 < st.next := fun q hq => by
+    obtain ⟨⟨ls, hls, hq'⟩, -⟩ := hent₀ q hq
+    exact hctxb ls hls q.1 hq'
+  have hown_loc : ∀ q ∈ own, s₂.loc q.1 = s₀.loc q.1 := fun q hq => by
+    obtain ⟨⟨ls, hls, hq'⟩, -⟩ := hent₀ q hq
+    exact hloc ls hls q.1 hq'
+  have hkept_own : ∀ q ∈ own.kept ctx live fvs lα, q ∈ own := fun q hq => (mem_kept.mp hq).1
+  have hkb : ∀ a, OwnBlock (own.kept ctx live fvs lα) s₂ a ↔ OwnBlock (own.kept ctx live fvs lα) s₀ a :=
+    OwnBlock_ext (fun q hq => hown_loc q (hkept_own q hq))
+  -- the old live variables hold no owned local of the bound statement
+  have hD : ∀ q ∈ own.unread ctx live, q ∈ own ∧ ∀ (τ : Ty N) (v : Var N Γ τ) (ls : List Nat),
+      (· ∈ live) v.toNat → ctx[v.toNat]? = some ls → q.1 ∉ ls := fun q hq => by
+    obtain ⟨hq, hnl⟩ := mem_unread.mp hq
+    exact ⟨hq, fun τ v ls hv hls hql => hnl (mem_ctxLocals.mpr ⟨_, hv, ls, hls, hql⟩)⟩
+  have hc' := hc.mono hlive
+  have hown' := hown₀.mono W₀ R C hlive
+  have hc₂ : CtxRel (W₀.instW R C) st.resolve ctx (· ∈ live) fr env s₂ :=
+    CtxRel.extW W₀ R C hres hc' hown' hD hm hloc
+  -- the words of the value
+  have hws_len : (stl.map s₂.loc).length = lα.size := by rw [List.length_map, hstl]
+  have hgetD : ∀ j la, stl[j]? = some la → (stl.map s₂.loc).getD j 0 = s₂.loc la := fun j la h => by
+    simp [List.getD_eq_getElem?_getD, h]
+  -- the owned blocks of the value: owned by the bound statement, or fresh
+  have hval : ∀ a, ownW lα (stl.map s₂.loc) (outP out) a → a < top s₂.mem ∧
+      ((∃ q ∈ own, q.1 ∉ ctxLocals ctx live ∧ blockAt (s₀.loc q.1).toNat q.2 a) ∨ top s₀.mem ≤ a) := by
+    intro a ha
+    obtain ⟨h1, h2⟩ := hxo.1 a ha
+    refine ⟨h1, h2.imp (fun ⟨q, hq, hb⟩ => ⟨q, (mem_unread.mp hq).1, (mem_unread.mp hq).2, hb⟩) id⟩
+  -- the static blocks owned by the variable
+  have hnewb : ∀ q ∈ Own.bound p.isVar lα stl out, ∃ j, (j, q.2) ∈ staticBlocks lα ∧ stl[j]? = some q.1 ∧
+      outP out j q.2 ∧ ∀ a, blockAt (s₂.loc q.1).toNat q.2 a → ownW lα (stl.map s₂.loc) (outP out) a := by
+    intro q hq
+    obtain ⟨-, j, hj, ⟨q', hq', hq1, hq2⟩, hl⟩ := mem_bound.mp hq
+    have hop : outP out j q.2 := ⟨q'.2, by rw [← hq1]; exact hq', hq2⟩
+    refine ⟨j, hj, hl, hop, fun a hb => ?_⟩
+    rw [ownW_iff lα _ _ a (by omega)]
+    exact ⟨j, q.2, hop, staticBlocks_ownAt lα j q.2 hj _, by rw [hgetD j q.1 hl]; exact hb⟩
+  have hnew_stl : ∀ q ∈ Own.bound p.isVar lα stl out, q.1 ∈ stl := fun q hq => by
+    obtain ⟨j, -, hl, -⟩ := hnewb q hq
+    exact List.mem_of_getElem? hl
+  have hkept_ctx : ∀ q ∈ own.kept ctx live fvs lα, q.1 < st.next := fun q hq => hown_lt q (hkept_own q hq)
+  -- the owned blocks of the continuation: owned before, or fresh
+  have hwrite : ∀ y, OwnBlock (bindOwn own ctx live fvs p.isVar lα stl out) s₂ y → OwnBlock own s₀ y ∨ top s₀.mem ≤ y := by
+    rintro y ⟨q, hq, hb⟩
+    rcases List.mem_append.mp hq with hq | hq
+    · exact Or.inl ⟨q, hkept_own q hq, by rw [← hown_loc q (hkept_own q hq)]; exact hb⟩
+    · obtain ⟨j, -, -, -, hw⟩ := hnewb q hq
+      rcases (hval y (hw y hb)).2 with ⟨q', hq', -, hb'⟩ | h
+      · exact Or.inl ⟨q', hq', hb'⟩
+      · exact Or.inr h
+  -- the bound variables, at the frame of the owned blocks passed on
+  have hFr : RepF (W₀.instW R C) (fun a => fr a ∨ OwnBlock (own.kept ctx live fvs lα) s₂ a) s₂.mem lα α x
+      (stl.map s₂.loc) :=
+    ⟨hx.1, fun hp => ⟨(hx.2 hp).1, fun a ha hf => ha.elim (fun h => (hx.2 hp).2 a h hf)
+      (fun h => hxk a ((hkb a).mp h) hf)⟩⟩
+  have hFb : ∀ a, (fr a ∨ OwnBlock (own.kept ctx live fvs lα) s₂ a) → a < top s₂.mem := by
+    rintro a (ha | ⟨q, hq, hb⟩)
+    · exact Nat.lt_of_lt_of_le (hc.below a ha) hm.le_top
+    · rw [hown_loc q (hkept_own q hq)] at hb
+      exact Nat.lt_of_lt_of_le ((hent₀ q (hkept_own q hq)).2 a hb) hm.le_top
+  have hcb := (bindPat_ctx W₀ R C hres).1 p stl vs hvs hpα lα hlα x s₂ hm.ok hFb hFr
+  refine ⟨(CtxRel_append vs ctx _ _ hvsl (hcb.frame fun a h => Or.inl h) hc₂).mono hlvk, ⟨?_, ?_, ?_, ?_⟩, hwrite⟩
+  · -- distinct locals
+    rw [bindOwn, List.map_append, List.nodup_append]
+    refine ⟨((List.filter_sublist).map Prod.fst).nodup hnd₀, bound_nodup hnd, fun a ha b hb hab => ?_⟩
+    obtain ⟨q, hq, rfl⟩ := List.mem_map.mp ha
+    obtain ⟨q', hq', rfl⟩ := List.mem_map.mp hb
+    have h1 := hkept_ctx q hq
+    have h2 := hfresh _ (hnew_stl q' hq')
+    omega
+  · -- the owned blocks: locals of the context, below the top
+    intro q hq
+    rcases List.mem_append.mp hq with hq | hq
+    · obtain ⟨⟨ls, hls, hql⟩, hb⟩ := hent₀ q (hkept_own q hq)
+      refine ⟨⟨ls, List.mem_append_right _ hls, hql⟩, fun a ha => ?_⟩
+      rw [hown_loc q (hkept_own q hq)] at ha
+      exact Nat.lt_of_lt_of_le (hb a ha) hm.le_top
+    · obtain ⟨j, -, -, -, hw⟩ := hnewb q hq
+      have hvar : p.isVar = true := (mem_bound.mp hq).1
+      cases p with
+      | ignore => simp [Pat.isVar] at hvar
+      | tuple _ => simp [Pat.isVar] at hvar
+      | var =>
+        simp only [bindPat, Pure.pure, Except.pure, Except.ok.injEq] at hvs
+        subst hvs
+        exact ⟨⟨stl, by simp, hnew_stl q hq⟩, fun a ha => (hval a (hw a ha)).1⟩
+  · -- pairwise disjoint
+    intro q hq q' hq' hne y hb hb'
+    rcases List.mem_append.mp hq with hq | hq <;> rcases List.mem_append.mp hq' with hq' | hq'
+    · rw [hown_loc q (hkept_own q hq)] at hb; rw [hown_loc q' (hkept_own q' hq')] at hb'
+      exact hdis₀ q (hkept_own q hq) q' (hkept_own q' hq') hne y hb hb'
+    · obtain ⟨j, -, -, -, hw⟩ := hnewb q' hq'
+      rw [hown_loc q (hkept_own q hq)] at hb
+      rcases (hval y (hw y hb')).2 with ⟨q'', hq'', hnl, hb''⟩ | htop
+      · have hne' : q.1 ≠ q''.1 := fun he => hnl (he ▸ (mem_kept.mp hq).2.1)
+        exact hdis₀ q (hkept_own q hq) q'' hq'' hne' y hb hb''
+      · have := (hent₀ q (hkept_own q hq)).2 y hb; omega
+    · obtain ⟨j, -, -, -, hw⟩ := hnewb q hq
+      rw [hown_loc q' (hkept_own q' hq')] at hb'
+      rcases (hval y (hw y hb)).2 with ⟨q'', hq'', hnl, hb''⟩ | htop
+      · have hne' : q'.1 ≠ q''.1 := fun he => hnl (he ▸ (mem_kept.mp hq').2.1)
+        exact hdis₀ q' (hkept_own q' hq') q'' hq'' hne' y hb' hb''
+      · have := (hent₀ q' (hkept_own q' hq')).2 y hb'; omega
+    · obtain ⟨j, hj, hl, hop, hw⟩ := hnewb q hq
+      obtain ⟨j', hj', hl', hop', hw'⟩ := hnewb q' hq'
+      have hjj : j ≠ j' := fun he => hne (by rw [he] at hl; rw [hl] at hl'; exact Option.some.inj hl')
+      refine hxo.2.1 j q.2 j' q'.2 hop hop' hjj (staticBlocks_ownAt lα j q.2 hj _)
+        (staticBlocks_ownAt lα j' q'.2 hj' _) y ?_ ?_
+      · rw [hgetD j q.1 hl]; exact hb
+      · rw [hgetD j' q'.1 hl']; exact hb'
+  · -- the live variables: the bound ones, then those of the context
+    refine OwnVars.mono W₀ R C (OwnVars_append W₀ R C vs ctx _ _ hvsl ?_ ?_) hlvk
+    · -- the bound variables
+      by_cases hvar : p.isVar = true
+      · cases p with
+        | ignore => simp [Pat.isVar] at hvar
+        | tuple _ => simp [Pat.isVar] at hvar
+        | var =>
+        simp only [bindPat, Pure.pure, Except.pure, Except.ok.injEq] at hvs
+        subst hvs
+        intro τ v l _ hl
+        cases v with
+        | succ v => exact nomatch v
+        | zero =>
+        rw [hlα] at hl; cases hl
+        refine ⟨stl, rfl, fun _ y hy hob => ?_, fun hnp => absurd hpα hnp⟩
+        rcases fpWO_mono s₂.mem lα _ y hy (P' := outP out) with hO | hW'
+        · obtain ⟨q, hq, hb⟩ := hob
+          rcases List.mem_append.mp hq with hq | hq
+          · exact hxk y ((hkb y).mp ⟨q, hq, hb⟩) (fpWO_fpW hO)
+          · obtain ⟨j, -, -, -, hw⟩ := hnewb q hq
+            exact hxo.2.2.1 y hO (hw y hb)
+        · obtain ⟨q, hq, hb⟩ := hob
+          have hW'' := hW'
+          rw [ownW_iff lα _ _ y (by omega)] at hW''
+          obtain ⟨j₁, e₁, ⟨hp₁, hn₁⟩, ha₁, hb₁⟩ := hW''
+          rcases List.mem_append.mp hq with hq | hq
+          · rcases (hval y (ownW_mono (fun j e h => h.1) lα _ y hW')).2 with ⟨q'', hq'', hnl, hb''⟩ | htop
+            · rw [hown_loc q (hkept_own q hq)] at hb
+              have hne' : q.1 ≠ q''.1 := fun he => hnl (he ▸ (mem_kept.mp hq).2.1)
+              exact hdis₀ q (hkept_own q hq) q'' hq'' hne' y hb hb''
+            · rw [hown_loc q (hkept_own q hq)] at hb
+              have := (hent₀ q (hkept_own q hq)).2 y hb; omega
+          · obtain ⟨j₂, hj₂, hl₂, hop₂, -⟩ := hnewb q hq
+            by_cases hj : j₁ = j₂
+            · subst hj
+              obtain rfl := ownAt_unique lα _ j₁ e₁ q.2 ha₁ (staticBlocks_ownAt lα j₁ q.2 hj₂ _)
+              exact hn₁ ⟨q.1, q.2, hl₂, List.mem_append_right _ hq, Nat.le_refl _⟩
+            · exact hxo.2.1 j₁ e₁ j₂ q.2 hp₁ hop₂ hj ha₁ (staticBlocks_ownAt lα j₂ q.2 hj₂ _) y hb₁
+                (by rw [hgetD j₂ q.1 hl₂]; exact hb)
+      · -- no owned position: the frame of the owned blocks passed on
+        have hnone : Own.bound p.isVar lα stl out = [] := by simp [Own.bound, hvar]
+        refine OwnVars_of_frame W₀ R C (hcb.frame fun a h => Or.inr ?_) fun τ v _ => Var.plainB (Pat.plainB_bound p hpα) v
+        obtain ⟨q, hq, hb⟩ := h
+        rw [bindOwn, hnone, List.append_nil] at hq
+        exact ⟨q, hq, hb⟩
+    · -- the variables of the context
+      intro τ v l hv hl
+      have hv' : v.toNat ∈ live := hv
+      obtain ⟨ls, hls, hpl₀, hnpl₀⟩ := hvars₀ τ v l (hlive _ hv') hl
+      have hmapl : ls.map s₂.loc = ls.map s₀.loc := List.map_congr_left fun y hy => hloc ls (List.mem_of_getElem? hls) y hy
+      refine ⟨ls, hls, fun hp y hy hob => ?_, fun hnp => ?_⟩
+      · rw [hmapl] at hy
+        obtain ⟨hfpw, -⟩ := hc.fp τ v l (hlive _ hv') hl hp ls hls
+        have havw : ∀ a, OwnBlock (own.unread ctx live) s₀ a → ¬ fpW s₀.mem l (ls.map s₀.loc) a :=
+          fun a ha => OwnInv.fpW_avoid W₀ R C hres hown' hc' v hv' hl hp hls
+            (fun q hq => ⟨(hD q hq).1, (hD q hq).2 τ v ls hv' hls⟩) ha
+        rw [fpWO_extW hm hfpw.1 havw] at hy
+        have hlen := CtxRel.len W₀ R C hres hc' v hv' hl hp hls
+        rcases fpWO_mono s₀.mem l _ y hy (P' := ownP own ls) with hO | hW'
+        · obtain ⟨q, hq, hb⟩ := hob
+          rcases List.mem_append.mp hq with hq | hq
+          · rw [hown_loc q (hkept_own q hq)] at hb
+            exact hpl₀ hp y hO ⟨q, hkept_own q hq, hb⟩
+          · obtain ⟨j, -, -, -, hw⟩ := hnewb q hq
+            rcases (hval y (hw y hb)).2 with ⟨q'', hq'', -, hb''⟩ | htop
+            · exact hpl₀ hp y hO ⟨q'', hq'', hb''⟩
+            · have := hfpw.1 y (fpWO_fpW hO); omega
+        · rw [ownW_iff l _ _ y (by simpa using hlen)] at hW'
+          obtain ⟨j, e, ⟨⟨la, e', hla, hmem, hle⟩, hn⟩, -, hb₁⟩ := hW'
+          have hloc₁ : (ls.map s₀.loc).getD j 0 = s₀.loc la := by simp [List.getD_eq_getElem?_getD, hla]
+          rw [hloc₁] at hb₁
+          have hy₁ : blockAt (s₀.loc la).toNat e' y := ⟨hb₁.1, by have := hb₁.2; omega⟩
+          obtain ⟨q, hq, hb⟩ := hob
+          rcases List.mem_append.mp hq with hq | hq
+          · rw [hown_loc q (hkept_own q hq)] at hb
+            by_cases hqe : q.1 = la
+            · have := own_eq_of_fst hnd₀ (hkept_own q hq) hmem hqe
+              subst this
+              exact hn ⟨_, _, hla, List.mem_append_left _ hq, hle⟩
+            · exact hdis₀ (la, e') hmem q (hkept_own q hq) (Ne.symm hqe) y hy₁ hb
+          · obtain ⟨j', -, -, -, hw⟩ := hnewb q hq
+            rcases (hval y (hw y hb)).2 with ⟨q'', hq'', hnl, hb''⟩ | htop
+            · have hne' : la ≠ q''.1 := fun he => hnl (he ▸ mem_ctxLocals.mpr ⟨_, hv', ls, hls,
+                List.mem_of_getElem? hla⟩)
+              exact hdis₀ (la, e') hmem q'' hq'' hne' y hy₁ hb''
+            · have := (hent₀ (la, e') hmem).2 y hy₁; omega
+      · obtain ⟨S, hfp, hb, hav⟩ := hnpl₀ hnp
+        rw [hmapl]
+        refine ⟨S, hfp.stable hm (fun a ha hs => hav a hs (OwnBlock.sub (fun q hq => (hD q hq).1) ha)),
+          fun a ha => Nat.lt_of_lt_of_le (hb a ha) hm.le_top, fun a ha hob => ?_⟩
+        obtain ⟨q, hq, hbq⟩ := hob
+        rcases List.mem_append.mp hq with hq | hq
+        · rw [hown_loc q (hkept_own q hq)] at hbq
+          exact hav a ha ⟨q, hkept_own q hq, hbq⟩
+        · obtain ⟨j, -, -, -, hw⟩ := hnewb q hq
+          rcases (hval a (hw a hbq)).2 with ⟨q'', hq'', -, hb''⟩ | htop
+          · exact hav a ha ⟨q'', hq'', hb''⟩
+          · have := hb a ha; omega
+
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- A fresh array of elements without blocks owns its block -/
+theorem freshOut_ok {own : Own} {s₀ : L.St} {m : L.Mem} {lα : Layout} {ws : List L.Word}
+    (hlen : ws.length = lα.size) (hb : ∀ a, fpW m lα ws a → a < top m)
+    (hfresh : ∀ a, a < top s₀.mem → ¬ fpW m lα ws a) : OutOK own s₀ m lα ws (freshOut lα) := by
+  cases lα with
+  | block le n =>
+    simp only [freshOut]
+    split
+    · rename_i hnb
+      obtain ⟨w, rfl⟩ : ∃ w, ws = [w] := by
+        match ws, hlen with
+        | [w], _ => exact ⟨w, rfl⟩
+      have hP : outP [(0, n * le.size)] 0 (n * le.size) := ⟨_, List.mem_singleton_self _, Nat.le_refl _⟩
+      refine ⟨fun a ha => ?_, fun j e j' e' _ _ hne ha ha' => ?_, fun a hf ho => ?_, fun _ => by
+        rw [hlen]⟩
+      · rw [ownW_block_one] at ha
+        have hf : fpW m (.block le n) [w] a := by rw [fpW_block_one]; exact Or.inl ha.2
+        exact ⟨hb a hf, Or.inr (Nat.le_of_not_lt fun h => hfresh a h hf)⟩
+      · rw [ownAt_block] at ha ha'; omega
+      · rw [fpWO_block_one] at hf
+        rcases hf with ⟨hn, -⟩ | ⟨i, -, hf⟩
+        · exact hn hP
+        · exact fpW_noBlock m le hnb _ a hf
+    · exact OutOK_nil _ _ _ _ _
+  | _ => exact OutOK_nil _ _ _ _ _
+
+include hW in
+/-- The frame of a bound value: the blocks of the owned locals it does not read; the arena
+below the old top when its variables have no blocks -/
+theorem bound_frame {st : St N} (hres : st.resolve = subst R C) {ctx : Ctx} {own : Own} {Γ : List (Ty N)}
+    {lv : Nat → Prop} {env : Env N (W₀.instW R C).env Γ} {s₀ : L.St} (fvs : List Nat) (hfvs : ∀ i ∈ fvs, lv i)
+    (hc : CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀) (hown : OwnInv W₀ R C st.resolve ctx own lv env s₀)
+    (fresh : Bool) (hfl : fresh = true → flatVars Γ fvs = true) :
+    CtxRel (W₀.instW R C) st.resolve ctx (· ∈ fvs)
+      (if fresh then (· < top s₀.mem) else fun a => fr a ∨ OwnBlock (own.unread ctx fvs) s₀ a) env s₀ := by
+  split
+  · rename_i hf
+    exact (hc.mono hfvs).flat fun τ v hv => flatVars_mem (hfl hf) v hv
+  · refine CtxRel.keep W₀ R C hres (hc.mono hfvs) (hown.mono W₀ R C hfvs) _ fun q hq => ?_
+    obtain ⟨hq, hnl⟩ := mem_unread.mp hq
+    exact ⟨hq, fun τ v ls hv hls hql => hnl (mem_ctxLocals.mpr ⟨_, hv, ls, hls, hql⟩)⟩
+
+/-- The owned blocks a binding passes on avoid its value, at the frame of `bound_frame` -/
+theorem bound_kept {ctx : Ctx} {own : Own} {live fvs : List Nat} {lα : Layout} {s₀ : L.St} {m : L.Mem}
+    {ws : List L.Word} (fresh : Bool) (hbelow : ∀ q ∈ own, ∀ a, blockAt (s₀.loc q.1).toNat q.2 a → a < top s₀.mem)
+    (hav : ∀ a, (if fresh then (· < top s₀.mem) else fun a => fr a ∨ OwnBlock (own.unread ctx fvs) s₀ a) a →
+      ¬ fpW m lα ws a) :
+    ∀ a, OwnBlock (own.kept ctx live fvs lα) s₀ a → ¬ fpW m lα ws a := by
+  rintro a ⟨q, hq, hb⟩ hf
+  obtain ⟨hq, -, hnb⟩ := mem_kept.mp hq
+  cases fresh with
+  | true => exact hav a (by simp only [↓reduceIte]; exact hbelow q hq a hb) hf
+  | false =>
+    rcases hnb with hnb | hnl
+    · exact fpW_noBlock m lα hnb ws a hf
+    · exact hav a (by simp only [Bool.false_eq_true, ↓reduceIte]; exact Or.inr ⟨q, mem_unread.mpr ⟨hq, hnl⟩, hb⟩) hf
+
+
+/-! ### Moves (phase L.5d G3.2) -/
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- An element at two positions occurs twice -/
+theorem count_ge_two : ∀ {l : List L.Expr} {i j : Nat} {x : L.Expr}, i ≠ j → l[i]? = some x → l[j]? = some x →
+    2 ≤ l.count x
+  | [], _, _, _, _, hi, _ => by simp at hi
+  | _ :: _, 0, 0, _, hne, _, _ => absurd rfl hne
+  | y :: l, 0, j + 1, x, _, hi, hj => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hi; subst hi
+    simp only [List.getElem?_cons_succ] at hj
+    have := List.count_pos_iff.mpr (List.mem_of_getElem? hj)
+    simp only [List.count_cons, beq_self_eq_true, ↓reduceIte]; omega
+  | y :: l, i + 1, 0, x, _, hi, hj => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hj; subst hj
+    simp only [List.getElem?_cons_succ] at hi
+    have := List.count_pos_iff.mpr (List.mem_of_getElem? hi)
+    simp only [List.count_cons, beq_self_eq_true, ↓reduceIte]; omega
+  | y :: l, i + 1, j + 1, x, hne, hi, hj => by
+    simp only [List.getElem?_cons_succ] at hi hj
+    have := count_ge_two (by omega) hi hj
+    simp only [List.count_cons]; split <;> omega
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem moveOut_mem {own : Own} {vals : List L.Expr} {j e : Nat} (h : (j, e) ∈ moveOut own vals) :
+    ∃ la, vals[j]? = some (.var la) ∧ vals.count (.var la) = 1 ∧ (la, e) ∈ own := by
+  simp only [moveOut, List.mem_filterMap, List.mem_range] at h
+  obtain ⟨j', -, hf⟩ := h
+  split at hf
+  · rename_i la hla
+    split at hf
+    · rename_i hc
+      simp only [Option.map_eq_some_iff] at hf
+      obtain ⟨p, hp, he⟩ := hf
+      simp only [Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      have hp1 := List.find?_some hp
+      simp only [beq_iff_eq] at hp1
+      refine ⟨la, hla, by simpa using hc, ?_⟩
+      rw [← hp1]; exact List.mem_of_find?_eq_some hp
+    · cases hf
+  · cases hf
+
+/-- A move runs no statement -/
+theorem move_pure {σ : TyEnv} {ctx : Ctx} : ∀ (n : Nat),
+    (∀ {Γ : List (Ty N)} {α : Ty N} (e : IExpr N F G σ Γ α) (st : St N), sizeOf e ≤ n → e.isMove = true →
+      ∀ v, expr st ctx e = .ok v → v.stmts = [] ∧ v.st = st) ∧
+    (∀ {Γ tys : List (Ty N)} (es : IExprs N F G σ Γ tys) (st : St N), sizeOf es ≤ n → es.isMove = true →
+      ∀ v, exprs st ctx es = .ok v → v.stmts = [] ∧ v.st = st)
+  | 0 => ⟨fun e _ hn => by cases e <;> simp at hn, fun es _ hn => by cases es <;> simp at hn⟩
+  | n + 1 => by
+    obtain ⟨ihe, ihes⟩ := move_pure (σ := σ) (ctx := ctx) n
+    refine ⟨fun e st hsz hmv v hv => ?_, fun es st hsz hmv v hv => ?_⟩
+    · cases e <;> simp only [IExpr.isMove, Bool.false_eq_true] at hmv
+      case var x =>
+        cases hls : ctx[x.toNat]? with
+        | none => simp only [expr, lookup, hls, Bind.bind, Except.bind] at hv; cases hv
+        | some ls =>
+          simp only [expr, lookup, hls, Bind.bind, Except.bind, Pure.pure, Except.pure] at hv
+          cases hv; exact ⟨rfl, rfl⟩
+      case tuple es =>
+        exact ihes es st (by simp at hsz; omega) hmv v (by simpa [expr] using hv)
+      case continue_ α β e =>
+        simp only [expr, Bind.bind, Except.bind] at hv
+        split at hv
+        · cases hv
+        rename_i ve hve
+        split at hv
+        · cases hv
+        simp only [Pure.pure, Except.pure, Except.ok.injEq] at hv
+        subst hv
+        exact ihe e st (by simp at hsz; omega) hmv ve hve
+      case break_ α β e =>
+        simp only [expr, Bind.bind, Except.bind] at hv
+        split at hv
+        · cases hv
+        rename_i ve hve
+        split at hv
+        · cases hv
+        simp only [Pure.pure, Except.pure, Except.ok.injEq] at hv
+        subst hv
+        exact ihe e st (by simp at hsz; omega) hmv ve hve
+    · cases es with
+      | nil => simp only [exprs, Pure.pure, Except.pure, Except.ok.injEq] at hv; subst hv; exact ⟨rfl, rfl⟩
+      | cons e es =>
+        simp only [IExprs.isMove, Bool.and_eq_true] at hmv
+        simp only [exprs, Bind.bind, Except.bind] at hv
+        split at hv
+        · cases hv
+        rename_i ve hve
+        obtain ⟨h1, h2⟩ := ihe e st (by simp at hsz; omega) hmv.1 ve hve
+        split at hv
+        · cases hv
+        rename_i ves hves
+        rw [h2] at hves
+        obtain ⟨h3, h4⟩ := ihes es st (by simp at hsz; omega) hmv.2 ves hves
+        simp only [Pure.pure, Except.pure, Except.ok.injEq] at hv
+        subst hv
+        exact ⟨by simp [h1, h3], h4⟩
+
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- The runs of L are deterministic -/
+theorem RunsTo.det {p : L.Prog} {ss : List L.Stmt} {s₀ s₁ s₁' : L.St} {sig sig' : L.Sig}
+    (h : RunsTo p ss s₀ sig s₁) (h' : RunsTo p ss s₀ sig' s₁') : sig = sig' ∧ s₁ = s₁' := by
+  obtain ⟨n, hn⟩ := h
+  obtain ⟨n', hn'⟩ := h'
+  have h1 := RunsTo.le hn (Nat.le_max_left n n')
+  have h2 := RunsTo.le hn' (Nat.le_max_right n n')
+  rw [h1] at h2
+  simp only [Except.ok.injEq, Prod.mk.injEq] at h2
+  exact h2
+
+
+/-- The owned positions of the value of a term: moved, fresh, or none -/
+theorem valOut_eq {Γ : List (Ty N)} {τ : Ty N} (resolve : Ty N → Ty N) (own : Own)
+    (e : IExpr N F G (W₀.instW R C).env Γ τ) (vals : List L.Expr) :
+    valOut resolve own e vals = if (e.isMove && τ.plainB && !(moveOut own vals).isEmpty) then moveOut own vals
+      else if (flatVars Γ e.fvs && τ.plainB) then freshOutT resolve τ else [] := by
+  unfold valOut
+  by_cases h1 : e.isMove = true <;> by_cases h2 : τ.plainB = true <;>
+    by_cases h3 : moveOut own vals = [] <;> simp [h1, h2, h3]
+
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem lt_of_getElem?_some {α : Type} {l : List α} {k : Nat} {x : α} (h : l[k]? = some x) : k < l.length := by
+  by_contra hc
+  rw [List.getElem?_eq_none (by omega)] at h
+  cases h
+
+/-- The residual footprint of a moved value: within the residual footprint of one of the
+variables it is made of (at the positions of its words in the value) -/
+theorem move_decomp {st : St N} (hres : st.resolve = subst R C) {ctx : Ctx} {Γ : List (Ty N)}
+    {env : Env N (W₀.instW R C).env Γ} {s : L.St} : ∀ (n : Nat),
+    (∀ {α : Ty N} (e : IExpr N F G (W₀.instW R C).env Γ α), sizeOf e ≤ n → e.isMove = true → α.plain →
+      ∀ (v : Val N), expr st ctx e = .ok v → ∀ (lα : Layout), layout st.resolve α = .ok lα →
+      CtxRel (W₀.instW R C) st.resolve ctx (· ∈ e.fvs) fr env s →
+      (v.vals.map (pval s.loc)).length = lα.size ∧
+      ∀ (P : Nat → Nat → Prop) (a : Nat), fpWO s.mem lα (v.vals.map (pval s.loc)) P a →
+        ∃ (j₀ : Nat) (τx : Ty N) (x : Var N Γ τx) (lx : Layout) (lsx : List Nat), x.toNat ∈ e.fvs ∧
+          ctx[x.toNat]? = some lsx ∧ layout st.resolve τx = .ok lx ∧ τx.plain ∧
+          (∀ i la, lsx[i]? = some la → v.vals[j₀ + i]? = some (.var la)) ∧
+          fpWO s.mem lx (lsx.map s.loc) (fun i => P (j₀ + i)) a) ∧
+    (∀ {tys : List (Ty N)} (es : IExprs N F G (W₀.instW R C).env Γ tys), sizeOf es ≤ n → es.isMove = true →
+      Tys.plainB tys = true → ∀ (v : Val N), exprs st ctx es = .ok v →
+      ∀ (ls : List Layout), layoutsAt (layoutF (maxDepth - 1)) (substs R C tys) = .ok ls →
+      CtxRel (W₀.instW R C) st.resolve ctx (· ∈ es.fvs) fr env s →
+      (v.vals.map (pval s.loc)).length = Layout.sizes ls ∧
+      ∀ (P : Nat → Nat → Prop) (a : Nat), fpWOs s.mem ls (v.vals.map (pval s.loc)) P a →
+        ∃ (j₀ : Nat) (τx : Ty N) (x : Var N Γ τx) (lx : Layout) (lsx : List Nat), x.toNat ∈ es.fvs ∧
+          ctx[x.toNat]? = some lsx ∧ layout st.resolve τx = .ok lx ∧ τx.plain ∧
+          (∀ i la, lsx[i]? = some la → v.vals[j₀ + i]? = some (.var la)) ∧
+          fpWO s.mem lx (lsx.map s.loc) (fun i => P (j₀ + i)) a)
+  | 0 => ⟨fun e hn => by cases e <;> simp at hn, fun es hn => by cases es <;> simp at hn⟩
+  | n + 1 => by
+    obtain ⟨ihe, ihes⟩ := move_decomp hres (env := env) (s := s) n
+    refine ⟨fun e hsz hmv hpα v hv lα hlα hc => ?_, fun es hsz hmv hpl v hv ls hls hc => ?_⟩
+    · cases e <;> simp only [IExpr.isMove, Bool.false_eq_true] at hmv
+      case var x =>
+        cases hlsx : ctx[x.toNat]? with
+        | none => simp only [expr, lookup, hlsx, Bind.bind, Except.bind] at hv; cases hv
+        | some lsx =>
+          simp only [expr, lookup, hlsx, Bind.bind, Except.bind, Pure.pure, Except.pure] at hv
+          cases hv
+          have hx : x.toNat ∈ (IExpr.var x : IExpr N F G (W₀.instW R C).env Γ _).fvs := by simp [IExpr.fvs]
+          obtain ⟨lsx', hlsx', hr⟩ := hc.vars _ x lα hx hlα
+          rw [hlsx] at hlsx'; cases hlsx'
+          have hlen : (lsx.map s.loc).length = lα.size := rep_len W₀ R C hres hpα hlα hr
+          have hmap : (vars lsx).map (pval s.loc) = lsx.map s.loc := by simp [vars, List.map_map, Function.comp, pval]
+          refine ⟨by rw [hmap]; exact hlen, fun P a hf => ⟨0, _, x, lα, lsx, hx, hlsx, hlα, hpα, fun i la hi => ?_, ?_⟩⟩
+          · simp [vars, hi]
+          · rw [hmap] at hf; simpa using hf
+      case tuple es =>
+        rename_i tys
+        have hl₀ := hlα
+        rw [layout_eq R C st hres] at hlα
+        simp only [subst] at hlα
+        obtain ⟨ls, rfl, hls⟩ := layoutAt_tuple _ _ _ hlα
+        obtain ⟨hlen, hdec⟩ := ihes es (by simp at hsz; omega) hmv (plain_tuple tys hpα) v (by simpa [expr] using hv) ls hls
+          (by simpa [IExpr.fvs] using hc)
+        refine ⟨by simpa [Layout.size] using hlen, fun P a hf => ?_⟩
+        rw [fpWO_tuple] at hf
+        obtain ⟨j₀, τx, x, lx, lsx, hxf, h1, h2, h3, h4, h5⟩ := hdec P a hf
+        exact ⟨j₀, τx, x, lx, lsx, by simpa [IExpr.fvs] using hxf, h1, h2, h3, h4, h5⟩
+      case continue_ α β e =>
+        have hl₀ := hlα
+        rw [layout_eq R C st hres] at hlα
+        simp only [subst] at hlα
+        obtain ⟨la, lb, rfl, ha, hb⟩ := layoutAt_cf _ _ _ _ hlα
+        simp only [expr, Bind.bind, Except.bind] at hv
+        split at hv
+        · cases hv
+        rename_i ve hve
+        simp only [slots, layout_eq R C st hres, hb, Bind.bind, Except.bind, Pure.pure, Except.pure] at hv
+        cases hv
+        obtain ⟨hlen, hdec⟩ := ihe e (by simp at hsz; omega) hmv (plain_cf _ _ hpα).1 ve hve la
+          (by rw [layout_eq R C st hres]; exact ha) (by simpa [IExpr.fvs] using hc)
+        have hws : (word 0 :: ve.vals ++ List.replicate lb.size (word 0)).map (pval s.loc) =
+            0 :: ve.vals.map (pval s.loc) ++ zeros lb.size := by
+          simp [List.map_replicate, pval_word, zeros]
+        refine ⟨by rw [hws]; simp [Layout.size, zeros, hlen]; omega, fun P a hf => ?_⟩
+        rw [hws, fpWO_cont_words s.mem la lb _ hlen] at hf
+        obtain ⟨j₀, τx, x, lx, lsx, hxf, h1, h2, h3, h4, h5⟩ := hdec _ a hf
+        refine ⟨1 + j₀, τx, x, lx, lsx, by simpa [IExpr.fvs] using hxf, h1, h2, h3, fun i la' hi => ?_, ?_⟩
+        · have := h4 i la' hi
+          show (word 0 :: (ve.vals ++ List.replicate lb.size (word 0)))[1 + j₀ + i]? = _
+          rw [show 1 + j₀ + i = (j₀ + i) + 1 by omega, List.getElem?_cons_succ, List.getElem?_append_left
+            (lt_of_getElem?_some this)]
+          exact this
+        · simpa [Nat.add_assoc] using h5
+      case break_ α β e =>
+        have hl₀ := hlα
+        rw [layout_eq R C st hres] at hlα
+        simp only [subst] at hlα
+        obtain ⟨la, lb, rfl, ha, hb⟩ := layoutAt_cf _ _ _ _ hlα
+        simp only [expr, Bind.bind, Except.bind] at hv
+        split at hv
+        · cases hv
+        rename_i ve hve
+        simp only [slots, layout_eq R C st hres, ha, Bind.bind, Except.bind, Pure.pure, Except.pure] at hv
+        cases hv
+        obtain ⟨hlen, hdec⟩ := ihe e (by simp at hsz; omega) hmv (plain_cf _ _ hpα).2 ve hve lb
+          (by rw [layout_eq R C st hres]; exact hb) (by simpa [IExpr.fvs] using hc)
+        have hws : (word 1 :: List.replicate la.size (word 0) ++ ve.vals).map (pval s.loc) =
+            1 :: zeros la.size ++ ve.vals.map (pval s.loc) := by
+          simp [List.map_replicate, pval_word, zeros]
+        refine ⟨by rw [hws]; simp [Layout.size, zeros, hlen]; omega, fun P a hf => ?_⟩
+        rw [hws, fpWO_done_words s.mem la lb] at hf
+        obtain ⟨j₀, τx, x, lx, lsx, hxf, h1, h2, h3, h4, h5⟩ := hdec _ a hf
+        refine ⟨1 + la.size + j₀, τx, x, lx, lsx, by simpa [IExpr.fvs] using hxf, h1, h2, h3, fun i la' hi => ?_, ?_⟩
+        · have := h4 i la' hi
+          show (word 1 :: (List.replicate la.size (word 0) ++ ve.vals))[1 + la.size + j₀ + i]? = _
+          rw [show 1 + la.size + j₀ + i = (la.size + (j₀ + i)) + 1 by omega, List.getElem?_cons_succ,
+            List.getElem?_append_right (by simp)]
+          simpa using this
+        · simpa [Nat.add_assoc] using h5
+    · cases es with
+      | nil =>
+        simp only [exprs, Pure.pure, Except.pure, Except.ok.injEq] at hv
+        subst hv
+        obtain rfl := layoutsAt_nil _ _ hls
+        exact ⟨rfl, fun P a hf => by rw [fpWOs_nil] at hf; exact hf.elim⟩
+      | cons e es =>
+        simp only [IExprs.isMove, Bool.and_eq_true] at hmv
+        obtain ⟨hpe, hpes⟩ := plains_cons _ _ hpl
+        simp only [substs] at hls
+        obtain ⟨l, ls', rfl, hl, hls'⟩ := layoutsAt_cons _ _ _ _ hls
+        simp only [exprs, Bind.bind, Except.bind] at hv
+        split at hv
+        · cases hv
+        rename_i ve hve
+        split at hv
+        · cases hv
+        rename_i ves hves
+        simp only [Pure.pure, Except.pure, Except.ok.injEq] at hv
+        subst hv
+        have hst := (move_pure (σ := (W₀.instW R C).env) (ctx := ctx) (sizeOf e)).1 e st (Nat.le_refl _) hmv.1 ve hve
+        rw [hst.2] at hves
+        obtain ⟨hlen₁, hdec₁⟩ := ihe e (by simp at hsz; omega) hmv.1 hpe ve hve l
+          (by rw [layout_eq R C st hres]; exact hl) (hc.mono fun i hi => by simp [IExprs.fvs, hi])
+        obtain ⟨hlen₂, hdec₂⟩ := ihes es (by simp at hsz; omega) hmv.2 hpes ves hves ls' hls'
+          (hc.mono fun i hi => by simp [IExprs.fvs, hi])
+        simp only [List.map_append]
+        refine ⟨by simp [Layout.sizes, hlen₁, hlen₂], fun P a hf => ?_⟩
+        rw [fpWOs_cons_append s.mem l ls' _ _ hlen₁] at hf
+        rcases hf with hf | hf
+        · obtain ⟨j₀, τx, x, lx, lsx, hxf, h1, h2, h3, h4, h5⟩ := hdec₁ P a hf
+          refine ⟨j₀, τx, x, lx, lsx, by simp [IExprs.fvs, hxf], h1, h2, h3, fun i la hi => ?_, h5⟩
+          have := h4 i la hi
+          rw [List.getElem?_append_left (lt_of_getElem?_some this)]
+          exact this
+        · obtain ⟨j₀, τx, x, lx, lsx, hxf, h1, h2, h3, h4, h5⟩ := hdec₂ _ a hf
+          have hl1 : ve.vals.length = l.size := by simpa using hlen₁
+          refine ⟨l.size + j₀, τx, x, lx, lsx, by simp [IExprs.fvs, hxf], h1, h2, h3, fun i la hi => ?_, ?_⟩
+          · have := h4 i la hi
+            rw [List.getElem?_append_right (by omega), show l.size + j₀ + i - ve.vals.length = j₀ + i by omega]
+            exact this
+          · simpa [Nat.add_assoc] using h5
+
+
+/-- The owned positions of a moved value: the owned locals it reads once -/
+theorem move_ok {st : St N} (hres : st.resolve = subst R C) {ctx : Ctx} {own : Own} {Γ : List (Ty N)}
+    {env : Env N (W₀.instW R C).env Γ} {s₀ : L.St} {α : Ty N} (e : IExpr N F G (W₀.instW R C).env Γ α)
+    (hmv : e.isMove = true) (hpα : α.plain) {v : Val N} (hv : expr st ctx e = .ok v) {lα : Layout}
+    (hlα : layout st.resolve α = .ok lα) {lv : Nat → Prop} (hlv : ∀ i ∈ e.fvs, lv i)
+    (hc : CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀) (hown : OwnInv W₀ R C st.resolve ctx own lv env s₀) :
+    OutOK own s₀ s₀.mem lα (v.vals.map (pval s₀.loc)) (moveOut own v.vals) := by
+  obtain ⟨hlen, hdec⟩ := (move_decomp W₀ R C hres (env := env) (s := s₀) (sizeOf e)).1 e (Nat.le_refl _) hmv hpα v
+    hv lα hlα (hc.mono hlv)
+  have hws : ∀ j la, v.vals[j]? = some (.var la) → (v.vals.map (pval s₀.loc)).getD j 0 = s₀.loc la := by
+    intro j la h; simp [List.getD_eq_getElem?_getD, h, pval]
+  have hpos : ∀ j e, outP (moveOut own v.vals) j e → ∃ la e', v.vals[j]? = some (.var la) ∧
+      v.vals.count (.var la) = 1 ∧ (la, e') ∈ own ∧ e ≤ e' := by
+    rintro j e ⟨e', hm, hle⟩
+    obtain ⟨la, h1, h2, h3⟩ := moveOut_mem hm
+    exact ⟨la, e', h1, h2, h3, hle⟩
+  have hblk : ∀ a, ownW lα (v.vals.map (pval s₀.loc)) (outP (moveOut own v.vals)) a → ∃ j la e', 
+      v.vals[j]? = some (.var la) ∧ v.vals.count (.var la) = 1 ∧ (la, e') ∈ own ∧
+      blockAt (s₀.loc la).toNat e' a ∧ ∃ e, outP (moveOut own v.vals) j e := by
+    intro a ha
+    rw [ownW_iff lα _ _ a (by omega)] at ha
+    obtain ⟨j, e, hp, -, hb⟩ := ha
+    obtain ⟨la, e', h1, h2, h3, hle⟩ := hpos j e hp
+    rw [hws j la h1] at hb
+    exact ⟨j, la, e', h1, h2, h3, ⟨hb.1, by have := hb.2; omega⟩, e, hp⟩
+  refine ⟨fun a ha => ?_, ?_, fun a hf ho => ?_, fun _ => by omega⟩
+  · obtain ⟨j, la, e', -, -, hm, hb, -⟩ := hblk a ha
+    exact ⟨(hown.2.1 _ hm).2 a hb, Or.inl ⟨_, hm, hb⟩⟩
+  · intro j e j' e' hp hp' hne _ _ a hb hb'
+    obtain ⟨la, e₁, h1, h2, h3, hle⟩ := hpos j e hp
+    obtain ⟨la', e₁', h1', h2', h3', hle'⟩ := hpos j' e' hp'
+    rw [hws j la h1] at hb; rw [hws j' la' h1'] at hb'
+    have hla : la ≠ la' := fun heq => by subst heq; have := count_ge_two hne h1 h1'; omega
+    exact hown.2.2.1 _ h3 _ h3' hla a ⟨hb.1, by dsimp only; have := hb.2; omega⟩
+      ⟨hb'.1, by dsimp only; have := hb'.2; omega⟩
+  · -- the residual footprint is within that of a variable the value is made of
+    obtain ⟨j₀, τx, x, lx, lsx, hxf, hlsx, hlx, hpx, hval, hfx⟩ := hdec _ a hf
+    obtain ⟨j₂, la₂, e₂', h1₂, h2₂, hm₂, hb₂, e₂, hp₂⟩ := hblk a ho
+    obtain ⟨ls, hls, hpl, -⟩ := hown.2.2.2 τx x lx (hlv _ hxf) hlx
+    rw [hlsx] at hls; cases hls
+    rcases fpWO_mono s₀.mem lx _ a hfx (P' := ownP own lsx) with hO | hW'
+    · exact hpl hpx a hO ⟨_, hm₂, hb₂⟩
+    · rw [ownW_iff lx _ _ a (by simpa using CtxRel.len W₀ R C hres hc x (hlv _ hxf) hlx hpx hlsx)] at hW'
+      obtain ⟨i₁, e₁, ⟨⟨la₁, e₁', hli, hm₁, hle₁⟩, hn₁⟩, -, hb₁⟩ := hW'
+      have hloc₁ : (lsx.map s₀.loc).getD i₁ 0 = s₀.loc la₁ := by simp [List.getD_eq_getElem?_getD, hli]
+      rw [hloc₁] at hb₁
+      by_cases hla : la₁ = la₂
+      · subst hla
+        have hv₁ := hval i₁ la₁ hli
+        have hj : j₀ + i₁ = j₂ := by
+          by_contra hne
+          have := count_ge_two hne hv₁ h1₂; omega
+        obtain ⟨e'', hm'', hle''⟩ := hp₂
+        obtain ⟨la'', h1'', -, h3''⟩ := moveOut_mem hm''
+        rw [h1₂] at h1''; cases h1''
+        have := own_eq_of_fst hown.1 hm₁ h3'' rfl
+        simp only [Prod.mk.injEq] at this
+        exact hn₁ ⟨e'', by rw [hj]; exact hm'', by omega⟩
+      · exact hown.2.2.1 _ hm₁ _ hm₂ hla a ⟨hb₁.1, by dsimp only; have := hb₁.2; omega⟩ hb₂
+
+
+/-! ### The bindings -/
+
+set_option maxHeartbeats 4000000 in
 include hplat hW hal in
-/-- `let p := e; k`: the owned blocks of `k` by `ownBind` -/
-theorem letVal_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st : St N}
+/-- The continuation of a binding of a statement's value (`letStmt`, `bindStmt`), from the
+run of the bound statement into the locals `ls` -/
+theorem bindS_run {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st st₁ st₂ : St N}
     (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
     {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ α : Ty N} {Δ : List (Ty N)}
-    (e : IExpr N F G (W₀.instW R C).env Γ α) (p : Pat N α Δ) (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ)
-    (hsz : sizeOf (Stmt.letVal e p k) ≤ n + 1)
-    (hdp : ∀ ls, d = .locals ls → τ.value.plain) (hstd : (Stmt.letVal e p k).std)
-    (hcal : (Stmt.letVal e p k).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx own d (.letVal e p k) = .ok (ss, st')) (hl : layout st.resolve τ.value = .ok l) :
-    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.letVal e p k).fvs) d ss st' l (Stmt.letVal e p k).execU := by
+    (p : Pat N α Δ) (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ) (hszk : sizeOf k ≤ n)
+    (hdp : ∀ ls, d = .locals ls → τ.value.plain) (hstdk : k.std) (hcalk : k.callees W₀ R C prog)
+    (hpα : α.plain) {lα : Layout} (hlα : layout st.resolve α = .ok lα) (ls : List Nat) (hnd : ls.Nodup)
+    (hrange : ∀ x ∈ ls, st.next ≤ x ∧ x < st₁.next) (hst₁ : StOK st st₁)
+    (hst₂ : StOK st₁ st₂) (fvs : List Nat) (outB : Out) {vs : List (List Nat)}
+    (hvs : bindPat st₂.resolve p ls = .ok vs) {sk : List L.Stmt} {st' : St N} {out : Out}
+    (hk : stmt st₂ (vs ++ ctx) (bindOwn own ctx (down Δ.length k.fvs) fvs p.isVar lα ls outB) d k = .ok (sk, st', out))
+    (hl : layout st.resolve τ.value = .ok l) :
+    StOK st₂ st' ∧ ∀ (env : Env N (W₀.instW R C).env Γ) (x : α.denote (W₀.instW R C).env)
+      (v : τ.value.denote (W₀.instW R C).env), k.execU ((p.bindEnv x).append env) = some v → ∃ NK,
+      ∀ (fr : Nat → Prop) (s₀ s₁ : L.St) (lv : Nat → Prop), (∀ i ∈ down Δ.length k.fvs, lv i) →
+        CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → OwnInv W₀ R C st.resolve ctx own lv env s₀ →
+        MemExtW (OwnBlock (own.unread ctx (down Δ.length k.fvs)) s₀) s₀.mem s₁.mem →
+        (∀ ls' ∈ ctx, ∀ y ∈ ls', s₁.loc y = s₀.loc y) → NK ≤ free s₁.mem →
+        RepF (W₀.instW R C) fr s₁.mem lα α x (ls.map s₁.loc) →
+        (∀ a, OwnBlock (own.kept ctx (down Δ.length k.fvs) fvs lα) s₀ a → ¬ fpW s₁.mem lα (ls.map s₁.loc) a) →
+        OutOK (own.unread ctx (down Δ.length k.fvs)) s₀ s₁.mem lα (ls.map s₁.loc) outB →
+        DestResW prog (fun y => OwnBlock own s₀ y ∨ top s₀.mem ≤ y) st₂ d sk s₁ NK
+          (fun m ws => RepF (W₀.instW R C) fr m l τ.value v ws ∧ OutOK own s₀ m l ws out) := by
+  have hst₂' := hst₁.trans hst₂
+  have hvsl := (bindPat_length st₂.resolve).1 p ls vs hvs
+  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
+    have hm := (bindPat_mem st₂.resolve).1 p ls vs hvs ls' hls' x hx
+    exact hrange x hm
+  have hK := ihsO st₂ (hst₂'.res hres) (hst₂'.resC hresC) (vs ++ ctx)
+    (CtxBelow.append (fun ls' hls' x hx => by have := (hvs_below ls' hls' x hx).2; have := hst₂.1; omega)
+      (hctxb.mono hst₂'.1))
+    _ d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₂'.1) k
+    hszk hdp hstdk hcalk sk st' out hk (by rw [hst₂'.2.1]; exact hl)
+  refine ⟨hK.1, fun env x v hkx => ?_⟩
+  obtain ⟨NK, hK'⟩ := hK.2 _ v hkx
+  refine ⟨NK, fun fr s₀ s₁ lv hlive hc hown hm hloc hfree hx hxk hxo => ?_⟩
+  have hlsl : ls.length = lα.size := by
+    rw [← List.length_map (f := s₁.loc)]; exact rep_len W₀ R C hres hpα hlα hx.1
+  obtain ⟨hc₂, hown₂, hD⟩ := bind_cont W₀ R C hW hres hctxb p ls (by rw [← hst₂'.2.1]; exact hvs) hpα hlα hlsl hnd
+    (fun x hx => (hrange x hx).1) (down Δ.length k.fvs) fvs hlive
+    (liveExt_of_down fun j hj => hj) outB x hc hown hm hloc hx hxk hxo
+  have hrunK := hK' fr s₁ (by rw [hst₂'.2.1]; exact hc₂) (by rw [hst₂'.2.1]; exact hown₂) hfree
+  refine DestResW.weaken prog (Nat.le_refl _) (fun m ws h => ⟨h.1, h.2.weaken hD hm.le_top⟩)
+    (DestResW.mono_W prog hD hrunK)
+
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem free_of_top {m m' : L.Mem} {N₁ : Nat} (hm : (heap m').size = (heap m).size) (ht : top m' ≤ top m + N₁) :
+    free m - N₁ ≤ free m' := by
+  unfold free; omega
+
+set_option maxHeartbeats 4000000 in
+include hplat hW hal in
+/-- `let p := s; k` (a statement computing a value which is not a result) -/
+theorem letStmt_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st : St N}
+    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
+    {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ α : Ty N} {Δ : List (Ty N)}
+    {hα : α.isResult = false} (s : Stmt N F G (W₀.instW R C).env Γ α) (p : Pat N α Δ)
+    (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ)
+    (hsz : sizeOf (Stmt.letStmt (hα := hα) s p k) ≤ n + 1)
+    (hdp : ∀ ls, d = .locals ls → τ.value.plain) (hstd : (Stmt.letStmt (hα := hα) s p k).std)
+    (hcal : (Stmt.letStmt (hα := hα) s p k).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N) (out : Out)
+    (h : stmt st ctx own d (Stmt.letStmt (hα := hα) s p k) = .ok (ss, st', out))
+    (hl : layout st.resolve τ.value = .ok l) :
+    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.letStmt (hα := hα) s p k).fvs) d ss st' l out
+      (Stmt.letStmt (hα := hα) s p k).execU := by
   simp only [Stmt.std] at hstd
   simp only [Stmt.callees] at hcal
   simp only [stmt, Bind.bind, Except.bind] at h
@@ -936,8 +1482,202 @@ theorem letVal_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) 
   have hpα : α.plain := by simpa using hpα'
   split at h
   · cases h
-  rename_i nα hnα
-  obtain ⟨lα, hlα, rfl⟩ := slots_ok st.resolve α nα hnα
+  rename_i lα hlα
+  generalize hf : fresh st lα.size = q at h
+  obtain ⟨ls, st₁⟩ := q
+  simp only at h
+  have hf' := fresh_spec st lα.size
+  rw [hf] at hf'; simp only at hf'
+  obtain ⟨hnd, hlsl, hrange, hn₁, hr₁, hrC₁⟩ := hf'
+  have hst₁ : StOK st st₁ := ⟨by omega, hr₁, hrC₁⟩
+  split at h
+  · cases h
+  rename_i r hs
+  obtain ⟨ss₁, st₂, outS⟩ := r
+  have hdls : DestOK ctx st₁ lα (.locals ls) := ⟨hnd, hlsl, fun x hx =>
+    ⟨by have := (hrange x hx).2; omega, fun ls' hls' hxl => by
+      have := hctxb ls' hls' x hxl; have := (hrange x hx).1; omega⟩⟩
+  have hS := ihsO st₁ (hst₁.res hres) (hst₁.resC hresC) ctx (hctxb.mono hst₁.1) _ (.locals ls) lα hdls s
+    (by simp at hsz; omega) (fun _ _ => by rw [Ty.value_of_not_result hα]; exact hpα)
+    hstd.1 hcal.1 ss₁ st₂ outS hs (by rw [hst₁.2.1, Ty.value_of_not_result hα]; exact hlα)
+  split at h
+  · cases h
+  rename_i vs hvs
+  split at h
+  · cases h
+  rename_i r hk
+  obtain ⟨sk, st₃, outk⟩ := r
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  have hrange' : ∀ x ∈ ls, st.next ≤ x ∧ x < st₁.next := fun x hx =>
+    ⟨(hrange x hx).1, by rw [hn₁]; exact (hrange x hx).2⟩
+  obtain ⟨hstK, hK⟩ := bindS_run W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd p k (by simp at hsz; omega) hdp
+    hstd.2 hcal.2 hpα hlα ls hnd hrange' hst₁ hS.1 s.fvs _ hvs hk hl
+  refine ⟨hst₁.trans (hS.1.trans hstK), fun env v hv => ?_⟩
+  simp only [Stmt.execU] at hv
+  obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hv
+  obtain ⟨NS, hS'⟩ := hS.2 env x hx
+  obtain ⟨NK, hK'⟩ := hK env (Ty.ofValue hα x) v hkx
+  refine ⟨NS + NK, fun fr s₀ hc hown hfree => ?_⟩
+  have hlvs : ∀ i ∈ s.fvs, i ∈ (Stmt.letStmt (hα := hα) s p k).fvs := fun i hi => by simp [Stmt.fvs, hi]
+  have hlive : ∀ i ∈ down Δ.length k.fvs, i ∈ (Stmt.letStmt (hα := hα) s p k).fvs :=
+    fun i hi => by simp [Stmt.fvs, hi]
+  -- the bound statement, at the frame of its value
+  have hcF := bound_frame W₀ R C hW hres s.fvs hlvs hc hown (outS.isEmpty && flatVars Γ s.fvs)
+    (fun h => by simp only [Bool.and_eq_true] at h; exact h.2)
+  have hownS : OwnInv W₀ R C st.resolve ctx (own.unread ctx (down Δ.length k.fvs)) (· ∈ s.fvs) env s₀ :=
+    (hown.filter W₀ R C hres hc _).mono W₀ R C hlvs
+  obtain ⟨s₁, hrun₁, hm₁, ht₁, hout₁, hrep₁, hoo₁⟩ := hS' _ s₀ (by rw [hst₁.2.1]; exact hcF)
+    (by rw [hst₁.2.1]; exact hownS) (by omega)
+  have hrep : RepF (W₀.instW R C) _ s₁.mem lα α (Ty.ofValue hα x) (ls.map s₁.loc) :=
+    (RepF_ofValue _ _ _ _ hα x _).mpr hrep₁
+  have hfrF : ∀ a, fr a → (if (outS.isEmpty && flatVars Γ s.fvs) then (· < top s₀.mem) else
+      fun a => fr a ∨ OwnBlock (own.unread ctx s.fvs) s₀ a) a := by
+    intro a ha; split
+    · exact hc.below a ha
+    · exact Or.inl ha
+  have hloc₁ : ∀ ls' ∈ ctx, ∀ y ∈ ls', s₁.loc y = s₀.loc y := fun ls' hls' y hy => by
+    have := hctxb ls' hls' y hy
+    exact hout₁ y (by have := hst₁.1; omega) (fun hyl => by have := (hrange y hyl).1; omega)
+  have hxo : OutOK (own.unread ctx (down Δ.length k.fvs)) s₀ s₁.mem lα (ls.map s₁.loc)
+      (if outS.isEmpty && flatVars Γ s.fvs then freshOut lα else outS) := by
+    split
+    · rename_i hfr'
+      refine freshOut_ok (by rw [List.length_map, hlsl]) (hrep.2 hpα).1.1 fun a ha hf => ?_
+      exact (hrep.2 hpα).2 a (by rw [if_pos hfr']; exact ha) hf
+    · exact hoo₁
+  have hrunK := hK' fr s₀ s₁ _ hlive hc hown (hm₁.mono fun y hy => hy) hloc₁
+    (by have := free_of_top hm₁.size ht₁; omega) (hrep.frame hfrF)
+    (bound_kept _ (fun q hq a ha => (hown.2.1 q hq).2 a ha) fun a ha hf => (hrep.2 hpα).2 a ha hf) hxo
+  have hfr₁ : FrameW (fun y => OwnBlock own s₀ y ∨ top s₀.mem ≤ y) st.next NS s₀ s₁ :=
+    ⟨hm₁.mono fun y hy => Or.inl (OwnBlock.sub (fun q hq => (mem_unread.mp hq).1) hy), ht₁, fun y hy =>
+      hout₁ y (by have := hst₁.1; omega) (fun hyl => by have := (hrange y hyl).1; omega)⟩
+  exact DestResW.dropAbove prog (DestResW.after prog hrun₁ hfr₁ (DestResW.mono prog (hst₁.trans hS.1).1 hrunK))
+
+
+omit [Repr N] [Repr F] [Repr G] [DecidableEq N] in
+theorem Stmt.execU_bindStmt {σ : TyEnv} {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)}
+    (s : Stmt N F G σ Γ (.result α)) (p : Pat N α Δ) (k : Stmt N F G σ (Δ ++ Γ) (.result τ)) (env : Env N σ Γ) :
+    (Stmt.bindStmt s p k).execU env = (s.execU env).bind fun x => k.execU ((p.bindEnv x).append env) := by
+  simp only [Stmt.execU]
+
+set_option maxHeartbeats 4000000 in
+include hplat hW hal in
+/-- `let p ← s; k` -/
+theorem bindStmt_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st : St N}
+    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
+    {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ α : Ty N} {Δ : List (Ty N)}
+    (s : Stmt N F G (W₀.instW R C).env Γ (.result α)) (p : Pat N α Δ)
+    (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result τ))
+    (hsz : sizeOf (Stmt.bindStmt s p k) ≤ n + 1)
+    (hdp : ∀ ls, d = .locals ls → (Ty.result τ).value.plain) (hstd : (Stmt.bindStmt s p k).std)
+    (hcal : (Stmt.bindStmt s p k).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N) (out : Out)
+    (h : stmt st ctx own d (Stmt.bindStmt s p k) = .ok (ss, st', out))
+    (hl : layout st.resolve (Ty.result τ).value = .ok l) :
+    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.bindStmt s p k).fvs) d ss st' l out
+      (Stmt.bindStmt s p k).execU := by
+  simp only [Stmt.std] at hstd
+  simp only [Stmt.callees] at hcal
+  simp only [stmt, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  rename_i hpα'
+  have hpα : α.plain := by simpa using hpα'
+  split at h
+  · cases h
+  rename_i lα hlα
+  generalize hf : fresh st lα.size = q at h
+  obtain ⟨ls, st₁⟩ := q
+  simp only at h
+  have hf' := fresh_spec st lα.size
+  rw [hf] at hf'; simp only at hf'
+  obtain ⟨hnd, hlsl, hrange, hn₁, hr₁, hrC₁⟩ := hf'
+  have hst₁ : StOK st st₁ := ⟨by omega, hr₁, hrC₁⟩
+  split at h
+  · cases h
+  rename_i r hs
+  obtain ⟨ss₁, st₂, outS⟩ := r
+  have hdls : DestOK ctx st₁ lα (.locals ls) := ⟨hnd, hlsl, fun x hx =>
+    ⟨by have := (hrange x hx).2; omega, fun ls' hls' hxl => by
+      have := hctxb ls' hls' x hxl; have := (hrange x hx).1; omega⟩⟩
+  have hS := ihsO st₁ (hst₁.res hres) (hst₁.resC hresC) ctx (hctxb.mono hst₁.1) _ (.locals ls) lα hdls s
+    (by simp at hsz; omega) (fun _ _ => hpα) hstd.1 hcal.1 ss₁ st₂ outS hs (by rw [hst₁.2.1]; exact hlα)
+  split at h
+  · cases h
+  rename_i vs hvs
+  split at h
+  · cases h
+  rename_i r hk
+  obtain ⟨sk, st₃, outk⟩ := r
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  have hrange' : ∀ x ∈ ls, st.next ≤ x ∧ x < st₁.next := fun x hx =>
+    ⟨(hrange x hx).1, by rw [hn₁]; exact (hrange x hx).2⟩
+  obtain ⟨hstK, hK⟩ := bindS_run W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd p k (by simp at hsz; omega) hdp
+    hstd.2 hcal.2 hpα hlα ls hnd hrange' hst₁ hS.1 s.fvs _ hvs hk hl
+  refine ⟨hst₁.trans (hS.1.trans hstK), fun env v hv => ?_⟩
+  rw [Stmt.execU_bindStmt] at hv
+  obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hv
+  obtain ⟨NS, hS'⟩ := hS.2 env x hx
+  obtain ⟨NK, hK'⟩ := hK env x v hkx
+  refine ⟨NS + NK, fun fr s₀ hc hown hfree => ?_⟩
+  have hlvs : ∀ i ∈ s.fvs, i ∈ (Stmt.bindStmt s p k).fvs := fun i hi => by simp [Stmt.fvs, hi]
+  have hlive : ∀ i ∈ down Δ.length k.fvs, i ∈ (Stmt.bindStmt s p k).fvs :=
+    fun i hi => by simp [Stmt.fvs, hi]
+  -- the bound statement, at the frame of its value
+  have hcF := bound_frame W₀ R C hW hres s.fvs hlvs hc hown (outS.isEmpty && flatVars Γ s.fvs)
+    (fun h => by simp only [Bool.and_eq_true] at h; exact h.2)
+  have hownS : OwnInv W₀ R C st.resolve ctx (own.unread ctx (down Δ.length k.fvs)) (· ∈ s.fvs) env s₀ :=
+    (hown.filter W₀ R C hres hc _).mono W₀ R C hlvs
+  obtain ⟨s₁, hrun₁, hm₁, ht₁, hout₁, hrep₁, hoo₁⟩ := hS' _ s₀ (by rw [hst₁.2.1]; exact hcF)
+    (by rw [hst₁.2.1]; exact hownS) (by omega)
+  have hrep : RepF (W₀.instW R C) _ s₁.mem lα α x (ls.map s₁.loc) := hrep₁
+  have hfrF : ∀ a, fr a → (if (outS.isEmpty && flatVars Γ s.fvs) then (· < top s₀.mem) else
+      fun a => fr a ∨ OwnBlock (own.unread ctx s.fvs) s₀ a) a := by
+    intro a ha; split
+    · exact hc.below a ha
+    · exact Or.inl ha
+  have hloc₁ : ∀ ls' ∈ ctx, ∀ y ∈ ls', s₁.loc y = s₀.loc y := fun ls' hls' y hy => by
+    have := hctxb ls' hls' y hy
+    exact hout₁ y (by have := hst₁.1; omega) (fun hyl => by have := (hrange y hyl).1; omega)
+  have hxo : OutOK (own.unread ctx (down Δ.length k.fvs)) s₀ s₁.mem lα (ls.map s₁.loc)
+      (if outS.isEmpty && flatVars Γ s.fvs then freshOut lα else outS) := by
+    split
+    · rename_i hfr'
+      refine freshOut_ok (by rw [List.length_map, hlsl]) (hrep.2 hpα).1.1 fun a ha hf => ?_
+      exact (hrep.2 hpα).2 a (by rw [if_pos hfr']; exact ha) hf
+    · exact hoo₁
+  have hrunK := hK' fr s₀ s₁ _ hlive hc hown (hm₁.mono fun y hy => hy) hloc₁
+    (by have := free_of_top hm₁.size ht₁; omega) (hrep.frame hfrF)
+    (bound_kept _ (fun q hq a ha => (hown.2.1 q hq).2 a ha) fun a ha hf => (hrep.2 hpα).2 a ha hf) hxo
+  have hfr₁ : FrameW (fun y => OwnBlock own s₀ y ∨ top s₀.mem ≤ y) st.next NS s₀ s₁ :=
+    ⟨hm₁.mono fun y hy => Or.inl (OwnBlock.sub (fun q hq => (mem_unread.mp hq).1) hy), ht₁, fun y hy =>
+      hout₁ y (by have := hst₁.1; omega) (fun hyl => by have := (hrange y hyl).1; omega)⟩
+  exact DestResW.dropAbove prog (DestResW.after prog hrun₁ hfr₁ (DestResW.mono prog (hst₁.trans hS.1).1 hrunK))
+
+
+set_option maxHeartbeats 4000000 in
+include hplat hW hal in
+/-- `let p := e; k` -/
+theorem letVal_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st : St N}
+    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
+    {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ α : Ty N} {Δ : List (Ty N)}
+    (e : IExpr N F G (W₀.instW R C).env Γ α) (p : Pat N α Δ) (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ)
+    (hsz : sizeOf (Stmt.letVal e p k) ≤ n + 1)
+    (hdp : ∀ ls, d = .locals ls → τ.value.plain) (hstd : (Stmt.letVal e p k).std)
+    (hcal : (Stmt.letVal e p k).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N) (out : Out)
+    (h : stmt st ctx own d (.letVal e p k) = .ok (ss, st', out)) (hl : layout st.resolve τ.value = .ok l) :
+    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.letVal e p k).fvs) d ss st' l out (Stmt.letVal e p k).execU := by
+  simp only [Stmt.std] at hstd
+  simp only [Stmt.callees] at hcal
+  simp only [stmt, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  rename_i hpα'
+  have hpα : α.plain := by simpa using hpα'
+  split at h
+  · cases h
+  rename_i lα hlα
   split at h
   · cases h
   rename_i v hv
@@ -958,28 +1698,34 @@ theorem letVal_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) 
   split at h
   · cases h
   rename_i r hk
-  obtain ⟨sk, st₂⟩ := r
-  simp only [Pure.pure, Except.pure] at h
-  cases h
-  have hvsl := (bindPat_length st₁.resolve).1 p stl vs hvs
-  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
-    have hm := (bindPat_mem st₁.resolve).1 p stl vs hvs ls' hls' x hx
-    exact ⟨Nat.le_trans hA.1.1 (hrange x hm).1, by rw [hn₁]; exact (hrange x hm).2⟩
-  have hK := ihsO st₁ (hst₁'.res hres) (hst₁'.resC hresC) (vs ++ ctx)
-    (CtxBelow.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).2) (hctxb.mono hst₁'.1))
-    (ownBind own p (flatVars Γ e.fvs) e.fvs) d l
-    ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₁'.1) k
-    (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₁'.2.1]; exact hl)
-  refine ⟨hst₁'.trans hK.1, fun env x hx => ?_⟩
+  obtain ⟨sk, st₂, outk⟩ := r
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  have hrange' : ∀ x ∈ stl, st.next ≤ x ∧ x < st₁.next := fun x hx =>
+    ⟨Nat.le_trans hA.1.1 (hrange x hx).1, by rw [hn₁]; exact (hrange x hx).2⟩
+  -- the owned positions of the value: moved out of variables, or a fresh array when it reads
+  -- variables without blocks
+  have hpαb : α.plainB = true := by simpa using hpα'
+  generalize hmvc : (e.isMove && !(moveOut (own.unread ctx (down Δ.length k.fvs)) v.vals).isEmpty) = mv
+  have hvo : valOut st₁.resolve (own.unread ctx (down Δ.length k.fvs)) e v.vals =
+      if mv then moveOut (own.unread ctx (down Δ.length k.fvs)) v.vals
+      else if flatVars Γ e.fvs then freshOut lα else [] := by
+    rw [valOut_eq W₀ R C, freshOutT, hst₁'.2.1, hlα, ← hmvc]
+    simp only [hpαb, Bool.and_true]
+  rw [hvo] at hk
+  obtain ⟨hstK, hK⟩ := bindS_run W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd p k (by simp at hsz; omega) hdp
+    hstd.2 hcal.2 hpα hlα stl hnd hrange' hst₁' (StOK.refl _) e.fvs _ hvs hk hl
+  refine ⟨hst₁'.trans hstK, fun env x hx => ?_⟩
   simp only [Stmt.execU] at hx
-  obtain ⟨NK, hK'⟩ := hK.2 _ x hx
+  obtain ⟨NK, hK'⟩ := hK env (e.denote env) x hx
   obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
   obtain ⟨NA, hrunA⟩ := hrunA env
   refine ⟨NA + NK, fun fr s₀ hc hown hfree => ?_⟩
+  have hlve : ∀ i ∈ e.fvs, i ∈ (Stmt.letVal e p k).fvs := fun i hi => by simp [Stmt.fvs, hi]
+  have hlive : ∀ i ∈ down Δ.length k.fvs, i ∈ (Stmt.letVal e p k).fvs := fun i hi => by simp [Stmt.fvs, hi]
   -- the value of `e`, at the frame of the binding
-  have hcF := bindFrame_ctx W₀ R C hres p (flatVars Γ e.fvs) e.fvs hc hown (lve := (· ∈ e.fvs))
-    (fun i hi => by simp [Stmt.fvs, hi]) (fun i hi => hi)
-    (fun hfl τ' v' hv' => flatVars_mem (by simp only [Bool.and_eq_true] at hfl; exact hfl.1.1) v' hv')
+  have hcF := bound_frame W₀ R C hW hres e.fvs hlve hc hown (!mv && flatVars Γ e.fvs)
+    (fun h => by simp only [Bool.and_eq_true] at h; exact h.2)
   obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA _ s₀ hcF (by omega)
   -- the materialisation
   obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog stl v.vals hlsl hnd hpA s₁
@@ -990,20 +1736,38 @@ theorem letVal_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) 
   have hfr₂ : Frame st.next NA s₀ s₂ := ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun x hx =>
     (hout₂ x (fun hxl => by have := (hrange x hxl).1; have := hsA.1; omega)).trans (hfr₁.2.2 x hx)⟩
   have hloc₂ : ∀ ls ∈ ctx, ∀ y ∈ ls, s₂.loc y = s₀.loc y := fun ls hls y hy => hfr₂.2.2 y (hctxb ls hls y hy)
-  have hlvk : ∀ i, i ∈ k.fvs → liveExt Δ.length (· ∈ (Stmt.letVal e p k).fvs) i :=
-    liveExt_of_down fun j hj => by simp [Stmt.fvs, hj]
-  have hw₂ : RepF (W₀.instW R C) (bindFrame st.resolve ctx own p (flatVars Γ e.fvs) e.fvs fr Γ s₀) s₂.mem lα α
-      (e.denote env) (stl.map s₂.loc) := by
+  have hrep : RepF (W₀.instW R C) (if (!mv && flatVars Γ e.fvs) then (· < top s₀.mem) else
+      fun a => fr a ∨ OwnBlock (own.unread ctx e.fvs) s₀ a) s₂.mem lα α (e.denote env) (stl.map s₂.loc) := by
     rw [hmap₂, hm₂]; exact hw₁
-  have hstl : stl.length = lα.size := by
-    rw [← List.length_map (f := s₂.loc)]; exact rep_len W₀ R C hres hpα hlα hw₂.1
-  obtain ⟨hc₂, hown₂, hD⟩ := bind_cont W₀ R C hW hres p stl (by rw [← hst₁'.2.1]; exact hvs) hpα hlα hstl hlvk
-    (flatVars Γ e.fvs) e.fvs (e.denote env) hc hown hfr₂.1 hloc₂ hw₂
-  have hrunK := hK' fr s₂ (by rw [hst₁'.2.1]; exact hc₂) (by rw [hst₁'.2.1]; exact hown₂)
-    (by have := hfr₂.free_le; omega)
-  -- the writes: the owned blocks before, and the fresh blocks
-  exact DestResW.dropAbove prog (DestResW.after prog (RunsTo.append hrun₁ hrun₂) (FrameW.mono_W hfr₂ fun _ h => h.elim)
-    (DestResW.mono_W prog (fun y hy => hD y (by rw [hst₁'.2.1] at hy; exact hy)) (DestResW.mono prog hst₁'.1 hrunK)))
+  have hfrF : ∀ a, fr a → (if (!mv && flatVars Γ e.fvs) then (· < top s₀.mem) else
+      fun a => fr a ∨ OwnBlock (own.unread ctx e.fvs) s₀ a) a := by
+    intro a ha; split
+    · exact hc.below a ha
+    · exact Or.inl ha
+  have hxo : OutOK (own.unread ctx (down Δ.length k.fvs)) s₀ s₂.mem lα (stl.map s₂.loc)
+      (if mv then moveOut (own.unread ctx (down Δ.length k.fvs)) v.vals
+        else if flatVars Γ e.fvs then freshOut lα else []) := by
+    by_cases hm : mv = true
+    · -- moved: no statement, the words of variables
+      rw [if_pos hm]
+      have hmv : e.isMove = true := by rw [← hmvc] at hm; simp only [Bool.and_eq_true] at hm; exact hm.1
+      have hst := (move_pure (σ := (W₀.instW R C).env) (ctx := ctx) (sizeOf e)).1 e st (Nat.le_refl _) hmv v hv
+      rw [hst.1] at hrun₁
+      have hs₁ : s₁ = s₀ := (RunsTo.det hrun₁ (RunsTo.nil prog s₀)).2
+      rw [hmap₂, hm₂, hs₁]
+      have hownS := (hown.filter W₀ R C hres hc (fun q => !(ctxLocals ctx (down Δ.length k.fvs)).contains q.1))
+      exact move_ok W₀ R C hres e hmv hpα hv hlα hlve hc hownS
+    rw [if_neg hm]
+    split
+    · rename_i hfl
+      refine freshOut_ok (rep_len W₀ R C hres hpα hlα hrep.1) (hrep.2 hpα).1.1 fun a ha hf => ?_
+      exact (hrep.2 hpα).2 a (by rw [if_pos (by simp [hm, hfl])]; exact ha) hf
+    · exact OutOK_nil _ _ _ _ _
+  have hrunK := hK' fr s₀ s₂ _ hlive hc hown (hfr₂.1.mono fun _ h => h.elim) hloc₂
+    (by have := hfr₂.free_le; omega) (hrep.frame hfrF)
+    (bound_kept _ (fun q hq a ha => (hown.2.1 q hq).2 a ha) fun a ha hf => (hrep.2 hpα).2 a ha hf) hxo
+  exact DestResW.dropAbove prog (DestResW.after prog (RunsTo.append hrun₁ hrun₂)
+    (FrameW.mono_W hfr₂ fun _ h => h.elim) (DestResW.mono prog hst₁'.1 hrunK))
 
 /-! ### The store in place -/
 
@@ -1041,26 +1805,32 @@ theorem inplace_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.
     {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {own : Own} {d : Dest} {Γ : List (Ty N)} {lv : Nat → Prop}
     (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
     (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std)
-    (hcal : args.callees W₀ R C prog) (hip : inPlaceArgs own (FunRef.prim (F := F) .arrayUpdate) τ args = true) (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx own d (.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st')) :
+    (hcal : args.callees W₀ R C prog) {ext : Nat}
+    (hip : inPlaceArgs st.resolve own ctx (FunRef.prim (F := F) .arrayUpdate) τ args = some ext)
+    (ss : List L.Stmt) (st' : St N) (out : Out)
+    (h : stmt st ctx own d (.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out)) :
     ∃ (as v : Val N) (ls₀ : List Layout)
       (xs' : Env N (W₀.instW R C).env Γ →
         Env N (W₀.instW R C).env (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim .arrayUpdate)).inputs)),
-      ss = v.stmts ++ yield d v.vals ∧ st' = v.st ∧ exprs st ctx args = .ok as ∧
+      ss = v.stmts ++ yield d v.vals ∧ st' = v.st ∧ out = [(0, ext)] ∧ exprs st ctx args = .ok as ∧
       primInPlace as targs cargs = .ok v ∧ Tys.plainB targs = true ∧ τ.plain ∧
       subst R C (.result τ) = subst R C (subst targs cargs (FunRef.sig (N := N) (F := F) (.prim .arrayUpdate)).output) ∧
       layoutsAt (layoutF (maxDepth - 1))
         (substs R C (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim .arrayUpdate)).inputs)) = .ok ls₀ ∧
       ExprRes W₀ R C prog st ctx lv as (RelEnv W₀ R C ls₀ _ xs') ∧
-      ∀ env, ∃ ys : HList (Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs)
+      (∀ env, ∃ ys : HList (Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs)
           (FunRef.sig (N := N) (F := F) (.prim .arrayUpdate)).inputs),
         HEq ys (xs' env).toHList ∧
         HEq (callImplR (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ (args.denote env))
-          (Fn.apply (FunRef.impl (N := N) (F := F) (.prim .arrayUpdate) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys) := by
-  simp only [stmt, hip, ↓reduceIte, Bind.bind, Except.bind] at h
+          (Fn.apply (FunRef.impl (N := N) (F := F) (.prim .arrayUpdate) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys)) ∧
+      substs R C inputs = substs R C (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim .arrayUpdate)).inputs) ∧
+      Tys.plainB inputs = true := by
+  simp only [stmt, hip, Bind.bind, Except.bind] at h
   split at h
   · cases h
   rename_i u hsig
+  have hplin : Tys.plainB inputs = true :=
+    plainB_of_getElem _ (fun j hj => (checkSig_ok st _ _ _ _ _ hsig).2.2.1 j hj)
   split at h
   · cases h
   rename_i ls₀ hls₀
@@ -1070,22 +1840,24 @@ theorem inplace_prelude {st : St N} (hres : st.resolve = subst R C) (hresC : st.
   split at h
   · cases h
   rename_i v hv
-  simp only [Pure.pure, Except.pure] at h
-  cases h
-  obtain ⟨xs', hpt, hpo, hout, hls₀', hA, hmodel⟩ :=
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  obtain ⟨xs', hpt, hpo, hout, hls₀', hA, hmodel, hins⟩ :=
     prim_args W₀ R C prog hW hal hplat hres hresC hctxb .arrayUpdate targs cargs inputs τ h₁ h₂ args hlv hstd hcal hsig
       hls₀ has
-  exact ⟨as, v, ls₀, xs', rfl, rfl, has, hv, hpt, hpo, hout, hls₀', hA, hmodel⟩
+  exact ⟨as, v, ls₀, xs', rfl, rfl, rfl, has, hv, hpt, hpo, hout, hls₀', hA, hmodel, hins, hplin⟩
 
-set_option maxHeartbeats 4000000 in
+set_option maxHeartbeats 8000000 in
 include hplat hW hal in
-/-- The store in place: from a state whose variable `a` holds the offset of its block, the
-statements of the call run to a state where the block represents the updated array, the
-memory changed at the stored element only; the value is the offset -/
+/-- The store in place (phase L.5d G3.2: of any element): from a state whose variable `a`
+holds the offset of its block, whose elements and the value stored avoid the block (the
+frame of the other arguments), the statements of the call run to a state where the block
+represents the updated array, the memory changed at the stored element only; the value is
+the offset, its elements avoid the block -/
 theorem inplace_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C)
-    {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {Γ : List (Ty N)} {τa : Ty N} {tys : List (Ty N)} {lv : Nat → Prop}
+    {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {Γ : List (Ty N)} {tys : List (Ty N)} {lv : Nat → Prop}
     (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N) (h₁ : _) (h₂ : _)
-    (a : Var N Γ τa) (rest : IExprs N F G (W₀.instW R C).env Γ tys) (hsca : scalarArray τ = true)
+    (a : Var N Γ τ) (rest : IExprs N F G (W₀.instW R C).env Γ tys)
     {as v : Val N} {ls₀ : List Layout}
     {xs' : Env N (W₀.instW R C).env Γ →
       Env N (W₀.instW R C).env (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim .arrayUpdate)).inputs)}
@@ -1098,17 +1870,29 @@ theorem inplace_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.reso
     (hmodel : ∀ env, ∃ ys : HList (Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs)
           (FunRef.sig (N := N) (F := F) (.prim .arrayUpdate)).inputs),
         HEq ys (xs' env).toHList ∧
-        HEq (callImplR (.prim .arrayUpdate) targs cargs (τa :: tys) τ h₁ h₂ ((IExprs.cons (.var a) rest).denote env))
+        HEq (callImplR (.prim .arrayUpdate) targs cargs (τ :: tys) τ h₁ h₂ ((IExprs.cons (.var a) rest).denote env))
           (Fn.apply (FunRef.impl (N := N) (F := F) (.prim .arrayUpdate) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys))
-    {l : Layout} (hl : layout st.resolve τ = .ok l) {la : Nat} (hla : ctx[a.toNat]? = some [la]) :
+    {le : Layout} {n : Nat} (hl : layout st.resolve τ = .ok (.block le n)) {la : Nat} (hla : ctx[a.toNat]? = some [la])
+    (hav : lv a.toNat)
+    {vs : Val N} (hvs : exprs st ctx rest = .ok vs) {lsr : List Layout}
+    (hR : ExprRes W₀ R C prog st ctx (· ∈ rest.fvs) vs (RelEnv W₀ R C lsr tys (fun env => rest.denote env)))
+    (hpr : Tys.plainB tys = true) (hlsr : layoutsAt (layoutF (maxDepth - 1)) (substs R C tys) = .ok lsr)
+    (hlsr' : lsr = ls₀.tail) :
     ∀ (env : Env N (W₀.instW R C).env Γ) (y : τ.denote (W₀.instW R C).env),
-      (Stmt.call (.prim .arrayUpdate) targs cargs (τa :: tys) τ h₁ h₂ (.cons (.var a) rest)).execU env = some y →
-      ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → Nb ≤ free s₀.mem →
-      ∃ (s₁ : L.St) (le : Layout) (n : Nat), l = .block le n ∧
-        RunsTo prog v.stmts s₀ .normal s₁ ∧
-        FrameW (blockAt (s₀.loc la).toNat (n * le.size)) st.next Nb s₀ s₁ ∧
-        v.vals.map (pval s₁.loc) = [s₀.loc la] ∧ RepF (W₀.instW R C) fr s₁.mem l τ y [s₀.loc la] := by
-  obtain ⟨vs, hvs, rfl⟩ := exprs_var_cons W₀ R C a rest has hla
+      (Stmt.call (.prim .arrayUpdate) targs cargs (τ :: tys) τ h₁ h₂ (.cons (.var a) rest)).execU env = some y →
+      ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ →
+        CtxRel (W₀.instW R C) st.resolve ctx (· ∈ rest.fvs)
+          (fun x => fr x ∨ blockAt (s₀.loc la).toNat (n * le.size) x) env s₀ →
+        (∀ j, j < n → ∀ x, fpW s₀.mem le (heapWords s₀.mem ((s₀.loc la).toNat + j * le.size) le.size) x →
+          ¬ blockAt (s₀.loc la).toNat (n * le.size) x) →
+        Nb ≤ free s₀.mem →
+        ∃ (s₁ : L.St), RunsTo prog v.stmts s₀ .normal s₁ ∧
+          FrameW (blockAt (s₀.loc la).toNat (n * le.size)) st.next Nb s₀ s₁ ∧
+          v.vals.map (pval s₁.loc) = [s₀.loc la] ∧ RepF (W₀.instW R C) fr s₁.mem (.block le n) τ y [s₀.loc la] ∧
+          ∀ x, fpWO s₁.mem (.block le n) [s₀.loc la] (outP [(0, n * le.size)]) x →
+            ¬ blockAt (s₀.loc la).toNat (n * le.size) x := by
+  obtain ⟨vs', hvs', rfl⟩ := exprs_var_cons W₀ R C a rest has hla
+  rw [hvs] at hvs'; cases hvs'
   simp only [primInPlace, Bind.bind, Except.bind] at hv
   split at hv
   · cases hv
@@ -1133,32 +1917,24 @@ theorem inplace_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.reso
   obtain ⟨l₃, ls₃, rfl, hl₃, hls₃⟩ := layoutsAt_cons _ _ _ _ hls₂
   obtain rfl := layoutsAt_nil _ _ hls₃
   rw [hK] at hl₁
-  obtain ⟨_, _, le, hlit, hle, hfit, rfl⟩ := layoutAt_array _ _ _ _ hl₁
+  obtain ⟨_, _, le', hlit, hle, hfit, rfl⟩ := layoutAt_array _ _ _ _ hl₁
   cases hlit
   have hle' : layoutAt (layoutF (maxDepth - 1)) ((substs R C targs).getD 0 .unit) = .ok le₀ := hle₀
   rw [← hT, hle] at hle'
-  have hlele : le = le₀ := by injection hle'
+  have hlele : le' = le₀ := by injection hle'
   subst hlele
   rw [hle] at hl₃
-  have hl3 : l₃ = le := by injection hl₃ with h; exact h.symm
+  have hl3 : l₃ = le' := by injection hl₃ with h; exact h.symm
   subst hl3
   simp only [FunRef.sig, FunRef.def, Prim.def, subst, hsc, Ty.result.injEq] at hout
-  have hlτ : l = .block l₃ nn := by
+  have hlτ : Layout.block le n = .block l₃ nn := by
     rw [layout_eq R C st hres, hout, hK, layoutAt_array_ok _ _ nn hn' l₃ hle hfit] at hl
     injection hl with hl; exact hl.symm
-  subst hlτ
+  injection hlτ with hle₃ hn₃
+  subst hle₃ hn₃
   have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
-  have hlT : layout st.resolve (targs.getD 0 .unit) = .ok l₃ := by rw [layout_eq R C st hres]; exact hle
-  -- the elements resolve to a scalar: their representations do not read the memory
-  have hflat : (subst R C (targs.getD 0 .unit)).flatB = true := by
-    cases τ with
-    | array e k =>
-      cases e with
-      | scalar ty =>
-        simp only [subst, Ty.array.injEq] at hout
-        rw [← hout.1]; rfl
-      | _ => simp [scalarArray] at hsca
-    | _ => simp [scalarArray] at hsca
+  have hlT : layout st.resolve (targs.getD 0 .unit) = .ok le := by rw [layout_eq R C st hres]; exact hle
+  subst hlsr'
   have hA0 := hA
   obtain ⟨hsA, hpA, hrA, -⟩ := hA0
   simp only at hpA hrA
@@ -1177,7 +1953,7 @@ theorem inplace_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.reso
     (denote_subst _ targs cargs (.var 0))
     (T := Result ((Ty.array (.var 0) (.var 0) : Ty N).denote (Ty.argEnv (W₀.instW R C).env targs cargs)))
     (FunRef.impl (N := N) (F := F) (.prim .arrayUpdate) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys x₁ x₂ x₃ hys
-  have hm : HEq (callImplR (.prim .arrayUpdate) targs cargs (τa :: tys) τ h₁ h₂ ((IExprs.cons (.var a) rest).denote env))
+  have hm : HEq (callImplR (.prim .arrayUpdate) targs cargs (τ :: tys) τ h₁ h₂ ((IExprs.cons (.var a) rest).denote env))
       (Std.Array.update x₁ x₂ x₃) :=
     hcall.trans (happ.trans (heq_array_update (tyAt_denote _ targs 0) (CArg.getD_map_denote _ cargs 0) _ x₁
       (cast_heq _ _) x₂ _ x₃ (cast_heq _ _)))
@@ -1186,25 +1962,26 @@ theorem inplace_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.reso
     denote_eq_of_subst W₀ R C hout
   obtain ⟨hi, hrv⟩ := array_update_ok x₁ x₂ x₃ _ (ofResult_heq hτT _ _ hm r hr)
   have hx₂ : x₂.val < 2 ^ 64 := by have := x₂.hBounds; simpa [hplat] using this
-  have hlen1 : (Std.Array.val x₁).length = nn := (Std.Array.property x₁).trans (carg0_val W₀ R C cargs nn hn' hK')
-  have hi' : x₂.val < nn := Nat.lt_of_lt_of_eq hi hlen1
+  have hlen1 : (Std.Array.val x₁).length = n := (Std.Array.property x₁).trans (carg0_val W₀ R C cargs n hn' hK')
+  have hi' : x₂.val < n := Nat.lt_of_lt_of_eq hi hlen1
   obtain ⟨NA, hrunA⟩ := hA.2.2.2 env
-  refine ⟨NA, fun fr s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc hfree
+  obtain ⟨NR, hrunR⟩ := hR.2.2.2 env
+  refine ⟨NA + NR, fun fr s₀ hc hcR helem hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc (by omega)
   have hok₁ := hfr₁.1.ok
   -- the arguments at `s₁`: the array (its block), the index, the element
   simp only [RelEnv] at hw₁
   rw [hxe] at hw₁
   obtain ⟨w₁, w₂, hr₁, ⟨w₃, w₄, hr₃, ⟨w₅, w₆, hr₅, hr₆, rfl⟩, rfl⟩, hws⟩ : ∃ w₁ w₂,
-      RepF (W₀.instW R C) fr s₁.mem (.block l₃ nn)
+      RepF (W₀.instW R C) fr s₁.mem (.block le n)
         (Ty.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))) x₁ w₁ ∧
       (∃ w₃ w₄, RepF (W₀.instW R C) fr s₁.mem l₂ (Ty.scalar (.u .Usize)) x₂ w₃ ∧
-        (∃ w₅ w₆, RepF (W₀.instW R C) fr s₁.mem l₃ (targs.getD 0 .unit) x₃ w₅ ∧ w₆ = [] ∧ w₄ = w₅ ++ w₆) ∧
+        (∃ w₅ w₆, RepF (W₀.instW R C) fr s₁.mem le (targs.getD 0 .unit) x₃ w₅ ∧ w₆ = [] ∧ w₄ = w₅ ++ w₆) ∧
         w₂ = w₃ ++ w₄) ∧
       (L.Expr.var la :: vs.vals).map (pval s₁.loc) = w₁ ++ w₂ := hw₁
   subst hr₆
   have hr₁c := hr₁
-  obtain ⟨off, rfl, hlenx, htop, hel⟩ := Eq.mp (Rep_block (W₀.instW R C) s₁.mem w₁ l₃ nn (targs.getD 0 .unit)
+  obtain ⟨off, rfl, hlenx, htop, hel⟩ := Eq.mp (Rep_block (W₀.instW R C) s₁.mem w₁ le n (targs.getD 0 .unit)
     (cargs.getD 0 (.lit 0 (Nat.zero_le _))) x₁) hr₁.1
   obtain ⟨rfl, -⟩ := layoutAt_scalar _ _ _ hl₂ (by decide)
   have hr₃' := Eq.mp (Rep_scalar (W₀.instW R C) s₁.mem w₃ (.u .Usize) x₂) hr₃.1
@@ -1221,60 +1998,143 @@ theorem inplace_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.reso
     have h1 := hok₁.1; have h2 := hok₁.2; omega
   have hoffv : (s₀.loc la).toNat = off := by
     rw [hoff₀]; exact UInt64.toNat_ofNat_of_lt' hoffl
+  rw [hoffv] at hcR helem ⊢
+  -- the other arguments at the frame of the block: the element stored avoids it
+  obtain ⟨s₁', hrun₁', hfr₁', hwR⟩ := hrunR _ s₀ hcR (by omega)
+  obtain ⟨-, rfl⟩ := RunsTo.det hrun₁ hrun₁'
+  have hxav : ∀ x, blockAt off (n * le.size) x → ¬ fpW s₁.mem le w₅ x := by
+    intro x hx hf
+    have hav := RepEnvF.avoid W₀ R C hwR hpr hlsr x (Or.inr hx)
+    rw [hvs'] at hav
+    simp only [List.map_cons, List.tail_cons, hwi, hxv] at hav
+    apply hav
+    show fpWs s₁.mem [Layout.word, le] ([UInt64.ofNat x₂.val] ++ w₅) x
+    rw [fpWs_cons_append s₁.mem .word [le] [UInt64.ofNat x₂.val] w₅ (by simp [Layout.size]),
+      fpWs_one s₁.mem le w₅ hlen₅]
+    exact Or.inr hf
+  -- the elements avoid the block (as in `s₀`: the arguments write nothing below its top)
+  obtain ⟨lsa, hlsa, hra⟩ := hc.vars τ a (.block le n) hav hl
+  rw [hla] at hlsa; cases hlsa
+  have hfa := Rep_fpW_inst W₀ R C hres hpτ hl hc.ok hra
+  simp only [List.map_cons, List.map_nil] at hfa
+  have hblk : ∀ x, blockAt off (n * le.size) x → x < top s₀.mem := fun x hx =>
+    hfa.1 x (by rw [fpW_block_one, hoffv]; exact Or.inl hx)
+  have hhw : ∀ j, j < n → heapWords s₁.mem (off + j * le.size) le.size = heapWords s₀.mem (off + j * le.size) le.size :=
+    fun j hj => heapWords_agree hj fun x hx => hfr₁.1.below x (hblk x hx) id
+  have helem₁ : ∀ j, j < n → ∀ x, fpW s₁.mem le (heapWords s₁.mem (off + j * le.size) le.size) x →
+      ¬ blockAt off (n * le.size) x := by
+    intro j hj x hf
+    rw [hhw j hj] at hf
+    have hb0 : ∀ y, fpW s₀.mem le (heapWords s₀.mem (off + j * le.size) le.size) y → y < top s₀.mem := fun y hy =>
+      hfa.1 y (by rw [fpW_block_one, hoffv]; exact Or.inr ⟨j, hj, hy⟩)
+    rw [fpW_extW hfr₁.1 hb0 (fun _ h => h.elim)] at hf
+    exact helem j hj x hf
   -- the store
-  have hk64 : l₃.size < 2 ^ 64 := by
-    have : (x₂.val + 1) * l₃.size ≤ nn * l₃.size := Nat.mul_le_mul_right _ hi'
+  have hk64 : le.size < 2 ^ 64 := by
+    have : (x₂.val + 1) * le.size ≤ n * le.size := Nat.mul_le_mul_right _ hi'
     rw [Nat.succ_mul] at this
     have := hok₁.1; have := hok₁.2; omega
-  have hbound : off + x₂.val * l₃.size + l₃.size ≤ top s₁.mem := by
-    have : (x₂.val + 1) * l₃.size ≤ nn * l₃.size := Nat.mul_le_mul_right _ hi'
+  have hbound : off + x₂.val * le.size + le.size ≤ top s₁.mem := by
+    have : (x₂.val + 1) * le.size ≤ n * le.size := Nat.mul_le_mul_right _ hi'
     rw [Nat.succ_mul] at this; omega
-  obtain ⟨m₂, hrun₂, hm₂, hwords₂, htop₂⟩ := exec_storeIn prog (.var la) i' rfl hpa.2.1 l₃.size hk64 xv hpa.2.2
+  obtain ⟨m₂, hrun₂, hm₂, hwords₂, htop₂⟩ := exec_storeIn prog (.var la) i' rfl hpa.2.1 le.size hk64 xv hpa.2.2
     (by rw [← List.length_map (f := pval s₁.loc), hxv]; exact hlen₅) s₁ off x₂.val hwa hwi hx₂ hbound hok₁
-  -- the frame: the block of `a` only, below the old top
-  have hm₂' : MemExtW (blockAt (s₀.loc la).toNat (nn * l₃.size)) s₁.mem m₂ := hm₂.mono fun x ⟨h1, h2⟩ => by
-    rw [hoffv]
-    have : (x₂.val + 1) * l₃.size ≤ nn * l₃.size := Nat.mul_le_mul_right _ hi'
+  have hslot : ∀ x, blockAt (off + x₂.val * le.size) le.size x → blockAt off (n * le.size) x := fun x ⟨h1, h2⟩ => by
+    have : (x₂.val + 1) * le.size ≤ n * le.size := Nat.mul_le_mul_right _ hi'
     rw [Nat.succ_mul] at this
     exact ⟨by omega, by omega⟩
-  refine ⟨{ mem := m₂, loc := s₁.loc }, l₃, nn, rfl, ?_, ?_, ?_, ?_⟩
-  · exact RunsTo.append hrun₁ hrun₂
-  · refine ⟨(MemExtW.mono hfr₁.1 fun _ h => h.elim).trans hm₂', ?_, hfr₁.2.2⟩
-    show top m₂ ≤ _
-    rw [htop₂]; exact hfr₁.2.1
-  · show [s₁.loc la] = [s₀.loc la]; rw [hla₀]
+  have hm₂' : MemExtW (blockAt off (n * le.size)) s₁.mem m₂ := hm₂.mono hslot
+  -- the elements in the memory after the store: the others unchanged, the new one
+  have hel₂ : ∀ j, j < n → ∀ x, fpW m₂ le (heapWords m₂ (off + j * le.size) le.size) x →
+      (j = x₂.val ∧ fpW s₁.mem le w₅ x) ∨ (j ≠ x₂.val ∧ fpW s₁.mem le (heapWords s₁.mem (off + j * le.size) le.size) x) := by
+    intro j hj x hf
+    have hjk : (j + 1) * le.size ≤ n * le.size := Nat.mul_le_mul_right _ hj
+    rw [Nat.succ_mul] at hjk
+    by_cases hji : j = x₂.val
+    · subst hji
+      rw [hwords₂, hxv] at hf
+      have hb5 : ∀ y, fpW s₁.mem le w₅ y → y < top s₁.mem := (hr₅.2 hpT).1.1
+      rw [fpW_extW hm₂ hb5 (fun y hy hf' => hxav y (hslot y hy) hf')] at hf
+      exact Or.inl ⟨rfl, hf⟩
+    · have hw : heapWords m₂ (off + j * le.size) le.size = heapWords s₁.mem (off + j * le.size) le.size :=
+        heapWords_extW hm₂ (by omega) fun y h1 h2 ⟨h3, h4⟩ => by
+          rcases Nat.lt_or_gt_of_ne hji with h | h
+          · have : (j + 1) * le.size ≤ x₂.val * le.size := Nat.mul_le_mul_right _ h
+            rw [Nat.succ_mul] at this; omega
+          · have : (x₂.val + 1) * le.size ≤ j * le.size := Nat.mul_le_mul_right _ h
+            rw [Nat.succ_mul] at this; omega
+      rw [hw] at hf
+      have hbj : ∀ y, fpW s₁.mem le (heapWords s₁.mem (off + j * le.size) le.size) y → y < top s₁.mem :=
+        fun y hy => ((hr₁c.2 (by simpa [Ty.plain, Ty.plainB] using hpT)).1.1 y
+          (by rw [fpW_block_ofNat _ _ _ _ hoffl]; exact Or.inr ⟨j, hj, hy⟩))
+      rw [fpW_extW hm₂ hbj (fun y hy hf' => helem₁ j hj y hf' (hslot y hy))] at hf
+      exact Or.inr ⟨hji, hf⟩
+  have hpA : (Ty.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))).plain := by
+    simpa [Ty.plain, Ty.plainB] using hpT
+  refine ⟨{ mem := m₂, loc := s₁.loc }, RunsTo.append hrun₁ hrun₂,
+    ⟨(MemExtW.mono hfr₁.1 fun _ h => h.elim).trans hm₂', by
+      show top m₂ ≤ _; rw [htop₂]; have := hfr₁.2.1; omega, hfr₁.2.2⟩,
+    by show [s₁.loc la] = [s₀.loc la]; rw [hla₀], ?_, ?_⟩
   · rw [hoff₀]
-    -- the block of the array, whose elements read nothing
-    have hpA : (Ty.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))).plain := by
-      simpa [Ty.plain, Ty.plainB] using hpT
-    refine RepF.of_rep W₀ R C hres hl hm₂.ok ?_ fun _ a ha hf => ?_
+    refine RepF.of_rep W₀ R C hres hl hm₂.ok ?_ fun _ x hx hf => ?_
     swap
     · rw [fpW_block_ofNat _ _ _ _ hoffl] at hf
-      rcases hf with hb | ⟨i, hi, hfi⟩
-      · exact (hr₁c.2 hpA).2 a ha ((fpW_block_ofNat _ _ _ _ hoffl a).mpr (Or.inl hb))
-      · exact fpW_noBlock _ _ (noBlock_resolved_flat W₀ R C hpT hflat (hel i (by rw [hlenx]; exact hi))) _ _ hfi
+      rcases hf with hb | ⟨j, hj, hfj⟩
+      · exact (hr₁c.2 hpA).2 x hx ((fpW_block_ofNat _ _ _ _ hoffl x).mpr (Or.inl hb))
+      · rcases hel₂ j hj x hfj with ⟨-, hf5⟩ | ⟨-, hfj'⟩
+        · exact (hr₅.2 hpT).2 x hx hf5
+        · exact (hr₁c.2 hpA).2 x hx ((fpW_block_ofNat _ _ _ _ hoffl x).mpr (Or.inr ⟨j, hj, hfj'⟩))
     refine (Rep_transport W₀ R C (α' := Ty.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _))))
-      hpτ (by simpa [Ty.plain, Ty.plainB] using hpT) hout r _ ((cast_heq _ r).symm.trans (heq_of_eq hrv)) m₂ _ _).mpr ?_
-    exact Rep_set_array_in (W₀.instW R C) s₁.mem m₂ l₃ nn (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))
-      x₁ x₂ off hlenx htop (S := fun _ => False) (fun j hj _ => Fp_resolved_flat W₀ R C hpT hflat (hel j hj) _)
-      x₃ (xv.map (pval s₁.loc)) (Fp_resolved_flat W₀ R C hpT hflat (by rw [← hxv] at hr₅; exact hr₅.1) _)
-      (fun _ h => h.elim) hm₂ hwords₂
+      hpτ hpA hout r _ ((cast_heq _ r).symm.trans (heq_of_eq hrv)) m₂ _ _).mpr ?_
+    have hlenx' : (Std.Array.val x₁).length = n := hlenx
+    refine Rep_set_array_in (W₀.instW R C) s₁.mem m₂ le n (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))
+      x₁ x₂ off hlenx' htop (S := fun y => ¬ blockAt off (n * le.size) y) (fun j hj _ => ?_)
+      x₃ (xv.map (pval s₁.loc)) ?_ (fun y hy hb => hy (hslot y hb)) hm₂ hwords₂
+    · have hfj := Rep_fpW_inst W₀ R C hres hpT hlT hok₁ (hel j hj)
+      exact fun D m' hm hD => (hfj.2 D m' hm fun y hy hf => hD y hy (helem₁ j (by omega) y hf)).1
+    · rw [hxv]
+      have hf5 := (hr₅.2 hpT).1
+      exact fun D m' hm hD => (hf5.2 D m' hm fun y hy hf => hD y hy (fun hb => hxav y hb hf)).1
+  · intro x hx
+    rw [hoff₀, fpWO_block_one, toNat_ofNat_lt hoffl] at hx
+    rcases hx with ⟨hn, -⟩ | ⟨j, hj, hfj⟩
+    · exact absurd ⟨_, List.mem_singleton_self _, Nat.le_refl _⟩ hn
+    · rcases hel₂ j hj x hfj with ⟨-, hf5⟩ | ⟨-, hfj'⟩
+      · exact fun hb => hxav x hb hf5
+      · exact helem₁ j hj x hfj'
 
-set_option maxHeartbeats 2000000 in
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+/-- An array owning its block, whose elements avoid it -/
+theorem OutOK_block {own : Own} {s₀ : L.St} {m : L.Mem} {le : Layout} {n : Nat} {w : L.Word}
+    (hbelow : ∀ a, blockAt w.toNat (n * le.size) a → a < top m)
+    (hown : ∀ a, blockAt w.toNat (n * le.size) a → OwnBlock own s₀ a ∨ top s₀.mem ≤ a)
+    (hel : ∀ i, i < n → ∀ a, fpW m le (heapWords m (w.toNat + i * le.size) le.size) a →
+      ¬ blockAt w.toNat (n * le.size) a) :
+    OutOK own s₀ m (.block le n) [w] [(0, n * le.size)] := by
+  refine ⟨fun a ha => ?_, fun j e j' e' _ _ hne ha ha' => ?_, fun a hf ho => ?_, fun _ => by simp [Layout.size]⟩
+  · rw [ownW_block_one] at ha
+    exact ⟨hbelow a ha.2, hown a ha.2⟩
+  · rw [ownAt_block] at ha ha'; omega
+  · rw [ownW_block_one] at ho
+    rw [fpWO_block_one] at hf
+    rcases hf with ⟨hn, -⟩ | ⟨i, hi, hfi⟩
+    · exact hn ho.1
+    · exact hel i hi a hfi ho.2
+
+set_option maxHeartbeats 4000000 in
 include hplat hW hal in
-/-- The call storing in place into the owned block -/
+/-- The call storing in place into an owned block -/
 theorem inplace_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C)
     {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d)
     {Γ : List (Ty N)} {τ : Ty N} (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N))
-    (h₁ : _) (h₂ : _) (args : IExprs N F G (W₀.instW R C).env Γ inputs)
-    (hip : inPlaceS own (Stmt.call f targs cargs inputs τ h₁ h₂ args) = true)
+    (h₁ : _) (h₂ : _) (args : IExprs N F G (W₀.instW R C).env Γ inputs) {ext : Nat}
+    (hip : inPlaceArgs st.resolve own ctx f τ args = some ext)
     (hstd : (Stmt.call f targs cargs inputs τ h₁ h₂ args).std)
     (hcal : (Stmt.call f targs cargs inputs τ h₁ h₂ args).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx own d (Stmt.call f targs cargs inputs τ h₁ h₂ args) = .ok (ss, st'))
+    (out : Out) (h : stmt st ctx own d (Stmt.call f targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out))
     (hl : layout st.resolve (Ty.result τ).value = .ok l) :
-    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.call f targs cargs inputs τ h₁ h₂ args).fvs) d ss st' l
+    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.call f targs cargs inputs τ h₁ h₂ args).fvs) d ss st' l out
       (Stmt.call f targs cargs inputs τ h₁ h₂ args).execU := by
-  simp only [inPlaceS] at hip
   have hip' := hip
   cases f with
   | crate _ => simp [inPlaceArgs] at hip
@@ -1285,18 +2145,32 @@ theorem inplace_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.res
   | cons e rest =>
   cases e <;> (try (simp [inPlaceArgs] at hip; done))
   rename_i τa tys a
-  simp only [inPlaceArgs, Bool.and_eq_true, beq_iff_eq] at hip
-  obtain ⟨⟨⟨ha, -⟩, hbeq⟩, hsca⟩ := hip
-  have ha' : a.toNat ∈ own := by simpa using ha
+  simp only [inPlaceArgs] at hip
+  split at hip
+  rotate_left
+  · cases hip
+  rename_i la le n hla hlτ
+  split at hip
+  rotate_left
+  · cases hip
+  rename_i hcond
+  simp only [Option.some.injEq] at hip
+  subst hip
+  simp only [Bool.and_eq_true, List.any_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true'] at hcond
+  obtain ⟨⟨⟨p₀, hp₀, hp₀1, hp₀2⟩, hnr⟩, hbeq⟩ := hcond
   obtain rfl : τa = τ := Ty.eq_of_beq hbeq
+  have hnr' : la ∉ ctxLocals ctx rest.fvs := by
+    intro hm; rw [List.contains_iff_mem.mpr hm] at hnr; cases hnr
   simp only [Stmt.std] at hstd
   simp only [Stmt.callees] at hcal
   simp only [Ty.value] at hl
-  obtain ⟨as, v, ls₀, xs', rfl, rfl, has, hv, hpt, hpτ, hout, hls₀, hA, hmodel⟩ :=
+  rw [hlτ] at hl; cases hl
+  obtain ⟨as, v, ls₀, xs', rfl, rfl, rfl, has, hv, hpt, hpτ, hout, hls₀, hA, hmodel, hins, hplin⟩ :=
     inplace_prelude W₀ R C prog hW hal hplat hres hresC hctxb (lv := (· ∈ (Stmt.call (.prim .arrayUpdate) targs cargs
       (τa :: tys) τa h₁ h₂ (.cons (.var a) rest)).fvs)) targs cargs _ τa h₁ h₂ _ (fun i hi => by simpa [Stmt.fvs] using hi)
-      hstd hcal hip' ss st' h
+      hstd hcal hip' ss st' out h
   -- the value and the state of the store
+  obtain ⟨vs, hvs, has'⟩ := exprs_var_cons W₀ R C a rest has hla
   have hv' := hv
   simp only [primInPlace, Bind.bind, Except.bind] at hv'
   split at hv'
@@ -1306,181 +2180,70 @@ theorem inplace_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.res
   rename_i a' i' xv hvals
   simp only [Pure.pure, Except.pure] at hv'
   cases hv'
-  refine ⟨hA.1, fun env y hy => ?_⟩
-  -- the local of the owned variable: one word (else no state relates to the owned block)
-  cases hla : ctx[a.toNat]? with
-  | none =>
-    refine ⟨0, fun _ s₀ _ hown _ => ?_⟩
-    obtain ⟨_, v', _, _, _, _, hv', -, hblk, -⟩ := hown.2.1 _ ha'
-    simp only [BlockOf] at hblk
-    obtain ⟨_, _, _, -, hla', -⟩ := hblk
-    rw [hv', hla] at hla'; cases hla'
-  | some ls =>
-  cases ls with
-  | nil =>
-    refine ⟨0, fun _ s₀ _ hown _ => ?_⟩
-    obtain ⟨_, v', _, _, _, _, hv', -, hblk, -⟩ := hown.2.1 _ ha'
-    simp only [BlockOf] at hblk
-    obtain ⟨_, _, _, -, hla', -⟩ := hblk
-    rw [hv', hla] at hla'; cases hla'
-  | cons la ls =>
-  cases ls with
-  | cons _ _ =>
-    refine ⟨0, fun _ s₀ _ hown _ => ?_⟩
-    obtain ⟨_, v', _, _, _, _, hv', -, hblk, -⟩ := hown.2.1 _ ha'
-    simp only [BlockOf] at hblk
-    obtain ⟨_, _, _, -, hla', -⟩ := hblk
-    rw [hv', hla] at hla'; cases hla'
-  | nil =>
-  obtain ⟨vs, -, has'⟩ := exprs_var_cons W₀ R C a rest has hla
   have ha' : a' = .var la := by rw [has'] at hvals; simp only [List.cons.injEq] at hvals; exact hvals.1.symm
   subst ha'
-  obtain ⟨Nb, hrun⟩ := inplace_run W₀ R C prog hW hal hplat hres hresC hctxb targs cargs τa h₁ h₂ a rest hsca has hv
-    hpt hpτ hout hls₀ hA hmodel hl hla env y hy
+  -- the other arguments: their values, at their layouts
+  rw [← hins] at hls₀
+  simp only [substs] at hls₀
+  obtain ⟨l₀, lsr, rfl, -, hlsr⟩ := layoutsAt_cons _ _ _ _ hls₀
+  have hlsr' : layoutsAt (layoutF (maxDepth - 1)) (substs R C tys) = .ok lsr := by
+    simpa [substs] using hlsr
+  have hstdr : rest.std := by simp only [IExprs.std] at hstd; exact hstd.2
+  have hcalr : rest.callees W₀ R C prog := by simp only [IExprs.callees] at hcal; exact hcal.2
+  have hR := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf rest)).2.1 st hres hresC ctx hctxb (· ∈ rest.fvs)
+    rest (fun i hi => hi) (Nat.le_refl _) hstdr hcalr vs hvs lsr hlsr'
+  have hpr : Tys.plainB tys = true := by simp only [Tys.plainB, Bool.and_eq_true] at hplin; exact hplin.2
+  have hav : (· ∈ (Stmt.call (.prim .arrayUpdate) targs cargs (τa :: tys) τa h₁ h₂ (.cons (.var a) rest)).fvs)
+      a.toNat := by simp [Stmt.fvs, IExprs.fvs, IExpr.fvs]
+  refine ⟨hA.1, fun env y hy => ?_⟩
+  obtain ⟨Nb, hrun⟩ := inplace_run W₀ R C prog hW hal hplat hres hresC hctxb targs cargs τa h₁ h₂ a rest has hv
+    hpt hpτ hout (by rw [← hins]; simpa [substs] using hls₀) hA hmodel hlτ hla hav hvs hR hpr hlsr' rfl env y hy
   refine ⟨Nb, fun fr s₀ hc hown hfree => ?_⟩
-  obtain ⟨s₁, le, n, rfl, hrun₁, hfr₁, hvals₁, hrep⟩ := hrun fr s₀ hc hfree
-  -- the block written is the owned block
-  have hD : ∀ x, blockAt (s₀.loc la).toNat (n * le.size) x → OwnBlock st.resolve ctx own Γ s₀ x :=
-    fun x hx => ⟨τa, a, (s₀.loc la).toNat, n * le.size, ha', ⟨le, n, la, hl, hla, rfl, rfl⟩, hx⟩
+  have hsub : ∀ x, blockAt (s₀.loc la).toNat (n * le.size) x → blockAt (s₀.loc p₀.1).toNat p₀.2 x :=
+    fun x hx => by rw [hp₀1]; exact ⟨hx.1, by have := hx.2; omega⟩
+  -- the other arguments do not read the block
+  have hcR : CtxRel (W₀.instW R C) st.resolve ctx (· ∈ rest.fvs)
+      (fun x => fr x ∨ blockAt (s₀.loc la).toNat (n * le.size) x) env s₀ := by
+    have hc' := hc.mono (lv' := (· ∈ rest.fvs)) fun i hi => by simp [Stmt.fvs, IExprs.fvs, hi]
+    refine hc'.reframe _ (fun x hx => hx.elim (hc.below x) fun hb => (hown.2.1 p₀ hp₀).2 x (hsub x hb))
+      fun τ' v l' hv hl' hpl ls hls x hx hf => ?_
+    rcases hx with hx | hx
+    · exact (hc'.fp τ' v l' hv hl' hpl ls hls).2 x hx hf
+    · exact OwnInv.fpW_avoid W₀ R C hres (hown.mono W₀ R C fun i hi => by simp [Stmt.fvs, IExprs.fvs, hi]) hc' v hv hl'
+        hpl hls (D := [p₀]) (fun q hq => by
+          simp only [List.mem_singleton] at hq; subst hq
+          exact ⟨hp₀, fun hm => hnr' (mem_ctxLocals.mpr ⟨_, hv, ls, hls, by rw [← hp₀1]; exact hm⟩)⟩)
+        ⟨p₀, List.mem_singleton_self _, hsub x hx⟩ hf
+  -- the elements of the array do not read its block
+  have helem : ∀ j, j < n → ∀ x, fpW s₀.mem le (heapWords s₀.mem ((s₀.loc la).toNat + j * le.size) le.size) x →
+      ¬ blockAt (s₀.loc la).toNat (n * le.size) x := by
+    intro j hj x hf hx
+    obtain ⟨ls, hls, hpl, -⟩ := hown.2.2.2 τa a (.block le n) hav hlτ
+    rw [hla] at hls; cases hls
+    refine hpl hpτ x ?_ ⟨p₀, hp₀, hsub x hx⟩
+    rw [List.map_cons, List.map_nil, fpWO_block_one]
+    exact Or.inr ⟨j, hj, hf⟩
+  obtain ⟨s₁, hrun₁, hfr₁, hvals₁, hrep, hres₁⟩ := hrun fr s₀ hc hcR helem hfree
+  -- the block written is owned
+  have hD : ∀ x, blockAt (s₀.loc la).toNat (n * le.size) x → OwnBlock own s₀ x :=
+    fun x hx => ⟨p₀, hp₀, hsub x hx⟩
   have hdone := DestResW.after prog hrun₁ (FrameW.mono_W hfr₁ hD)
     (yield_ok prog hd [.var la] as.st.next (by simp [pureE]) (fun e he => by
         simp only [List.mem_singleton] at he
         subst he
         exact Or.inl ⟨[la], List.mem_of_getElem? hla, by simp⟩)
       (fun _ _ => rfl) s₁ hfr₁.1.ok
-      (fun m ws => RepF (W₀.instW R C) fr m (.block le n) τa y ws) (by rw [hvals₁]; exact hrep))
+      (fun m ws => RepF (W₀.instW R C) fr m (.block le n) τa y ws ∧
+        OutOK own s₀ m (.block le n) ws [(0, n * le.size)])
+      (by
+        rw [hvals₁]
+        refine ⟨hrep, OutOK_block (fun x hx => (hrep.2 hpτ).1.1 x (by rw [fpW_block_one]; exact Or.inl hx))
+          (fun x hx => Or.inl (hD x hx)) fun i hi x hf hx => hres₁ x ?_ hx⟩
+        rw [fpWO_block_one]; exact Or.inr ⟨i, hi, hf⟩))
   rw [Nat.add_zero] at hdone
   exact hdone
 
-theorem inPlaceS_nonRes {Γ : List (Ty N)} {α : Ty N} (hα : α.isResult = false) (own : Own)
-    (s : Stmt N F G (W₀.instW R C).env Γ α) : inPlaceS own s = false := by
-  cases s <;> first | rfl | simp [Ty.isResult] at hα
 
-theorem storeS_nonRes {Γ : List (Ty N)} {α : Ty N} (hα : α.isResult = false)
-    (s : Stmt N F G (W₀.instW R C).env Γ α) : storeS s = false := by
-  cases s <;> first | rfl | simp [Ty.isResult] at hα
-
-theorem storeVar_nonRes {Γ : List (Ty N)} {α : Ty N} (hα : α.isResult = false)
-    (s : Stmt N F G (W₀.instW R C).env Γ α) : storeVar s = none := by
-  cases s <;> first | rfl | simp [Ty.isResult] at hα
-
-theorem ownBound_nonRes {Γ : List (Ty N)} {α α' τ : Ty N} {Δ : List (Ty N)} (hα : α.isResult = false) (own : Own)
-    (s : Stmt N F G (W₀.instW R C).env Γ α) (p : Pat N α' Δ) (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ) :
-    ownBound own s p k = [] := by
-  simp [ownBound, storeVar_nonRes W₀ R C hα s]
-
-theorem ownCont_nonRes {Γ : List (Ty N)} {α α' τ : Ty N} {Δ : List (Ty N)} (hα : α.isResult = false) (own : Own)
-    (s : Stmt N F G (W₀.instW R C).env Γ α) (p : Pat N α' Δ) (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ) :
-    ownCont own s p k = ownBind own p (flatVars Γ s.fvs) s.fvs := by
-  simp [ownCont, ownBound_nonRes W₀ R C hα own s p k, storeS_nonRes W₀ R C hα s]
-
-omit [Repr N] [Repr F] [Repr G] in
-/-- The decision of the compiler at `let p ← s; k`: in place into the block of `a`, or not -/
-theorem ownBound_cases {Γ : List (Ty N)} {α α' τ : Ty N} {Δ : List (Ty N)} (own : Own)
-    (s : Stmt N F G (W₀.instW R C).env Γ α) (p : Pat N α' Δ) (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ) :
-    ownBound own s p k = [] ∨ ∃ a, ownBound own s p k = [a] ∧ storeVar s = some a ∧ inPlaceS own s = true ∧
-      p.isVar = true ∧ a ∉ down Δ.length k.fvs := by
-  unfold ownBound
-  split
-  · rename_i a hsv
-    split
-    · rename_i hc
-      simp only [Bool.and_eq_true] at hc
-      refine Or.inr ⟨a, rfl, hsv, hc.1.1, hc.1.2, fun hm => ?_⟩
-      have := hc.2
-      simp [hm] at this
-    · exact Or.inl rfl
-  · exact Or.inl rfl
-
-set_option maxHeartbeats 1000000 in
-include hplat hW hal in
-/-- `let p := s; k` (a statement computing a value which is not a result): the owned blocks
-of `k` by `ownBind` -/
-theorem letStmt_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st : St N}
-    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
-    {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ α : Ty N} {Δ : List (Ty N)}
-    {hα : α.isResult = false} (s : Stmt N F G (W₀.instW R C).env Γ α) (p : Pat N α Δ)
-    (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) τ)
-    (hsz : sizeOf (Stmt.letStmt (hα := hα) s p k) ≤ n + 1)
-    (hdp : ∀ ls, d = .locals ls → τ.value.plain) (hstd : (Stmt.letStmt (hα := hα) s p k).std)
-    (hcal : (Stmt.letStmt (hα := hα) s p k).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx own d (Stmt.letStmt (hα := hα) s p k) = .ok (ss, st')) (hl : layout st.resolve τ.value = .ok l) :
-    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.letStmt (hα := hα) s p k).fvs) d ss st' l
-      (Stmt.letStmt (hα := hα) s p k).execU := by
-  simp only [Stmt.std] at hstd
-  simp only [Stmt.callees] at hcal
-  simp only [stmt, Bind.bind, Except.bind] at h
-  rw [ownBound_nonRes W₀ R C hα own s p k, ownCont_nonRes W₀ R C hα own s p k] at h
-  split at h
-  · cases h
-  rename_i hpα'
-  have hpα : α.plain := by simpa using hpα'
-  split at h
-  · cases h
-  rename_i nα hnα
-  obtain ⟨lα, hlα, rfl⟩ := slots_ok st.resolve α nα hnα
-  generalize hf : fresh st lα.size = q at h
-  obtain ⟨ls, st₁⟩ := q
-  simp only at h
-  have hf' := fresh_spec st lα.size
-  rw [hf] at hf'; simp only at hf'
-  obtain ⟨hnd, hlsl, hrange, hn₁, hr₁, hrC₁⟩ := hf'
-  have hst₁ : StOK st st₁ := ⟨by omega, hr₁, hrC₁⟩
-  split at h
-  · cases h
-  rename_i r hs
-  obtain ⟨ss₁, st₂⟩ := r
-  have hdls : DestOK ctx st₁ lα (.locals ls) := ⟨hnd, hlsl, fun x hx =>
-    ⟨by have := (hrange x hx).2; omega, fun ls' hls' hxl => by
-      have := hctxb ls' hls' x hxl; have := (hrange x hx).1; omega⟩⟩
-  have hS := ihsO st₁ (hst₁.res hres) (hst₁.resC hresC) ctx (hctxb.mono hst₁.1) [] (.locals ls) lα hdls s
-    (by simp at hsz; omega) (fun _ _ => by rw [Ty.value_of_not_result hα]; exact hpα)
-    hstd.1 hcal.1 ss₁ st₂ hs (by rw [hst₁.2.1, Ty.value_of_not_result hα]; exact hlα)
-  split at h
-  · cases h
-  rename_i vs hvs
-  split at h
-  · cases h
-  rename_i r hk
-  obtain ⟨sk, st₃⟩ := r
-  simp only [Pure.pure, Except.pure] at h
-  cases h
-  have hst₂ := hst₁.trans hS.1
-  have hvsl := (bindPat_length st₂.resolve).1 p ls vs hvs
-  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
-    have hm := (bindPat_mem st₂.resolve).1 p ls vs hvs ls' hls' x hx
-    exact ⟨(hrange x hm).1, by rw [hn₁]; exact (hrange x hm).2⟩
-  have hK := ihsO st₂ (hst₂.res hres) (hst₂.resC hresC) (vs ++ ctx)
-    (CtxBelow.append (fun ls' hls' x hx => by have := (hvs_below ls' hls' x hx).2; have := hS.1.1; omega)
-      (hctxb.mono hst₂.1))
-    _ d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₂.1) k
-    (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₂.2.1]; exact hl)
-  refine ⟨hst₂.trans hK.1, fun env v hv => ?_⟩
-  simp only [Stmt.execU] at hv
-  obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hv
-  obtain ⟨NS, hS'⟩ := hS.2 env x hx
-  obtain ⟨NK, hK'⟩ := hK.2 _ v hkx
-  have hlvk : ∀ i, i ∈ k.fvs → liveExt Δ.length (· ∈ (Stmt.letStmt (hα := hα) s p k).fvs) i :=
-    liveExt_of_down fun j hj => by simp [Stmt.fvs, hj]
-  refine ⟨NS + NK, fun fr s₀ hc hown hfree => ?_⟩
-  -- the value of `s`, at the frame of the binding
-  have hcF := bindFrame_ctx W₀ R C hres p (flatVars Γ s.fvs) s.fvs hc hown (lve := (· ∈ s.fvs))
-    (fun i hi => by simp [Stmt.fvs, hi]) (fun i hi => hi)
-    (fun hfl τ' v' hv' => flatVars_mem (by simp only [Bool.and_eq_true] at hfl; exact hfl.1.1) v' hv')
-  have hcF' : CtxRel (W₀.instW R C) st₁.resolve ctx (· ∈ s.fvs)
-      (bindFrame st.resolve ctx own p (flatVars Γ s.fvs) s.fvs fr Γ s₀) env s₀ := by
-    rw [hst₁.2.1]; exact hcF
-  obtain ⟨s₁, hrun₁, hm₁, ht₁, hout₁, hmap₁⟩ := hS' _ s₀ hcF' (OwnInv_nil W₀ R C hW hcF') (by omega)
-  have hm₁' : MemExt s₀.mem s₁.mem := hm₁.mono fun x hx => OwnBlock_nil _ _ _ _ x hx
-  have hfr₁ : Frame st.next NS s₀ s₁ := ⟨hm₁', ht₁, fun y hy => hout₁ y (by omega)
-    (fun hyl => by have := (hrange y hyl).1; omega)⟩
-  have hloc₁ : ∀ ls ∈ ctx, ∀ y ∈ ls, s₁.loc y = s₀.loc y := fun ls hls y hy => hfr₁.2.2 y (hctxb ls hls y hy)
-  obtain ⟨hc₂, hown₂, hD⟩ := bind_cont W₀ R C hW hres p ls (by rw [← hst₂.2.1]; exact hvs) hpα hlα hlsl hlvk
-    (flatVars Γ s.fvs) s.fvs (Ty.ofValue hα x) hc hown hm₁' hloc₁ ((RepF_ofValue _ _ _ _ hα x _).mpr hmap₁)
-  have hrunK := hK' fr s₁ (by rw [hst₂.2.1]; exact hc₂) (by rw [hst₂.2.1]; exact hown₂)
-    (by have := hfr₁.free_le; omega)
-  exact DestResW.dropAbove prog (DestResW.after prog hrun₁ (FrameW.mono_W hfr₁ fun _ h => h.elim)
-    (DestResW.mono_W prog (fun y hy => hD y (by rw [hst₂.2.1] at hy; exact hy)) (DestResW.mono prog hst₂.1 hrunK)))
 
 set_option maxHeartbeats 4000000 in
 include hplat hW hal in
@@ -1492,8 +2255,8 @@ theorem copy_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolve
     (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
     (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std)
     (hcal : args.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx [] d (.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st'))
+    (ss : List L.Stmt) (st' : St N) {out : Out}
+    (h : stmt st ctx [] d (.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out))
     {l : Layout} (hl : layout st.resolve τ = .ok l) :
     ∃ v : Val N, ss = v.stmts ++ yield d v.vals ∧ st' = v.st ∧ StOK st v.st ∧ v.vals.all pureE = true ∧
       (∀ e ∈ v.vals, readsIn ctx st.next v.st.next e) ∧ v.vals.length = 1 ∧
@@ -1502,7 +2265,8 @@ theorem copy_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolve
         ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → Nb ≤ free s₀.mem →
         ∃ (s₁ : L.St) (le : Layout) (n off : Nat), l = .block le n ∧ RunsTo prog v.stmts s₀ .normal s₁ ∧
           Frame st.next Nb s₀ s₁ ∧ v.vals.map (pval s₁.loc) = [UInt64.ofNat off] ∧ top s₀.mem ≤ off ∧
-          off + n * le.size ≤ top s₁.mem ∧ RepF (W₀.instW R C) fr s₁.mem l τ r [UInt64.ofNat off] := by
+          off + n * le.size ≤ top s₁.mem ∧ RepF (W₀.instW R C) fr s₁.mem l τ r [UInt64.ofNat off] ∧
+          ∀ j, j < n → ∀ x, fpW s₁.mem le (heapWords s₁.mem (off + j * le.size) le.size) x → x < off := by
   obtain ⟨as, v, ls₀, xs', rfl, rfl, hv, hpt, hpτ, hout, hls₀, hA, hmodel⟩ :=
     prim_prelude W₀ R C prog hW hal hplat hres hresC hctxb .arrayUpdate (by simp) targs cargs inputs τ h₁ h₂ args
       hlv hstd hcal ss st' h
@@ -1645,9 +2409,24 @@ theorem copy_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolve
         exact RepF.mono (instW_mono W₀ hW R C) (hel j hj) hm, RepF.mono (instW_mono W₀ hW R C) hx hm⟩)
     hfacts halloc
   refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, hfresh, hoff, ⟨rfl, hlenx, htopv, hel, hrx⟩, hidxw, hothers⟩ :=
-    hrun' fr s₀ hc hfree
-  refine ⟨s₁, l₃, nn, off, rfl, hrun₁, hfr₁, by simpa using hws, hfresh, hoff, ?_⟩
+  obtain ⟨s₁, hrun₁, hfr₁, off, offv, wx, we, hws, hfresh, hoff, ⟨rfl, hlenx, htopv, hel, hrx⟩, hidxw, hothers,
+    m₁, hm₁, htm₁, ⟨-, -, htopv₁, hel₁, hrx₁⟩⟩ := hrun' fr s₀ hc hfree
+  refine ⟨s₁, l₃, nn, off, rfl, hrun₁, hfr₁, by simpa using hws, hfresh, hoff, ?_, fun j hj x hf => ?_⟩
+  swap
+  · -- the elements were in the arena before the copy
+    have hoffl : off < 2 ^ 64 := by have := hfr₁.1.ok.1; have := hfr₁.1.ok.2; omega
+    by_cases hji : j = x₂.val
+    · subst hji
+      rw [hidxw] at hf
+      have hfx := (hrx₁.2 hpT).1
+      rw [fpW_extW hm₁ hfx.1 (fun _ h => h.elim)] at hf
+      have := hfx.1 x hf; omega
+    · have hjk : (j + 1) * l₃.size ≤ nn * l₃.size := Nat.mul_le_mul_right _ hj
+      rw [Nat.succ_mul] at hjk
+      rw [hothers j hj hji, heapWords_ext hm₁ (by omega)] at hf
+      have hfj := (hel₁ j (by omega)).2 hpT
+      rw [fpW_extW hm₁ hfj.1.1 (fun _ h => h.elim)] at hf
+      have := hfj.1.1 x hf; omega
   refine RepF.of_rep W₀ R C hres hl hfr₁.1.ok ?_ fun _ a ha hf => ?_
   swap
   · -- a fresh block: the elements of the array, and the new one
@@ -1661,584 +2440,644 @@ theorem copy_run {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolve
   exact Rep_set_array (W₀.instW R C) s₁.mem l₃ nn (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))
     x₁ x₂ offv hlenx (fun j hj => (hel j hj).1) x₃ off hoff (by rw [hidxw]; exact hrx.1) hothers
 
-/-! ### After the store in place -/
-
-set_option maxHeartbeats 1000000 in
-/-- After a store in place into the block of the owned variable `a`: the result, bound to a
-new variable, owns the block; `a` is not live (`lv'`); the other live variables keep their
-representations, which do not read the block, and the other owned variables their blocks -/
-theorem inplace_post {resolve : Ty N → Ty N} (hres : resolve = subst R C) {ctx : Ctx} {Γ : List (Ty N)}
-    {own : Own} {a : Nat} (ha : a ∈ own) {lv lv' : Nat → Prop} (hlv' : ∀ i, lv' (i + 1) → lv i ∧ i ≠ a)
-    {env : Env N (W₀.instW R C).env Γ} {s₀ s₂ : L.St} {α : Ty N} {ty : ScalarTy} {kc : CArg}
-    (hα : α = .array (.scalar ty) kc) (hhd : Γ[a]? = some α)
-    (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s₀) (hown : OwnInv W₀ R C resolve ctx own lv env s₀)
-    {la : Nat} (hla : ctx[a]? = some [la]) {le : Layout} {n : Nat} (hlα : layout resolve α = .ok (.block le n))
-    (hm : MemExtW (blockAt (s₀.loc la).toNat (n * le.size)) s₀.mem s₂.mem)
-    (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s₂.loc y = s₀.loc y) {l₀ : Nat} (hl₀ : s₂.loc l₀ = s₀.loc la)
-    (y : α.denote (W₀.instW R C).env) (hy : RepF (W₀.instW R C) fr s₂.mem (.block le n) α y [s₀.loc la]) :
-    CtxRel (W₀.instW R C) resolve ([l₀] :: ctx) lv' fr (y ::ₑ env) s₂ ∧
-    OwnInv W₀ R C resolve ([l₀] :: ctx) (0 :: Own.shift (own.erase a) 1) lv' (y ::ₑ env) s₂ ∧
-    ∀ x, OwnBlock resolve ([l₀] :: ctx) (0 :: Own.shift (own.erase a) 1) (α :: Γ) s₂ x →
-      OwnBlock resolve ctx own Γ s₀ x := by
-  have hold := fun {τ' : Ty N} (v : Var N Γ τ') (off len : Nat) (hv : v.toNat ∈ own)
-    (hb : BlockOf resolve ctx s₀ v off len) => OwnInv.block_top W₀ R C hown v hv hb
-  obtain ⟨hnd, hownb, hdis, hsafe⟩ := hown
-  -- the owned block of `a`, as a variable
-  obtain ⟨τa, va, -, -, offa, lena, hva, -, hba, -⟩ := hownb a ha
-  have hτa : τa = α := by have := Var.getElem?_toNat va; rw [hva, hhd] at this; exact (Option.some.inj this).symm
-  subst τa
-  have hbA : BlockOf resolve ctx s₀ va (s₀.loc la).toNat (n * le.size) :=
-    ⟨le, n, la, hlα, by rw [hva]; exact hla, rfl, rfl⟩
-  obtain ⟨rfl, rfl⟩ := BlockOf.unique hba hbA
-  have hblk : ∀ x, blockAt (s₀.loc la).toNat (n * le.size) x → OwnBlock resolve ctx own Γ s₀ x :=
-    fun x hx => ⟨_, va, _, _, by rw [hva]; exact ha, hbA, hx.1, hx.2⟩
-  -- a live variable other than `a`: its computed footprint avoids the block
-  have havA : ∀ (τ' : Ty N) (v : Var N Γ τ') (l' : Layout), lv v.toNat → v.toNat ≠ a →
-      layout resolve τ' = .ok l' → τ'.plain → ∀ ls, ctx[v.toNat]? = some ls →
-      ∀ x, blockAt (s₀.loc la).toNat (n * le.size) x → ¬ fpW s₀.mem l' (ls.map s₀.loc) x := by
-    intro τ' v l' hv hne hl' hpl ls hls x hx hf
-    by_cases hmem : v.toNat ∈ own
-    · obtain ⟨τ₀, v₀, ty₀, k₀, off₀, len₀, hv₀, hτ₀, hb₀, -⟩ := hownb _ hmem
-      have hb₀' := BlockOf.of_toNat hv₀ hb₀
-      have hin := owner_fp R C hres (by
-        have e1 := Var.getElem?_toNat v; have e2 := Var.getElem?_toNat v₀
-        rw [hv₀, e1] at e2; rw [Option.some.inj e2]; exact hτ₀) hb₀' hl' hls hf
-      exact hdis _ _ v va off₀ len₀ _ _ x hmem (by rw [hva]; exact ha) (by rw [hva]; exact hne) hb₀' hbA
-        hin.1 hin.2 hx
-    · obtain ⟨ls', S, hls', -, -, -, hplain⟩ := hsafe τ' v l' hv hl' hmem
-      rw [hls] at hls'; cases hls'
-      exact (hplain hpl).2 x hf (hblk x hx)
-  have hmapc : ∀ {τ' : Ty N} (v : Var N Γ τ') (ls : List Nat), ctx[v.toNat]? = some ls →
-      ls.map s₂.loc = ls.map s₀.loc :=
-    fun v ls hls => List.map_congr_left fun y hy => hloc ls (List.mem_of_getElem? hls) y hy
-  have hctx : CtxRel (W₀.instW R C) resolve ([l₀] :: ctx) lv' fr (y ::ₑ env) s₂ := by
-    refine ⟨hm.ok, fun τ' v l' hv hl' => ?_, fun x hx => Nat.lt_of_lt_of_le (hc.below x hx) hm.le_top,
-      fun τ' v l' hv hl' hpl ls hls => ?_⟩
-    · cases v with
-      | zero =>
-        rw [hlα] at hl'; cases hl'
-        exact ⟨[l₀], rfl, by simp only [List.map_cons, List.map_nil, hl₀]; exact hy.1⟩
-      | succ v =>
-        obtain ⟨hvl, hvn⟩ := hlv' v.toNat (by simpa [Var.toNat] using hv)
-        obtain ⟨ls, hls, hr⟩ := hc.vars τ' v l' hvl hl'
-        refine ⟨ls, by simpa [Var.toNat] using hls, ?_⟩
-        simp only [Var.get]
-        rw [hmapc v ls hls]
-        by_cases hmem : v.toNat ∈ own
-        · -- another owned array: plain, by its computed footprint
-          obtain ⟨τ₀, v₀, ty₀, k₀, -, -, hv₀, hτ₀, -, -⟩ := hownb _ hmem
-          have hpl : τ'.plain := by
-            have e1 := Var.getElem?_toNat v; have e2 := Var.getElem?_toNat v₀
-            rw [hv₀, e1] at e2; rw [Option.some.inj e2, hτ₀]; rfl
-          obtain ⟨hfpw, -⟩ := hc.fp τ' v l' hvl hl' hpl ls hls
-          exact (hfpw.2 _ _ hm fun x hx hf => havA τ' v l' hvl hvn hl' hpl ls hls x hx hf).1
-        · obtain ⟨ls', S, hls', hfp, -, havoid, -⟩ := hsafe τ' v l' hvl hl' hmem
-          rw [hls] at hls'; cases hls'
-          exact hfp _ _ hm (fun x hx hs => havoid x hs (hblk x hx))
-    · cases v with
-      | zero =>
-        rw [hlα] at hl'; cases hl'
-        simp only [Var.toNat, List.getElem?_cons_zero, Option.some.injEq] at hls
-        subst hls
-        simp only [List.map_cons, List.map_nil, hl₀]
-        exact hy.2 hpl
-      | succ v =>
-        obtain ⟨hvl, hvn⟩ := hlv' v.toNat (by simpa [Var.toNat] using hv)
-        have hls' : ctx[v.toNat]? = some ls := by simpa [Var.toNat] using hls
-        obtain ⟨hfpw, havf⟩ := hc.fp τ' v l' hvl hl' hpl ls hls'
-        have hD : ∀ x, blockAt (s₀.loc la).toNat (n * le.size) x → ¬ fpW s₀.mem l' (ls.map s₀.loc) x :=
-          fun x hx hf => havA τ' v l' hvl hvn hl' hpl ls hls' x hx hf
-        have hs := (hfpw.2 _ _ hm hD).2
-        simp only [Var.get]
-        rw [hmapc v ls hls']
-        exact ⟨hfpw.stable hm hD, fun x hx hf => havf x hx ((hs x).mp hf)⟩
-  -- the owned blocks after: the block of `a`, now the new variable's, and the others
-  have hbnew : BlockOf resolve ([l₀] :: ctx) s₂ (.zero : Var N (α :: Γ) α) (s₀.loc la).toNat (n * le.size) :=
-    ⟨le, n, l₀, hlα, rfl, by rw [hl₀], rfl⟩
-  have hsucc : ∀ {τ' : Ty N} (v : Var N Γ τ') (off len : Nat),
-      BlockOf resolve ([l₀] :: ctx) s₂ (.succ v : Var N (α :: Γ) τ') off len ↔ BlockOf resolve ctx s₀ v off len := by
-    intro τ' v off len
-    rw [← BlockOf_ext hloc v off len]
-    constructor
-    · rintro ⟨le, n, la, hl, hla, hoff, hlen⟩; exact ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩
-    · rintro ⟨le, n, la, hl, hla, hoff, hlen⟩; exact ⟨le, n, la, hl, by simpa [Var.toNat] using hla, hoff, hlen⟩
-  have hmemE : ∀ i, i ∈ own.erase a ↔ i ∈ own ∧ i ≠ a := fun i => by
-    rw [List.Nodup.mem_erase_iff hnd]; exact ⟨fun ⟨h1, h2⟩ => ⟨h2, h1⟩, fun ⟨h1, h2⟩ => ⟨h2, h1⟩⟩
-  have hmemS : ∀ (i : Nat), i + 1 ∈ (0 :: Own.shift (own.erase a) 1) ↔ i ∈ own ∧ i ≠ a := fun i => by
-    rw [← hmemE]; simp [Own.shift]
-  have hnew : ∀ x, OwnBlock resolve ([l₀] :: ctx) (0 :: Own.shift (own.erase a) 1) (α :: Γ) s₂ x →
-      OwnBlock resolve ctx own Γ s₀ x := by
-    intro x hx
-    rcases (OwnBlock_cons0 [l₀] α x).mp hx with ⟨off, len, hb, h1, h2⟩ | hx
-    · obtain ⟨rfl, rfl⟩ := BlockOf.unique hb hbnew; exact hblk x ⟨h1, h2⟩
-    · exact OwnBlock.sub (fun i hi => ((hmemE i).mp hi).1) ((OwnBlock_ext hloc x).mp hx)
-  refine ⟨hctx, ⟨?_, fun h hh => ?_, fun τ₁ τ₂ v₁ v₂ off len off' len' x hv₁ hv₂ hne hb₁ hb₂ => ?_,
-    fun τ' v l' hv hl' hnot => ?_⟩, hnew⟩
-  · refine List.nodup_cons.mpr ⟨by simp [Own.shift], ?_⟩
-    exact List.Nodup.map (fun a b h => by simpa using h) (hnd.erase a)
-  · rcases List.mem_cons.mp hh with rfl | hh
-    · exact ⟨α, .zero, ty, kc, _, _, rfl, hα, hbnew, Nat.le_trans (hold va _ _ (by rw [hva]; exact ha) hbA) hm.le_top⟩
-    · simp only [Own.shift, List.mem_map] at hh
-      obtain ⟨h₀, hh₀, rfl⟩ := hh
-      obtain ⟨τ₀, v, ty₀, k₀, off, len, hv, hτ₀, hb, htop⟩ := hownb h₀ ((hmemE _).mp hh₀).1
-      exact ⟨τ₀, .succ v, ty₀, k₀, off, len, by simp [Var.toNat, hv], hτ₀, (hsucc v off len).mpr hb,
-        Nat.le_trans htop hm.le_top⟩
-  · cases v₁ with
-    | zero =>
-      cases v₂ with
-      | zero => exact absurd rfl hne
-      | succ v₂ =>
-        obtain ⟨rfl, rfl⟩ := BlockOf.unique hb₁ hbnew
-        obtain ⟨h2a, h2b⟩ := (hmemS _).mp hv₂
-        exact hdis _ _ va v₂ _ _ off' len' x (by rw [hva]; exact ha) h2a (by rw [hva]; exact fun h => h2b h.symm)
-          hbA ((hsucc v₂ off' len').mp hb₂)
-    | succ v₁ =>
-      cases v₂ with
-      | zero =>
-        obtain ⟨rfl, rfl⟩ := BlockOf.unique hb₂ hbnew
-        obtain ⟨h1a, h1b⟩ := (hmemS _).mp hv₁
-        intro h1 h2 h3
-        exact hdis _ _ va v₁ _ _ off len x (by rw [hva]; exact ha) h1a (by rw [hva]; exact fun h => h1b h.symm)
-          hbA ((hsucc v₁ off len).mp hb₁) h3.1 h3.2 ⟨h1, h2⟩
-      | succ v₂ =>
-        exact hdis _ _ v₁ v₂ off len off' len' x ((hmemS _).mp hv₁).1 ((hmemS _).mp hv₂).1
-          (by simpa [Var.toNat] using hne) ((hsucc v₁ off len).mp hb₁) ((hsucc v₂ off' len').mp hb₂)
-  · cases v with
-    | zero => exact absurd (List.mem_cons_self) hnot
-    | succ v =>
-      obtain ⟨hvl, hvn⟩ := hlv' v.toNat (by simpa [Var.toNat] using hv)
-      have hnot' : v.toNat ∉ own := fun hm' => hnot ((hmemS _).mpr ⟨hm', hvn⟩)
-      obtain ⟨ls, S, hls, hfp, hbelow, havoid, hplain⟩ := hsafe τ' v l' hvl hl' hnot'
-      refine ⟨ls, S, by simpa [Var.toNat] using hls, ?_, fun x hx => Nat.lt_of_lt_of_le (hbelow x hx) hm.le_top,
-        fun x hx hob => havoid x hx (hnew x hob), fun hpl => ?_⟩
-      · simp only [Var.get]
-        rw [hmapc v ls hls]
-        exact hfp.stable hm (fun x hx hs => havoid x hs (hblk x hx))
-      · obtain ⟨hfpw, havw⟩ := hplain hpl
-        have hD : ∀ x, blockAt (s₀.loc la).toNat (n * le.size) x → ¬ fpW s₀.mem l' (ls.map s₀.loc) x :=
-          fun x hb hf => havw x hf (hblk x hb)
-        simp only [Var.get]
-        rw [hmapc v ls hls]
-        exact ⟨hfpw.stable hm hD, fun x hx hob => havw x (((hfpw.2 _ _ hm hD).2 x).mp hx) (hnew x hob)⟩
-
-omit [Repr N] [Repr F] [Repr G] [DecidableEq N] in
-theorem Stmt.execU_bindStmt {σ : TyEnv} {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)}
-    (s : Stmt N F G σ Γ (.result α)) (p : Pat N α Δ) (k : Stmt N F G σ (Δ ++ Γ) (.result τ)) (env : Env N σ Γ) :
-    (Stmt.bindStmt s p k).execU env = (s.execU env).bind fun x => k.execU ((p.bindEnv x).append env) := by
-  simp only [Stmt.execU]
+/-- Without a store in place, a call compiles as without owned locals -/
+theorem stmt_call_none {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {own : Own} {d : Dest} (f : FunRef F)
+    (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
+    (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hip : inPlaceArgs st.resolve own ctx f τ args = none) :
+    stmt st ctx own d (.call f targs cargs inputs τ h₁ h₂ args) = stmt st ctx [] d (.call f targs cargs inputs τ h₁ h₂ args) := by
+  simp only [stmt, hip, inPlaceArgs_nil]
 
 set_option maxHeartbeats 4000000 in
 include hplat hW hal in
-/-- `let p ← s; k`: the store in place into an owned block, the store by copy into a fresh
-block, or another binding (`ownBind`) -/
-theorem bindStmt_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st : St N}
-    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
-    {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ α : Ty N} {Δ : List (Ty N)}
-    (s : Stmt N F G (W₀.instW R C).env Γ (.result α)) (p : Pat N α Δ)
-    (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result τ))
-    (hsz : sizeOf (Stmt.bindStmt s p k) ≤ n + 1)
-    (hdp : ∀ ls, d = .locals ls → (Ty.result τ).value.plain) (hstd : (Stmt.bindStmt s p k).std)
-    (hcal : (Stmt.bindStmt s p k).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N)
-    (h : stmt st ctx own d (Stmt.bindStmt s p k) = .ok (ss, st'))
+/-- The store by copy: a fresh block, owned -/
+theorem copy_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C)
+    {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d)
+    {Γ : List (Ty N)} {τ : Ty N} (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N))
+    (h₁ : _) (h₂ : _) (args : IExprs N F G (W₀.instW R C).env Γ inputs)
+    (hip : inPlaceArgs st.resolve own ctx (.prim .arrayUpdate) τ args = none)
+    (hstd : (Stmt.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args).std)
+    (hcal : (Stmt.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args).callees W₀ R C prog)
+    (ss : List L.Stmt) (st' : St N) (out : Out)
+    (h : stmt st ctx own d (Stmt.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out))
     (hl : layout st.resolve (Ty.result τ).value = .ok l) :
-    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.bindStmt s p k).fvs) d ss st' l (Stmt.bindStmt s p k).execU := by
+    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args).fvs) d ss
+      st' l out (Stmt.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args).execU := by
+  rw [stmt_call_none W₀ R C _ targs cargs inputs τ h₁ h₂ args hip] at h
+  have hout : out = copyOut st.resolve (FunRef.prim (F := F) .arrayUpdate) τ := by
+    simp only [stmt, inPlaceArgs_nil, Bind.bind, Except.bind] at h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2.2.symm
   simp only [Stmt.std] at hstd
   simp only [Stmt.callees] at hcal
-  -- the variables of the bound statement, and of the continuation, are those of the whole
-  have hlvs : ∀ i ∈ s.fvs, i ∈ (Stmt.bindStmt s p k).fvs := fun i hi => List.mem_append_left _ hi
-  have hlvk0 : ∀ i ∈ down Δ.length k.fvs, i ∈ (Stmt.bindStmt s p k).fvs := fun i hi => List.mem_append_right _ hi
+  simp only [Ty.value] at hl
+  obtain ⟨v, rfl, rfl, hstv, hpv, hrv, hlen1, hcopy⟩ := copy_run W₀ R C prog hW hal hplat hres hresC hctxb
+    targs cargs inputs τ h₁ h₂ args (lv := (· ∈ (Stmt.call (.prim .arrayUpdate) targs cargs inputs τ h₁ h₂ args).fvs))
+    (fun i hi => by simpa [Stmt.fvs] using hi) hstd hcal _ _ h hl
+  refine ⟨hstv, fun env r hr => ?_⟩
+  obtain ⟨Nb, hrun⟩ := hcopy env r hr
+  refine ⟨Nb, fun fr s₀ hc _ hfree => ?_⟩
+  obtain ⟨s₁, le, n, off, rfl, hrun₁, hfr₁, hvals₁, hfresh, htop₁, hrep, hel⟩ := hrun fr s₀ hc hfree
+  have hout' : out = [(0, n * le.size)] := by rw [hout]; simp [copyOut, hl]
+  subst hout'
+  have hoffl : off < 2 ^ 64 := by have := hfr₁.1.ok.1; have := hfr₁.1.ok.2; omega
+  have hdone := DestResW.after prog (D := OwnBlock own s₀) hrun₁ (FrameW.mono_W hfr₁ fun _ h => h.elim)
+    (yield_ok prog hd v.vals v.st.next hpv hrv (fun ls _ => by rw [hlen1]; rfl) s₁ hfr₁.1.ok
+      (fun m ws => RepF (W₀.instW R C) fr m (.block le n) τ r ws ∧
+        OutOK own s₀ m (.block le n) ws [(0, n * le.size)])
+      (by
+        rw [hvals₁]
+        refine ⟨hrep, OutOK_block (by rw [toNat_ofNat_lt hoffl]; exact fun x hx => by have := hx.2; omega)
+          (fun x hx => Or.inr (by rw [toNat_ofNat_lt hoffl] at hx; have := hx.1; omega))
+          fun i hi x hf hx => ?_⟩
+        rw [toNat_ofNat_lt hoffl] at hf hx
+        have := hel i hi x hf; have := hx.1; omega))
+  rw [Nat.add_zero] at hdone
+  exact hdone
+
+
+/-! ### Branches -/
+
+/-- The owned locals in an extension of the memory which keeps the locals of the context -/
+theorem OwnInv_ext {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ : List (Ty N)}
+    {env : Env N (W₀.instW R C).env Γ} {s s' : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s)
+    (hc : CtxRel (W₀.instW R C) resolve ctx lv fr env s)
+    (hm : MemExt s.mem s'.mem) (hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s'.loc y = s.loc y) :
+    OwnInv W₀ R C resolve ctx own lv env s' := by
+  obtain ⟨hnd, hent, hdis, hvars⟩ := h
+  have hown_loc : ∀ q ∈ own, s'.loc q.1 = s.loc q.1 := fun q hq => by
+    obtain ⟨⟨ls, hls, hq'⟩, -⟩ := hent q hq
+    exact hloc ls hls q.1 hq'
+  have hob : ∀ y, OwnBlock own s' y ↔ OwnBlock own s y := OwnBlock_ext hown_loc
+  refine ⟨hnd, fun q hq => ⟨(hent q hq).1, fun y hy => ?_⟩, fun q hq q' hq' hne y hb hb' => ?_,
+    fun τ v l hv hl => ?_⟩
+  · rw [hown_loc q hq] at hy; exact Nat.lt_of_lt_of_le ((hent q hq).2 y hy) hm.le_top
+  · rw [hown_loc q hq] at hb; rw [hown_loc q' hq'] at hb'; exact hdis q hq q' hq' hne y hb hb'
+  · obtain ⟨ls, hls, hpl, hnpl⟩ := hvars τ v l hv hl
+    have hmapl : ls.map s'.loc = ls.map s.loc := List.map_congr_left fun y hy => hloc ls (List.mem_of_getElem? hls) y hy
+    refine ⟨ls, hls, fun hp y hy hob' => ?_, fun hnp => ?_⟩
+    · rw [hmapl] at hy
+      rw [fpWO_extW hm (hc.fp τ v l hv hl hp ls hls).1.1 (fun _ h => h.elim)] at hy
+      exact hpl hp y hy ((hob y).mp hob')
+    · obtain ⟨S, hfp, hb, hav⟩ := hnpl hnp
+      rw [hmapl]
+      exact ⟨S, hfp.stable hm (fun _ h => h.elim), fun y hy => Nat.lt_of_lt_of_le (hb y hy) hm.le_top,
+        fun y hy hob' => hav y hy ((hob y).mp hob')⟩
+
+/-- New variables before the context, holding no owned local -/
+theorem OwnInv_append_vars {resolve : Ty N → Ty N} {ctx : Ctx} {own : Own} {lv : Nat → Prop} {Γ Δ : List (Ty N)}
+    {env : Env N (W₀.instW R C).env Γ} {s : L.St} (h : OwnInv W₀ R C resolve ctx own lv env s)
+    (vs : Ctx) (b : Env N (W₀.instW R C).env Δ) (hvsl : vs.length = Δ.length)
+    (hb : OwnVars W₀ R C resolve vs own (fun _ => True) b s) :
+    OwnInv W₀ R C resolve (vs ++ ctx) own (liveExt Δ.length lv) (b.append env) s :=
+  ⟨h.1, fun q hq => ⟨by obtain ⟨ls, hls, hq'⟩ := (h.2.1 q hq).1; exact ⟨ls, List.mem_append_right _ hls, hq'⟩,
+    (h.2.1 q hq).2⟩, h.2.2.1, OwnVars_append W₀ R C vs ctx b env hvsl hb h.2.2.2⟩
+
+set_option maxHeartbeats 4000000 in
+include hplat hW hal in
+/-- `if c then t else e`: both branches with the owned locals, the positions owned by both -/
+theorem ite_case {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog n) {st : St N}
+    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
+    {own : Own} {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ : Ty N}
+    (c : ICond N F G (W₀.instW R C).env Γ) (t e : Stmt N F G (W₀.instW R C).env Γ τ)
+    (hsz : sizeOf (Stmt.ite c t e) ≤ n + 1) (hdp : ∀ ls, d = .locals ls → τ.value.plain)
+    (hstd : (Stmt.ite c t e).std) (hcal : (Stmt.ite c t e).callees W₀ R C prog) (ss : List L.Stmt) (st' : St N)
+    (out : Out) (h : stmt st ctx own d (.ite c t e) = .ok (ss, st', out)) (hl : layout st.resolve τ.value = .ok l) :
+    StmtResO W₀ R C prog st ctx own (· ∈ (Stmt.ite c t e).fvs) d ss st' l out (Stmt.ite c t e).execU := by
+  simp only [Stmt.std] at hstd
+  simp only [Stmt.callees] at hcal
+  obtain ⟨hstdc, hstdt, hstde⟩ := hstd
+  obtain ⟨hcalc, hcalt, hcale⟩ := hcal
+  have hsc : ∀ i ∈ c.fvs, i ∈ (Stmt.ite c t e).fvs := fun i hi => by simp [Stmt.fvs, hi]
+  have hst' : ∀ i ∈ t.fvs, i ∈ (Stmt.ite c t e).fvs := fun i hi => by simp [Stmt.fvs, hi]
+  have hse : ∀ i ∈ e.fvs, i ∈ (Stmt.ite c t e).fvs := fun i hi => by simp [Stmt.fvs, hi]
   simp only [stmt, Bind.bind, Except.bind] at h
   split at h
   · cases h
-  rename_i hpα'
-  have hpα : α.plain := by simpa using hpα'
+  rename_i r hr
+  obtain ⟨cnd, st₁, sc⟩ := r
+  have hC := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf c)).2.2.1 st hres hresC ctx hctxb
+    (· ∈ (Stmt.ite c t e).fvs) c hsc (Nat.le_refl _) hstdc hcalc cnd st₁ sc hr
   split at h
   · cases h
-  rename_i nα hnα
-  obtain ⟨lα, hlα, rfl⟩ := slots_ok st.resolve α nα hnα
-  generalize hf : fresh st lα.size = q at h
+  rename_i r ht
+  obtain ⟨st_, st₂, ot⟩ := r
+  have hT := ihsO st₁ (hC.1.res hres) (hC.1.resC hresC) ctx (hctxb.mono hC.1.1) own d l (hd.mono hC.1.1) t
+    (by simp at hsz; omega) hdp hstdt hcalt st_ st₂ ot ht (by rw [hC.1.2.1]; exact hl)
+  split at h
+  · cases h
+  rename_i r he
+  obtain ⟨se, st₃, oe⟩ := r
+  have hst₂ := hC.1.trans hT.1
+  have hE := ihsO st₂ (hst₂.res hres) (hst₂.resC hresC) ctx (hctxb.mono hst₂.1) own d l (hd.mono hst₂.1) e
+    (by simp at hsz; omega) hdp hstde hcale se st₃ oe he (by rw [hst₂.2.1]; exact hl)
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  refine ⟨hst₂.trans hE.1, fun env v hv => ?_⟩
+  obtain ⟨hsC, hpC, hrC, hrunC⟩ := hC
+  obtain ⟨NC, hrunC⟩ := hrunC env
+  simp only [Stmt.execU] at hv
+  -- the condition, then the branch, with the owned locals of the context
+  have hbranch : ∀ {s : Stmt N F G (W₀.instW R C).env Γ τ} {stb : St N} {sb : List L.Stmt} {stb' : St N} {ob : Out},
+      (∀ i ∈ s.fvs, i ∈ (Stmt.ite c t e).fvs) → StOK st₁ stb →
+      StmtResO W₀ R C prog stb ctx own (· ∈ s.fvs) d sb stb' l ob s.execU →
+      (∀ j e, outP (outMerge ot oe) j e → outP ob j e) → ∀ v, s.execU env = some v → ∃ NB,
+      ∀ (fr : Nat → Prop) (s₀ s₁ : L.St), CtxRel (W₀.instW R C) st.resolve ctx (· ∈ (Stmt.ite c t e).fvs) fr env s₀ →
+        OwnInv W₀ R C st.resolve ctx own (· ∈ (Stmt.ite c t e).fvs) env s₀ → Frame st.next NC s₀ s₁ → NB ≤ free s₁.mem →
+        DestResW prog (OwnBlock own s₀) st d sb s₁ NB
+          (fun m ws => RepF (W₀.instW R C) fr m l τ.value v ws ∧ OutOK own s₀ m l ws (outMerge ot oe)) := by
+    intro s stb sb stb' ob hsf hst hS hob v hsv
+    obtain ⟨NB, hS'⟩ := hS.2 env v hsv
+    refine ⟨NB, fun fr s₀ s₁ hc hown hfr₁ hfree => ?_⟩
+    have hloc : ∀ ls ∈ ctx, ∀ y ∈ ls, s₁.loc y = s₀.loc y := fun ls hls y hy => hfr₁.2.2 y (hctxb ls hls y hy)
+    have hob' : ∀ y, OwnBlock own s₁ y ↔ OwnBlock own s₀ y := OwnBlock_ext fun q hq => by
+      obtain ⟨⟨ls, hls, hq'⟩, -⟩ := hown.2.1 q hq
+      exact hloc ls hls q.1 hq'
+    have hrun := hS' fr s₁ (by rw [(hsC.trans hst).2.1]; exact (CtxRel_frame W₀ R C hW hctxb hfr₁ hc).mono hsf)
+      (by rw [(hsC.trans hst).2.1]; exact (OwnInv_ext W₀ R C hown hc hfr₁.1 hloc).mono W₀ R C hsf) hfree
+    exact DestResW.weaken prog (Nat.le_refl _)
+      (fun m ws hq => ⟨hq.1, (hq.2.weaken (fun y hy => Or.inl ((hob' y).mp hy)) hfr₁.1.le_top).sub hob⟩)
+      (DestResW.mono_W prog (fun y hy => (hob' y).mp hy) (DestResW.mono prog (hsC.trans hst).1 hrun))
+  by_cases hp : (c.denote env).prop
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hp)] at hv
+    obtain ⟨NT, hT'⟩ := hbranch hst' (StOK.refl _) hT (fun j e h => (outP_merge h).1) v hv
+    refine ⟨NC + NT, fun fr s₀ hc hown hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC fr s₀ hc (by omega)
+    refine DestResW.after prog hrun₁ (FrameW.mono_W hfr₁ fun _ h => h.elim) ?_
+    refine DestResW.ite_true prog hpC (by rw [hcv]; exact @decide_eq_true _ (c.denote env).dec hp) ?_
+    exact hT' fr s₀ s₁ hc hown hfr₁ (by have := hfr₁.free_le; omega)
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hp)] at hv
+    obtain ⟨NE, hE'⟩ := hbranch hse hT.1 hE (fun j e h => (outP_merge h).2) v hv
+    refine ⟨NC + NE, fun fr s₀ hc hown hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC fr s₀ hc (by omega)
+    refine DestResW.after prog hrun₁ (FrameW.mono_W hfr₁ fun _ h => h.elim) ?_
+    refine DestResW.ite_false prog hpC (by rw [hcv]; exact @decide_eq_false _ (c.denote env).dec hp) ?_
+    exact hE' fr s₀ s₁ hc hown hfr₁ (by have := hfr₁.free_le; omega)
+
+/-! ### Values -/
+
+include hW in
+/-- The value of an expression to the destination: moved out of variables (no statement),
+or a fresh array when it reads variables without blocks only -/
+theorem val_case {Γ : List (Ty N)} {τ : Ty N} {st : St N} {ctx : Ctx} {own : Own} {d : Dest} {l : Layout}
+    (hd : DestOK ctx st l d) {S : Nat → Prop} {fvs : List Nat} (hfvs : ∀ i ∈ fvs, S i) {v : Val N} {P : WRel W₀ R C Γ}
+    (hv : ExprRes W₀ R C prog st ctx (· ∈ fvs) v P)
+    {val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)}
+    (hval : ∀ fr env x m ws, val env = some x → P fr env m ws → RepF (W₀.instW R C) fr m l τ.value x ws)
+    (hlen : ∀ ls, d = .locals ls → ∀ m x ws, Rep (W₀.instW R C) m l τ.value x ws → ws.length = l.size)
+    (mv : Bool) (outM : Out) (hmv : mv = true → v.stmts = [] ∧ ∀ (fr : Nat → Prop) (env : Env N (W₀.instW R C).env Γ) (s₀ : L.St),
+      CtxRel (W₀.instW R C) st.resolve ctx S fr env s₀ → OwnInv W₀ R C st.resolve ctx own S env s₀ →
+      OutOK own s₀ s₀.mem l (v.vals.map (pval s₀.loc)) outM)
+    (fresh : Bool) (hfl : fresh = true → τ.value.plain ∧ (∀ m x ws, Rep (W₀.instW R C) m l τ.value x ws →
+      ws.length = l.size) ∧ ∀ (σ : Ty N) (x : Var N Γ σ), x.toNat ∈ fvs → σ.flatB = true) :
+    StmtResO W₀ R C prog st ctx own S d (v.stmts ++ yield d v.vals) v.st l
+      (if mv then outM else if fresh then freshOut l else []) val := by
+  obtain ⟨hs, hp, hr, hrun⟩ := hv
+  refine ⟨hs, fun env x hx => ?_⟩
+  obtain ⟨Nb, hrun⟩ := hrun env
+  by_cases hm : mv = true
+  · -- moved: no statement, the value in the locals of the state
+    obtain ⟨hst, hok⟩ := hmv hm
+    refine ⟨Nb, fun fr s₀ hc hown hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr, hw⟩ := hrun fr s₀ (hc.mono hfvs) hfree
+    have hs₁ : s₁ = s₀ := (RunsTo.det (by rw [hst] at hrun₁; exact hrun₁) (RunsTo.nil prog s₀)).2
+    rw [hs₁] at hrun₁ hfr hw
+    have hwF := hval fr env x _ _ hx hw
+    have := DestResW.after prog (D := OwnBlock own s₀) hrun₁ (FrameW.mono_W hfr fun _ h => h.elim)
+      (yield_ok prog hd v.vals _ hp hr
+        (fun ls hls => by rw [← List.length_map (f := pval s₀.loc)]; exact hlen ls hls _ _ _ hwF.1) s₀ hfr.1.ok
+        (fun m ws => RepF (W₀.instW R C) fr m l τ.value x ws ∧
+          OutOK own s₀ m l ws (if mv then outM else if fresh then freshOut l else []))
+        ⟨hwF, by rw [if_pos hm]; exact hok fr env s₀ hc hown⟩)
+    rw [Nat.add_zero] at this
+    exact this
+  rw [if_neg hm]
+  refine ⟨Nb, fun fr s₀ hc _ hfree => ?_⟩
+  have hcF : CtxRel (W₀.instW R C) st.resolve ctx (· ∈ fvs) (if fresh then (· < top s₀.mem) else fr) env s₀ := by
+    split
+    · rename_i hf; exact (hc.mono hfvs).flat fun σ y hy => (hfl hf).2.2 σ y hy
+    · exact hc.mono hfvs
+  have hfrF : ∀ a, fr a → (if fresh then (· < top s₀.mem) else fr) a := by
+    intro a ha; split
+    · exact hc.below a ha
+    · exact ha
+  obtain ⟨s₁, hrun₁, hfr, hw⟩ := hrun _ s₀ hcF hfree
+  have hwF := hval _ env x _ _ hx hw
+  have := DestResW.after prog (D := OwnBlock own s₀) hrun₁ (FrameW.mono_W hfr fun _ h => h.elim)
+    (yield_ok prog hd v.vals _ hp hr
+      (fun ls hls => by rw [← List.length_map (f := pval s₁.loc)]; exact hlen ls hls _ _ _ hwF.1) s₁ hfr.1.ok
+      (fun m ws => RepF (W₀.instW R C) fr m l τ.value x ws ∧ OutOK own s₀ m l ws (if fresh then freshOut l else []))
+      ⟨hwF.frame hfrF, by
+        split
+        · rename_i hf
+          obtain ⟨hpl, hlen', -⟩ := hfl hf
+          refine freshOut_ok (hlen' _ _ _ hwF.1) (hwF.2 hpl).1.1 fun a ha hf' => ?_
+          exact (hwF.2 hpl).2 a (by rw [if_pos hf]; exact ha) hf'
+        · exact OutOK_nil _ _ _ _ _⟩)
+  rw [Nat.add_zero] at this
+  exact this
+
+
+/-- The branches of a `switch`, with owned locals: the statement of `BranchesP`, the fields
+avoiding the owned blocks -/
+def BranchesPO (n : Nat) : Prop :=
+  ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
+    ∀ (own : Own) (d : Dest) (l : Layout) (ls : List Nat), DestOK (ls :: ctx) st l d → (∀ x ∈ ls, x < st.next) →
+    ∀ {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
+    (brs : SBranches N F G (W₀.instW R C).env Γ shape τ), sizeOf brs ≤ n →
+    (∀ ls₀, d = .locals ls₀ → τ.value.plain) → brs.std → brs.callees W₀ R C prog →
+    ∀ (tagged : Bool) (vs : List (List Layout)) (i : Nat), i + shape.length < 2 ^ 64 →
+    (tagged = false → i + shape.length ≤ 1) → ∀ (ss : List L.Stmt) (st' : St N) (out : Option Out),
+    branches st ctx own d tagged vs ls i brs = .ok (ss, st', out) → layout st.resolve τ.value = .ok l →
+    StOK st st' ∧ ∀ (k : Nat) (hk : k < shape.length)
+      (xs₀ : HList (Tys.denote (W₀.instW R C).env (shape.getD k []))) (env : Env N (W₀.instW R C).env Γ)
+      (v : τ.value.denote (W₀.instW R C).env),
+      Fn.apply (Alts.getV (W₀.instW R C).env shape k hk (brs.execU env)) xs₀ = some v → ∃ Nb,
+      ∀ (fr : Nat → Prop) (s₀ : L.St),
+      CtxRel (W₀.instW R C) st.resolve ctx (· ∈ brs.fvs) fr env s₀ →
+      OwnInv W₀ R C st.resolve ctx own (· ∈ brs.fvs) env s₀ → Nb ≤ free s₀.mem →
+      (tagged = true → s₀.loc ls.head! = UInt64.ofNat (i + k)) →
+      (variantOffset tagged vs (i + k)).2.length = (shape.getD k []).length →
+      Tys.plainB (shape.getD k []) = true →
+      CtxRel (W₀.instW R C) st.resolve
+        (fieldLocals ls (variantOffset tagged vs (i + k)).1 (variantOffset tagged vs (i + k)).2) (fun _ => True)
+        (fun a => fr a ∨ OwnBlock own s₀ a) (Env.ofHList (shape.getD k []) xs₀) s₀ →
+      DestResW prog (OwnBlock own s₀) st d ss s₀ Nb
+        (fun m ws => RepF (W₀.instW R C) fr m l τ.value v ws ∧ OutOK own s₀ m l ws (out.getD []))
+
+set_option maxHeartbeats 4000000 in
+include hplat hW hal in
+theorem switch_caseO {n : Nat} (ihbO : BranchesPO (F := F) (G := G) W₀ R C prog n) {st : St N} (hres : st.resolve = subst R C)
+    (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {own : Own} {d : Dest} {l : Layout}
+    (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ : Ty N} (hdp : ∀ ls, d = .locals ls → τ.value.plain)
+    (T : TypeRef N) [inst : ElimFn N T]
+    (targs : List (Ty N)) (cargs : List CArg) (shape : List (List (Ty N))) (hs : _)
+    (scrut : IExpr N F G (W₀.instW R C).env Γ (.adt T targs cargs))
+    (brs : SBranches N F G (W₀.instW R C).env Γ shape τ) (hsz : sizeOf brs ≤ n)
+    {lv : Nat → Prop} (hlv : ∀ i ∈ scrut.fvs ++ brs.fvs, lv i) (hstd : scrut.std ∧ brs.std) (hcal : scrut.callees W₀ R C prog ∧ brs.callees W₀ R C prog)
+    (ss : List L.Stmt) (st' : St N) (out : Out) (h : stmt st ctx own d (.switch T targs cargs shape hs scrut brs) = .ok (ss, st', out))
+    (hl : layout st.resolve τ.value = .ok l) :
+    StmtResO W₀ R C prog st ctx own lv d ss st' l out (Stmt.switch T targs cargs shape hs scrut brs).execU := by
+  simp only [stmt, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  rename_i u hshape
+  split at h
+  · cases h
+  rename_i r hadt
+  obtain ⟨tagged, vs⟩ := r
+  obtain ⟨hpt, hlay⟩ := adtLayout_ok _ _ _ _ _ _ hadt
+  split at h
+  · cases h
+  rename_i v hv
+  have hA := expr_correct W₀ R C prog hW hal hplat (lv := (· ∈ scrut.fvs)) st hres hresC ctx hctxb scrut (fun i hi => hi)
+    hstd.1 hcal.1 v hv _ hlay
+  rw [materialize_eq] at h
+  generalize hf : fresh v.st v.vals.length = q at h
   obtain ⟨ls, st₁⟩ := q
   simp only at h
-  have hf' := fresh_spec st lα.size
+  have hf' := fresh_spec v.st v.vals.length
   rw [hf] at hf'; simp only at hf'
   obtain ⟨hnd, hlsl, hrange, hn₁, hr₁, hrC₁⟩ := hf'
-  have hst₁ : StOK st st₁ := ⟨by omega, hr₁, hrC₁⟩
+  have hst₁ : StOK v.st st₁ := ⟨by omega, hr₁, hrC₁⟩
+  have hst₁' := hA.1.trans hst₁
   split at h
   · cases h
-  rename_i r hs
-  obtain ⟨ss₁, st₂⟩ := r
-  have hdls : DestOK ctx st₁ lα (.locals ls) := ⟨hnd, hlsl, fun x hx =>
-    ⟨by have := (hrange x hx).2; omega, fun ls' hls' hxl => by
-      have := hctxb ls' hls' x hxl; have := (hrange x hx).1; omega⟩⟩
-  split at h
-  · cases h
-  rename_i vs hvs
-  split at h
-  · cases h
-  rename_i r hk
-  obtain ⟨sk, st₃⟩ := r
-  simp only [Pure.pure, Except.pure] at h
-  cases h
-  have hlvk : ∀ i, i ∈ k.fvs → liveExt Δ.length (· ∈ (Stmt.bindStmt s p k).fvs) i :=
-    liveExt_of_down fun j hj => by simp [Stmt.fvs, hj]
-  rcases ownBound_cases W₀ R C own s p k with hob | ⟨a, hob, hsv, hip, hpv, hdead⟩
+  rename_i r hbr
+  obtain ⟨sb, st₂, ob⟩ := r
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl, rfl⟩ := h
+  -- the layout of the scrutinee
+  have hlay' := hlay
+  rw [layout_eq R C st hres] at hlay'
+  simp only [subst] at hlay'
+  rcases layoutAt_adt _ _ _ _ _ hlay' with ⟨_, _, -, -, -, -, he⟩ | ⟨_, _, -, -, -, -, he⟩ |
+    ⟨-, -, hvpl, -, vs', he, hvs⟩
+  · cases he
+  · cases he
+  simp only [Layout.adt.injEq] at he
+  obtain ⟨htg, rfl⟩ := he
+  have hvlen := mapE_length _ _ _ hvs
+  -- the shape
+  obtain ⟨hsl, hbound, hshk⟩ := checkShape_ok R C hres hresC T targs cargs shape 0 hshape
+  simp only [Nat.zero_add] at hsl hshk
+  -- the branches
+  have hls_below : ∀ x ∈ ls, x < st₁.next := fun x hx => by have := (hrange x hx).2; omega
+  have hd₁ : DestOK (ls :: ctx) st₁ l d := by
+    cases d with
+    | locals ls₀ =>
+      obtain ⟨hnd₀, hlen₀, hls₀⟩ := hd
+      refine ⟨hnd₀, hlen₀, fun x hx => ⟨by have := (hls₀ x hx).1; have := hst₁'.1; omega,
+        fun ls' hls' hxl => ?_⟩⟩
+      simp only [List.mem_cons] at hls'
+      rcases hls' with rfl | hls'
+      · have := (hrange x hxl).1; have := (hls₀ x hx).1; have := hA.1.1; omega
+      · exact (hls₀ x hx).2 ls' hls' hxl
+    | _ => trivial
+  have hB := ihbO st₁ (hst₁'.res hres) (hst₁'.resC hresC) ctx (hctxb.mono hst₁'.1) (own.unread ctx scrut.fvs) d l ls
+    hd₁ hls_below brs hsz hdp
+    hstd.2 hcal.2 tagged vs 0 (by omega) (fun ht => by rw [htg] at ht; simp at ht; omega) sb st₂ ob hbr
+    (by rw [hst₁'.2.1]; exact hl)
+  refine ⟨hst₁'.trans hB.1, fun env r hr => ?_⟩
+  simp only [Stmt.execU] at hr
+  obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
+  obtain ⟨NA, hrunA⟩ := hrunA env
+  -- the scrutinee avoids the owned blocks it does not read
+  have hcF : ∀ (fr : Nat → Prop) (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ →
+      OwnInv W₀ R C st.resolve ctx own lv env s₀ → CtxRel (W₀.instW R C) st.resolve ctx (· ∈ scrut.fvs)
+        (fun a => fr a ∨ OwnBlock (own.unread ctx scrut.fvs) s₀ a) env s₀ := fun fr s₀ hc hown => by
+    have := bound_frame W₀ R C hW hres scrut.fvs (fun i hi => hlv i (by simp [hi])) hc hown false (fun h => by cases h)
+    simp only [Bool.false_eq_true, ↓reduceIte] at this
+    exact this
+  by_cases hex : ∃ (k : Nat) (hk : k < (TypeRef.variants T).length)
+      (fs : HList (Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs) ((TypeRef.variants T).getD k []))),
+      Canon T (Ty.argEnv (W₀.instW R C).env targs cargs) (scrut.denote env) k hk fs
   swap
-  · -- the store in place into the block of `a`
-    rw [hob] at hs
-    have hck : ownCont own s p k = 0 :: Own.shift (own.erase a) 1 := by simp only [ownCont, hob]
-    rw [hck] at hk
-    cases p with
-    | ignore => simp [Pat.isVar] at hpv
-    | tuple _ => simp [Pat.isVar] at hpv
-    | var =>
-    have hvs' : vs = [ls] := by simpa [bindPat, Pure.pure, Except.pure] using hvs.symm
-    subst hvs'
-    cases s with
-    | call f targs cargs inputs τ' h₁ h₂ args =>
-      simp only [inPlaceS] at hip
-      cases f with
-      | crate _ => simp [inPlaceArgs] at hip
-      | prim pr =>
-      cases pr <;> try (simp [inPlaceArgs] at hip; done)
-      cases args with
-      | nil => simp [inPlaceArgs] at hip
-      | cons e rest =>
-      cases e <;> try (simp [inPlaceArgs] at hip; done)
-      rename_i τa tys a'
-      simp only [inPlaceArgs, Bool.and_eq_true, beq_iff_eq] at hip
-      obtain ⟨⟨⟨ha, hrest⟩, hbeq⟩, hsca⟩ := hip
-      have ha' : a'.toNat ∈ own := by simpa using ha
-      obtain rfl : a'.toNat = a := by simpa [storeVar] using hsv
-      have hip₁ : inPlaceArgs [a'.toNat] (F := F) (FunRef.prim .arrayUpdate) α (.cons (.var a') rest) = true := by
-        simp only [inPlaceArgs, Bool.and_eq_true, beq_iff_eq]
-        exact ⟨⟨⟨by simp, hrest⟩, hbeq⟩, hsca⟩
-      obtain rfl : τa = α := Ty.eq_of_beq hbeq
-      obtain ⟨ty, kc, rfl⟩ : ∃ ty kc, τa = .array (.scalar ty) kc := by
-        cases τa with
-        | array e kc => cases e with
-          | scalar ty => exact ⟨ty, kc, rfl⟩
-          | _ => simp [scalarArray] at hsca
-        | _ => simp [scalarArray] at hsca
-      obtain ⟨as, v, ls₀, xs', rfl, rfl, has, hv, hpt, hpτ, hout, hls₀, hA', hmodel⟩ :=
-        inplace_prelude W₀ R C prog hW hal hplat (hst₁.res hres) (hst₁.resC hresC) (hctxb.mono hst₁.1)
-          targs cargs _ _ h₁ h₂ _ (fun i hi => hlvs i (by simpa [Stmt.fvs] using hi))
-          (by simpa [Stmt.std] using hstd.1) (by simpa [Stmt.callees] using hcal.1) hip₁ _ _ hs
-      have hv' := hv
-      simp only [primInPlace, Bind.bind, Except.bind] at hv'
-      split at hv'
-      · cases hv'
-      split at hv'
-      all_goals first | (cases hv'; done) | skip
-      rename_i a'' i' xv hvals
-      simp only [Pure.pure, Except.pure] at hv'
-      cases hv'
-      have hst₂ : StOK st as.st := hst₁.trans hA'.1
-      have hls_below : ∀ x ∈ ls, st.next ≤ x ∧ x < st₁.next := fun x hx =>
-        ⟨(hrange x hx).1, by rw [hn₁]; exact (hrange x hx).2⟩
-      have hK := ihsO as.st (hst₂.res hres) (hst₂.resC hresC) ([ls] ++ ctx)
-        (CtxBelow.append (fun ls' hls' x hx => by
-            simp only [List.mem_singleton] at hls'; subst hls'
-            have := (hls_below x hx).2; have := hA'.1.1; omega) (hctxb.mono hst₂.1))
-        _ d l ((hd.append (fun ls' hls' x hx => by
-            simp only [List.mem_singleton] at hls'; subst hls'; exact (hls_below x hx).1)).mono hst₂.1) k
-        (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₂.2.1]; exact hl)
-      -- the local of the owned variable: one word (else no state relates to the owned block)
-      cases hla : ctx[a'.toNat]? with
-      | none =>
-        refine ⟨(hst₂.trans hK.1), fun env y' _ => ⟨0, fun _ s₀ _ hown _ => ?_⟩⟩
-        obtain ⟨_, v', _, _, _, _, hv', -, hblk, -⟩ := hown.2.1 _ ha'
-        simp only [BlockOf] at hblk
-        obtain ⟨_, _, _, -, hla', -⟩ := hblk
-        rw [hv', hla] at hla'; cases hla'
-      | some lsa =>
-      cases lsa with
-      | nil =>
-        refine ⟨(hst₂.trans hK.1), fun env y' _ => ⟨0, fun _ s₀ _ hown _ => ?_⟩⟩
-        obtain ⟨_, v', _, _, _, _, hv', -, hblk, -⟩ := hown.2.1 _ ha'
-        simp only [BlockOf] at hblk
-        obtain ⟨_, _, _, -, hla', -⟩ := hblk
-        rw [hv', hla] at hla'; cases hla'
-      | cons la lsa =>
-      cases lsa with
-      | cons _ _ =>
-        refine ⟨(hst₂.trans hK.1), fun env y' _ => ⟨0, fun _ s₀ _ hown _ => ?_⟩⟩
-        obtain ⟨_, v', _, _, _, _, hv', -, hblk, -⟩ := hown.2.1 _ ha'
-        simp only [BlockOf] at hblk
-        obtain ⟨_, _, _, -, hla', -⟩ := hblk
-        rw [hv', hla] at hla'; cases hla'
-      | nil =>
-      obtain ⟨vs₀, -, has'⟩ := exprs_var_cons W₀ R C a' rest has hla
-      have ha'' : a'' = .var la := by rw [has'] at hvals; simp only [List.cons.injEq] at hvals; exact hvals.1.symm
-      subst ha''
-      refine ⟨hst₂.trans hK.1, fun env y' hvk => ?_⟩
-      rw [Stmt.execU_bindStmt] at hvk
-      obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hvk
-      obtain ⟨NS, hS'⟩ := inplace_run W₀ R C prog hW hal hplat (hst₁.res hres) (hst₁.resC hresC) (hctxb.mono hst₁.1)
-        targs cargs _ h₁ h₂ a' rest hsca has hv hpt hpτ hout hls₀ hA' hmodel (by rw [hst₁.2.1]; exact hlα) hla
-        env x hx
-      -- the live variables of the continuation: not `a`
-      have hlvka : ∀ i, i + 1 ∈ k.fvs → i ≠ a'.toNat := by
-        intro i hi he
-        exact hdead (by rw [← he]; exact mem_down.mpr (by simpa using hi))
-      obtain ⟨NK, hK'⟩ := hK.2 _ y' hkx
-      refine ⟨NS + NK, fun fr s₀ hc hown hfree => ?_⟩
-      obtain ⟨s₁, le, nn, hlq, hrun₁, hfr₁, hvals₁, hrep₁⟩ := hS' fr s₀ (by rw [hst₁.2.1]; exact hc) (by omega)
-      subst hlq
-      -- the value into the local of the pattern
-      obtain ⟨l₀, rfl⟩ : ∃ l₀, ls = [l₀] := by
-        match ls, hlsl with
-        | [l₀], _ => exact ⟨l₀, rfl⟩
-      have hla_lt : la < st.next := hctxb [la] (List.mem_of_getElem? hla) la (by simp)
-      have hl₀_ge : st.next ≤ l₀ := (hls_below l₀ (by simp)).1
-      have hne : la ∉ [l₀] := by simp only [List.mem_singleton]; omega
-      obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog [l₀] [.var la] rfl (by simp) (by simp [pureE]) s₁
-        (fun loc hloc e' he' => by
-          simp only [List.mem_singleton] at he'; subst he'
-          show loc la = s₁.loc la
-          exact hloc la hne)
-      have hloc₂ : ∀ ls' ∈ ctx, ∀ y ∈ ls', s₂.loc y = s₀.loc y := fun ls' hls' y hy => by
-        have hy' := hctxb ls' hls' y hy
-        rw [hout₂ y (by simp only [List.mem_singleton]; omega)]
-        exact hfr₁.2.2 y (by have := hst₁.1; omega)
-      have hl₀ : s₂.loc l₀ = s₀.loc la := by
-        have := hmap₂
-        simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at this
-        rw [this]
-        have h2 := hvals₁
-        simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at h2
-        exact h2
-      have hm₂' : MemExtW (blockAt (s₀.loc la).toNat (nn * le.size)) s₀.mem s₂.mem := hm₂ ▸ hfr₁.1
-      obtain ⟨hc₂, hown₂, hD⟩ := inplace_post W₀ R C hres ha' (lv' := (· ∈ k.fvs))
-        (fun i hi => ⟨hlvk0 i (mem_down.mpr hi), hlvka i hi⟩) rfl (Var.getElem?_toNat a') hc hown hla
-        hlα hm₂' hloc₂ hl₀ x
-        (by rw [hm₂]; exact hrep₁)
-      have hrunK := hK' fr s₂ (by rw [hst₂.2.1]; exact hc₂) (by rw [hst₂.2.1]; exact hown₂)
-        (by have := hfr₁.free_le; rw [hm₂] at *; have h1 := hm₂ ▸ hfr₁.1.size; unfold free at *; omega)
-      -- the writes: the owned blocks
-      have hDs : ∀ x, blockAt (s₀.loc la).toNat (nn * le.size) x → OwnBlock st.resolve ctx own Γ s₀ x :=
-        fun x hx => ⟨_, a', (s₀.loc la).toNat, nn * le.size, ha', ⟨le, nn, la, hlα, hla, rfl, rfl⟩, hx⟩
-      have hfr₂ : FrameW (blockAt (s₀.loc la).toNat (nn * le.size)) st.next NS s₀ s₂ :=
-        ⟨hm₂', by rw [hm₂]; exact hfr₁.2.1, fun y hy =>
-          (hout₂ y (by simp only [List.mem_singleton]; omega)).trans (hfr₁.2.2 y (by have := hst₁.1; omega))⟩
-      exact DestResW.after prog (RunsTo.append hrun₁ hrun₂) (FrameW.mono_W hfr₂ hDs)
-        (DestResW.mono_W prog (fun y hy => hD y (by rw [hst₂.2.1] at hy; exact hy)) (DestResW.mono prog hst₂.1 hrunK))
-    | _ => simp [inPlaceS] at hip
-  rw [hob] at hs
-  have hck : ownCont own s p k = ownBind own p (storeS s || flatVars Γ s.fvs) s.fvs := by simp only [ownCont, hob]
-  rw [hck] at hk
-  by_cases hB : (storeS s && p.isVar) = true
-  · -- the store by copy: its fresh block is owned
-    obtain ⟨hsto, hpv⟩ : storeS s = true ∧ p.isVar = true := by simpa using hB
-    cases s with
-    | call f targs cargs inputs τ' h₁ h₂ args =>
-      cases f with
-      | crate _ => simp [storeS] at hsto
-      | prim pr =>
-      cases pr <;> try (simp [storeS] at hsto; done)
-      cases args with
-      | nil => simp [storeS] at hsto
-      | cons e rest =>
-      cases e <;> try (simp [storeS] at hsto; done)
-      rename_i τa tys a
-      have hsca : scalarArray α = true := by simpa [storeS] using hsto
-      obtain ⟨ty, kc, rfl⟩ : ∃ ty kc, α = .array (.scalar ty) kc := by
-        cases α with
-        | array e kc => cases e with
-          | scalar ty => exact ⟨ty, kc, rfl⟩
-          | _ => simp [scalarArray] at hsca
-        | _ => simp [scalarArray] at hsca
-      obtain ⟨v, rfl, rfl, hstv, hpv', hrv, hlen1, hcopy⟩ := copy_run W₀ R C prog hW hal hplat (hst₁.res hres)
-        (hst₁.resC hresC) (hctxb.mono hst₁.1) targs cargs _ _ h₁ h₂ _
-        (fun i hi => hlvs i (by simpa [Stmt.fvs] using hi)) (by simpa [Stmt.std] using hstd.1)
-        (by simpa [Stmt.callees] using hcal.1) _ _ hs (by rw [hst₁.2.1]; exact hlα)
-      have hst₂ : StOK st v.st := hst₁.trans hstv
-      have hls_below : ∀ x ∈ ls, st.next ≤ x ∧ x < st₁.next := fun x hx =>
-        ⟨(hrange x hx).1, by rw [hn₁]; exact (hrange x hx).2⟩
-      have hvsl := (bindPat_length v.st.resolve).1 p ls vs hvs
-      have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
-        have hm := (bindPat_mem v.st.resolve).1 p ls vs hvs ls' hls' x hx
-        exact ⟨(hrange x hm).1, by rw [hn₁]; exact (hrange x hm).2⟩
-      have hK := ihsO v.st (hst₂.res hres) (hst₂.resC hresC) (vs ++ ctx)
-        (CtxBelow.append (fun ls' hls' x hx => by have := (hvs_below ls' hls' x hx).2; have := hstv.1; omega)
-          (hctxb.mono hst₂.1))
-        _ d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₂.1) k
-        (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₂.2.1]; exact hl)
-      refine ⟨hst₂.trans hK.1, fun env y' hv => ?_⟩
-      rw [Stmt.execU_bindStmt] at hv
-      obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hv
-      obtain ⟨NS, hS'⟩ := hcopy env x hx
-      obtain ⟨NK, hK'⟩ := hK.2 _ y' hkx
-      refine ⟨NS + NK, fun fr s₀ hc hown hfree => ?_⟩
-      obtain ⟨s₁, le, nn, off, hlq, hrun₁, hfr₁, hvals₁, hfresh, htop₁, hrep₁⟩ :=
-        hS' fr s₀ (by rw [hst₁.2.1]; exact hc) (by omega)
-      subst hlq
-      -- the value into the locals of the pattern
-      obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog ls v.vals (by rw [hlsl, hlen1]; rfl) hnd hpv' s₁
-        (fun loc hloc e' he' => pval_frame ctx _ _ s₁.loc loc
-          (fun ls' hls' y hy => hloc y (fun hyl => by
-            have := hctxb ls' hls' y hy; have := (hls_below y hyl).1; omega))
-          (fun y hy1 _ => hloc y (fun hyl => by have := (hls_below y hyl).2; omega)) e' (hrv e' he'))
-      have hfr₂ : Frame st.next NS s₀ s₂ := ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun y hy =>
-        (hout₂ y (fun hyl => by have := (hls_below y hyl).1; omega)).trans (hfr₁.2.2 y (by
-          have := hst₁.1; omega))⟩
-      have hloc₂ : ∀ ls ∈ ctx, ∀ y ∈ ls, s₂.loc y = s₀.loc y := fun ls hls y hy => hfr₂.2.2 y (hctxb ls hls y hy)
-      -- the copy: a fresh block of scalars, above the old top
-      have hFe : ∀ fresh fvs, fresh = true → bindFrame st.resolve ctx own p fresh fvs fr Γ s₀ =
-          fun a => a < top s₀.mem := by
-        intro fresh fvs hfr'
-        unfold bindFrame; rw [if_pos (by simp [hfr', hpv, hsca])]
-      have hx₂ : ∀ fvs, RepF (W₀.instW R C) (bindFrame st.resolve ctx own p true fvs fr Γ s₀)
-          s₂.mem (.block le nn) (.array (.scalar ty) kc) x (ls.map s₂.loc) := by
-        intro fvs
-        rw [hFe _ _ rfl, hmap₂, hm₂, hvals₁]
-        refine RepF.of_rep W₀ R C hres hlα hfr₁.1.ok hrep₁.1 fun _ y hy hf => ?_
-        have hoffl : off < 2 ^ 64 := by have := hfr₁.1.ok.1; have := hfr₁.1.ok.2; omega
-        rw [fpW_block_one, toNat_ofNat_lt hoffl] at hf
-        rcases hf with ⟨h1, -⟩ | ⟨i, -, hf⟩
-        · omega
-        · exact fpW_noBlock _ _ (scalarArray_elem R C hres hlα) _ _ hf
-      obtain ⟨hc₂, hown₂, hD⟩ := bind_cont W₀ R C hW hres p ls (by rw [← hst₂.2.1]; exact hvs) hpα hlα hlsl hlvk
-        _ _ x hc hown hfr₂.1 hloc₂ (hx₂ _)
-      have hrunK := hK' fr s₂ (by rw [hst₂.2.1]; exact hc₂) (by rw [hst₂.2.1]; exact hown₂)
-        (by have := hfr₂.free_le; omega)
-      exact DestResW.dropAbove prog (DestResW.after prog (RunsTo.append hrun₁ hrun₂)
-        (FrameW.mono_W hfr₂ fun _ h => h.elim)
-        (DestResW.mono_W prog (fun y hy => hD y (by rw [hst₂.2.1] at hy; exact hy)) (DestResW.mono prog hst₂.1 hrunK)))
-    | _ => simp [storeS] at hsto
-  -- the other bindings
-  have hS := ihsO st₁ (hst₁.res hres) (hst₁.resC hresC) ctx (hctxb.mono hst₁.1) [] (.locals ls) lα hdls s
-    (by simp at hsz; omega) (fun _ _ => hpα) hstd.1 hcal.1 ss₁ st₂ hs (by rw [hst₁.2.1]; exact hlα)
-  have hst₂ := hst₁.trans hS.1
-  have hvsl := (bindPat_length st₂.resolve).1 p ls vs hvs
-  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₁.next := fun ls' hls' x hx => by
-    have hm := (bindPat_mem st₂.resolve).1 p ls vs hvs ls' hls' x hx
-    exact ⟨(hrange x hm).1, by rw [hn₁]; exact (hrange x hm).2⟩
-  have hK := ihsO st₂ (hst₂.res hres) (hst₂.resC hresC) (vs ++ ctx)
-    (CtxBelow.append (fun ls' hls' x hx => by have := (hvs_below ls' hls' x hx).2; have := hS.1.1; omega)
-      (hctxb.mono hst₂.1))
-    _ d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₂.1) k
-    (by simp at hsz; omega) hdp hstd.2 hcal.2 sk st' hk (by rw [hst₂.2.1]; exact hl)
-  refine ⟨hst₂.trans hK.1, fun env v hv => ?_⟩
-  simp only [Stmt.execU] at hv
-  obtain ⟨x, hx, hkx⟩ := Option.bind_eq_some_iff.mp hv
-  obtain ⟨NS, hS'⟩ := hS.2 env x hx
-  obtain ⟨NK, hK'⟩ := hK.2 _ v hkx
-  refine ⟨NS + NK, fun fr s₀ hc hown hfree => ?_⟩
-  -- the value of `s`, at the frame of the binding
-  have hcF := bindFrame_ctx W₀ R C hres p (storeS s || flatVars Γ s.fvs) s.fvs hc hown (lve := (· ∈ s.fvs))
-    (fun i hi => hlvs i hi) (fun i hi => hi) (fun hfl τ' v' hv' => flatVars_mem (by
-      simp only [Bool.and_eq_true, Bool.or_eq_true] at hfl
-      rcases hfl.1.1 with h1 | h1
-      · exact absurd (by simp [h1, hfl.1.2]) hB
-      · exact h1) v' hv')
-  have hcF' : CtxRel (W₀.instW R C) st₁.resolve ctx (· ∈ s.fvs)
-      (bindFrame st.resolve ctx own p (storeS s || flatVars Γ s.fvs) s.fvs fr Γ s₀) env s₀ := by
-    rw [hst₁.2.1]; exact hcF
-  obtain ⟨s₁, hrun₁, hm₁, ht₁, hout₁, hmap₁⟩ := hS' _ s₀ hcF' (OwnInv_nil W₀ R C hW hcF') (by omega)
-  have hm₁' : MemExt s₀.mem s₁.mem := hm₁.mono fun x hx => OwnBlock_nil _ _ _ _ x hx
-  have hfr₁ : Frame st.next NS s₀ s₁ := ⟨hm₁', ht₁, fun y hy => hout₁ y (by omega)
-    (fun hyl => by have := (hrange y hyl).1; omega)⟩
-  have hloc₁ : ∀ ls ∈ ctx, ∀ y ∈ ls, s₁.loc y = s₀.loc y := fun ls hls y hy => hfr₁.2.2 y (hctxb ls hls y hy)
-  obtain ⟨hc₂, hown₂, hD⟩ := bind_cont W₀ R C hW hres p ls (by rw [← hst₂.2.1]; exact hvs) hpα hlα hlsl hlvk
-    _ _ x hc hown hm₁' hloc₁ hmap₁
-  have hrunK := hK' fr s₁ (by rw [hst₂.2.1]; exact hc₂) (by rw [hst₂.2.1]; exact hown₂)
-    (by have := hfr₁.free_le; omega)
-  exact DestResW.dropAbove prog (DestResW.after prog hrun₁ (FrameW.mono_W hfr₁ fun _ h => h.elim)
-    (DestResW.mono_W prog (fun y hy => hD y (by rw [hst₂.2.1] at hy; exact hy)) (DestResW.mono prog hst₂.1 hrunK)))
+  · -- without a canonical form, no state represents the scrutinee
+    refine ⟨NA, fun fr s₀ hc hown hfree => ?_⟩
+    obtain ⟨s₁, -, -, hw₁⟩ := hrunA _ s₀ (hcF fr s₀ hc hown) hfree
+    simp only [Rel] at hw₁
+    have hw₁ := hw₁.1
+    rw [Rep_adt] at hw₁
+    obtain ⟨k, hk, fs, wf, hcan, -⟩ := hw₁
+    exact absurd ⟨k, hk, fs, hcan⟩ hex
+  obtain ⟨k, hk, fs, hcan⟩ := hex
+  -- the branch of the variant, on its fields
+  rw [Canon_elim T _ _ k hk fs hcan] at hr
+  have hk₀ : k < shape.length := by omega
+  have hT : Tys.denote (W₀.instW R C).env (shape.getD k []) =
+      Tys.denote (Ty.argEnv (W₀.instW R C).env targs cargs) ((TypeRef.variants T).getD k []) := by
+    rw [← getD_map_tys, ← getD_map_tys, hs]
+  let xs₀ : HList (Tys.denote (W₀.instW R C).env (shape.getD k [])) := cast (congrArg HList hT).symm fs
+  have hxs₀ : HEq xs₀ fs := cast_heq _ _
+  have hv₀ : Fn.apply (Alts.getV (W₀.instW R C).env shape k hk₀ (brs.execU env)) xs₀ = some r := by
+    rw [← hr]
+    refine apply_heq hT ?_ hxs₀
+    refine (get_getV _ shape k (by simpa using hk₀) hk₀ _).symm.trans ?_
+    refine (get_heq hs _ _ (heq_eqRec_alts hs _).symm k (by simpa using hk₀) (by simpa using hk)).trans ?_
+    exact get_getV _ (TypeRef.variants T) k (by simpa using hk) hk _
+  obtain ⟨NBk, hBk⟩ := hB.2 k hk₀ xs₀ env r hv₀
+  refine ⟨NA + NBk, fun fr s₀ hc hown hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA _ s₀ (hcF fr s₀ hc hown) (by omega)
+  obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog ls v.vals hlsl hnd hpA s₁
+    (fun loc hloc e' he' => pval_frame ctx _ _ s₁.loc loc
+      (fun ls' hls' x hx => hloc x (fun hxl => by
+        have := hctxb ls' hls' x hx; have := (hrange x hxl).1; have := hsA.1; omega))
+      (fun x _ hx2 => hloc x (fun hxl => by have := (hrange x hxl).1; omega)) e' (hrA e' he'))
+  have hfr₂ : Frame st.next NA s₀ s₂ := ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun x hx =>
+    (hout₂ x (fun hxl => by have := (hrange x hxl).1; have := hsA.1; omega)).trans (hfr₁.2.2 x hx)⟩
+  have hc₂ : CtxRel (W₀.instW R C) st₁.resolve ctx lv fr env s₂ := by
+    rw [hst₁'.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₂ hc
+  have hloc₂ : ∀ ls ∈ ctx, ∀ y ∈ ls, s₂.loc y = s₀.loc y := fun ls hls y hy => hfr₂.2.2 y (hctxb ls hls y hy)
+  have hob₂ : ∀ y, OwnBlock (own.unread ctx scrut.fvs) s₂ y ↔ OwnBlock (own.unread ctx scrut.fvs) s₀ y :=
+    OwnBlock_ext fun q hq => by
+      obtain ⟨⟨ls, hls, hq'⟩, -⟩ := hown.2.1 q (mem_unread.mp hq).1
+      exact hloc₂ ls hls q.1 hq'
+  have hsubo : ∀ q ∈ own.unread ctx scrut.fvs, q ∈ own := fun q hq => (mem_unread.mp hq).1
+  refine DestResW.after prog (RunsTo.append hrun₁ hrun₂) (FrameW.mono_W hfr₂ fun _ h => h.elim)
+    (DestResW.mono prog hst₁'.1 ?_)
+  -- the words of the scrutinee, in its locals
+  simp only [Rel] at hw₁
+  rw [← hmap₂, ← hm₂] at hw₁
+  have hw₁F := hw₁
+  have hw₁ := hw₁.1
+  rw [Rep_adt] at hw₁
+  obtain ⟨k', hk', fs', wf, hcan', hfields, hws⟩ := hw₁
+  obtain ⟨rfl, hfs⟩ := Canon_unique T _ _ hcan' hcan
+  have hk'' : k' < vs.length := by omega
+  have hvsk : mapE (fun φ => layoutF (maxDepth - 1) (subst (substs R C targs) (cargs.map (substCArg C)) φ))
+      ((TypeRef.variants T).getD k' []) = .ok (vs.getD k' []) := by
+    rw [List.getD_eq_getElem _ _ hk', List.getD_eq_getElem _ _ hk'']
+    exact mapE_ok_getElem _ _ _ hvs k' hk' hk''
+  obtain ⟨hlenk, hkj⟩ := hshk k' hk₀
+  have hclo : FBelow (W₀.instW R C) (fun l' t m' y ws' =>
+      if _ : sizeOf l' < sizeOf vs then Rep (W₀.instW R C) m' l' t y ws' else False) (sizeOf (vs.getD k' [])) := by
+    intro l' t m' y ws' hl'
+    have hlt : sizeOf l' < sizeOf vs := by
+      have := List.sizeOf_lt_of_mem (List.getElem_mem hk'')
+      rw [List.getD_eq_getElem _ _ hk''] at hl'; omega
+    simp only [hlt, ↓reduceDIte]
+  have hΔpl : Tys.plainB ((TypeRef.variants T).getD k' []) = true := by
+    rw [List.getD_eq_getElem _ _ hk']
+    exact List.all_eq_true.mp hvpl _ (List.getElem_mem hk')
+  have hfpl : Tys.plainB (shape.getD k' []) = true :=
+    plainB_of_getElem _ (fun j hj => (hkj j hj (by rw [← hlenk]; exact hj)).1)
+  have hrenv := (RepFields_ctor W₀ R C hres targs cargs hpt _ (vs.getD k' []) (shape.getD k' [])
+    ((TypeRef.variants T).getD k' []) hlenk (fun j hj hj' => hkj j hj hj') hΔpl hclo (Env.ofHList _ xs₀) fs'
+    (by rw [Env.toHList_ofHList]; exact hxs₀.trans hfs.symm) s₂.mem wf).mp hfields
+  have hvk : (vs.getD k' []).length = ((TypeRef.variants T).getD k' []).length := mapE_length _ _ _ hvsk
+  have hoff : (variantOffset tagged vs k').1 =
+      ((if tagged then [UInt64.ofNat k'] else []) ++ zeros (Layout.sizess (vs.take k'))).length := by
+    simp only [variantOffset, List.length_append, zeros, List.length_replicate, Layout.sizess_eq]
+    cases tagged <;> simp
+  have hcf : CtxRel (W₀.instW R C) st₁.resolve
+      (fieldLocals ls (variantOffset tagged vs (0 + k')).1 (variantOffset tagged vs (0 + k')).2) (fun _ => True)
+      (fun a => fr a ∨ OwnBlock (own.unread ctx scrut.fvs) s₂ a) (Env.ofHList (shape.getD k' []) xs₀) s₂ := by
+    rw [Nat.zero_add, hst₁'.2.1]
+    have hlsk := layoutsAt_of_checked R C hres targs cargs _ _ _ hlenk (fun j hj hj' => (hkj j hj hj').2) hvsk
+    -- the fields, within the scrutinee
+    have hvlenT := layoutAt_adt_len _ _ _ _ _ _ hlay'
+    exact CtxRel_fields W₀ R C hres (shape.getD k' []) (vs.getD k' []) _ ls _ _ wf
+      (zeros (Layout.sizess (vs.drop (k' + 1)))) s₂ hc₂.1
+      (fun a ha => ha.elim (hc₂.below a) fun hb => Nat.lt_of_lt_of_le
+        (hown.below W₀ R C (OwnBlock.sub hsubo ((hob₂ a).mp hb))) hfr₂.1.le_top) hfpl hlsk hoff.symm hrenv
+      (fun a ha hf => (hw₁F.2 (by simpa [Ty.plain, Ty.plainB] using hpt)).2 a
+        (ha.imp id fun hb => (hob₂ a).mp hb) (by
+        rw [hws, fpW_adt_words s₂.mem tagged vs k' hk'' (by omega)
+          (fun ht => by rw [htg] at ht; simp at ht; omega) wf (hrenv.length_inst W₀ R C hfpl hlsk)]
+        exact hf)) hws
+  have htag : tagged = true → s₂.loc ls.head! = UInt64.ofNat (0 + k') := by
+    intro ht
+    simp only [ht, ↓reduceIte, List.singleton_append] at hws
+    cases ls with
+    | nil => simp at hws
+    | cons l₀ ls' =>
+      simp only [List.map_cons, List.cons_append, List.cons.injEq] at hws
+      rw [Nat.zero_add]; exact hws.1
+  have hown₂ : OwnInv W₀ R C st₁.resolve ctx (own.unread ctx scrut.fvs) (· ∈ brs.fvs) env s₂ := by
+    rw [hst₁'.2.1]
+    have hlvb : ∀ i ∈ brs.fvs, lv i := fun i hi => hlv i (by simp [hi])
+    exact OwnInv_ext W₀ R C ((hown.filter W₀ R C hres hc _).mono W₀ R C hlvb) (hc.mono hlvb) hfr₂.1 hloc₂
+  have hrunB := hBk fr s₂ (by rw [hst₁'.2.1] at hc₂ ⊢; exact hc₂.mono fun i hi => hlv i (by simp [hi])) hown₂
+    (by have := hfr₂.free_le; omega) htag
+    (by rw [Nat.zero_add]; show ((vs.getD k' []).map Layout.size).length = _; rw [List.length_map, hvk, hlenk])
+    hfpl hcf
+  exact DestResW.weaken prog (Nat.le_refl _)
+    (fun m ws hq => ⟨hq.1, hq.2.weaken (fun y hy => Or.inl (OwnBlock.sub hsubo ((hob₂ y).mp hy))) hfr₂.1.le_top⟩)
+    (DestResW.mono_W prog (fun y hy => OwnBlock.sub hsubo ((hob₂ y).mp hy)) hrunB)
 
-/-- The statements which pass the owned block on -/
-def _root_.Aeneas.Deep.IR.Stmt.isChain {σ : TyEnv} {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Bool
-  | .letVal .. | .letStmt .. | .bindStmt .. => true
-  | _ => false
+
+
+/-- The owned positions of a call not storing in place -/
+theorem stmt_out_call {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {own : Own} {d : Dest} (f : FunRef F)
+    (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N) (h₁ : _) (h₂ : _)
+    (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hip : inPlaceArgs st.resolve own ctx f τ args = none)
+    {ss : List L.Stmt} {st' : St N} {out : Out}
+    (h : stmt st ctx own d (.call f targs cargs inputs τ h₁ h₂ args) = .ok (ss, st', out)) :
+    out = copyOut st.resolve f τ := by
+  simp only [stmt, hip, Bind.bind, Except.bind] at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  exact h.2.2.symm
+
+theorem copyOut_ne {resolve : Ty N → Ty N} {f : FunRef F} (hf : f ≠ .prim .arrayUpdate) (τ : Ty N) :
+    copyOut resolve f τ = [] := by
+  unfold copyOut; split
+  · exact absurd rfl hf
+  · rfl
+
+/-- Without a store in place nor an owned position, with any owned locals -/
+theorem StmtRes.toO' {Γ : List (Ty N)} {τ : Ty N} {st st' : St N} {ctx : Ctx} {d : Dest} {ss : List L.Stmt}
+    {l : Layout} {val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)} {S : Nat → Prop}
+    {out : Out} (hout : out = []) (h : StmtRes W₀ R C prog st ctx S d ss st' l val) (own : Own) :
+    StmtResO W₀ R C prog st ctx own S d ss st' l out val := by
+  subst hout; exact StmtRes.toO W₀ R C prog h own
+
+omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
+theorem outP_mergeO {ob : Out} {orest : Option Out} {j e : Nat}
+    (h : outP ((orest.map (outMerge ob)).getD ob) j e) : outP ob j e ∧ ∀ o, orest = some o → outP o j e := by
+  cases orest with
+  | none => exact ⟨h, fun o h' => by cases h'⟩
+  | some o =>
+    obtain ⟨h1, h2⟩ := outP_merge h
+    exact ⟨h1, fun o' h' => by cases h'; exact h2⟩
+
+/-- Branches compile to owned positions -/
+theorem branches_some {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N} {st : St N} {ctx : Ctx}
+    {own : Own} {d : Dest} {tagged : Bool} {vs : List (List Layout)} {ls : List Nat} {i : Nat}
+    (brs : SBranches N F G (W₀.instW R C).env Γ shape τ) (hne : shape ≠ []) {ss : List L.Stmt} {st' : St N}
+    {out : Option Out} (h : branches st ctx own d tagged vs ls i brs = .ok (ss, st', out)) : ∃ o, out = some o := by
+  cases brs with
+  | nil => exact absurd rfl hne
+  | cons b bs =>
+    simp only [branches, Bind.bind, Except.bind] at h
+    split at h
+    · cases h
+    split at h
+    · split at h
+      · cases h
+      simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+      exact ⟨_, h.2.2.symm⟩
+    · simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+      exact ⟨_, h.2.2.symm⟩
 
 /-! ### The cases -/
 
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 4000000 in
 include hplat hW hal in
 theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
-    StmtPO (F := F) (G := G) W₀ R C prog n ∧ BranchesP (F := F) (G := G) W₀ R C prog n
+    StmtPO (F := F) (G := G) W₀ R C prog n ∧ BranchesPO (F := F) (G := G) W₀ R C prog n
   | 0 => by
     refine ⟨?_, ?_⟩
     · intro st _ _ ctx _ _ d l _ Γ τ s hn; cases s <;> simp at hn
-    · intro st _ _ ctx _ d l ls _ _ lv Γ shape τ brs _ hn; cases brs <;> simp at hn
+    · intro st _ _ ctx _ _ d l ls _ _ Γ shape τ brs hn; cases brs <;> simp at hn
   | n + 1 => by
-    obtain ⟨ihsO, ihb⟩ := stmt_correct_aux hdiv n
+    obtain ⟨ihsO, ihbO⟩ := stmt_correct_aux hdiv n
     have ihs := StmtPO.toP W₀ R C prog hW ihsO
     refine ⟨?_, ?_⟩
-    · intro st hres hresC ctx hctxb own d l hd Γ τ s hsz hdp hstd hcal ss st' h hl
-      -- the store in place
-      by_cases hip : inPlaceS own s = true
-      · cases s with
-        | call f targs cargs inputs τ' h₁ h₂ args =>
-          exact inplace_case W₀ R C prog hW hal hplat hres hresC hctxb hd f targs cargs inputs h₁ h₂ args hip hstd hcal
-            ss st' h hl
-        | _ => simp [inPlaceS] at hip
-      -- the bindings, which pass the owned block on
-      by_cases hch : s.isChain = true
-      · cases s with
-        | letVal e p k =>
-          exact letVal_case W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd e p k hsz hdp hstd hcal ss st' h hl
-        | letStmt s p k =>
-          exact letStmt_case W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd s p k hsz hdp hstd hcal ss st' h hl
-        | bindStmt s p k =>
-          exact bindStmt_case W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd s p k hsz hdp hstd hcal ss st' h hl
-        | _ => exact absurd hch (by simp [Stmt.isChain])
-      -- the others: the owned block is not used, the theorem without it
-      have hown : stmt st ctx own d s = stmt st ctx [] d s := by
-        cases s <;> first
-          | rfl
-          | exact absurd rfl hch
-          | (simp only [inPlaceS] at hip; simp only [stmt, inPlaceArgs_nil, hip, Bool.false_eq_true, ↓reduceIte]; done)
-      rw [hown] at h
-      refine StmtRes.toO W₀ R C prog ?_ own
-      -- the live variables: those of the statement
-      generalize hS : (· ∈ s.fvs) = S
-      have hlv : ∀ i ∈ s.fvs, S i := fun i hi => hS ▸ hi
+    · intro st hres hresC ctx hctxb own d l hd Γ τ s hsz hdp hstd hcal ss st' out h hl
       have hlen : ∀ ls, d = .locals ls → ∀ m x ws, Rep (W₀.instW R C) m l τ.value x ws → ws.length = l.size :=
         fun ls hls m x ws hr => rep_len W₀ R C hres (hdp ls hls) hl hr
+      -- the statements using the owned locals
       cases s with
+      | letVal e p k =>
+        exact letVal_case W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd e p k hsz hdp hstd hcal ss st' out h hl
+      | letStmt s p k =>
+        exact letStmt_case W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd s p k hsz hdp hstd hcal ss st' out h hl
+      | bindStmt s p k =>
+        exact bindStmt_case W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd s p k hsz hdp hstd hcal ss st' out h hl
+      | ite c t e =>
+        exact ite_case W₀ R C prog hW hal hplat ihsO hres hresC hctxb hd c t e hsz hdp hstd hcal ss st' out h hl
+      | switch T targs cargs shape hs scrut brs =>
+        rename_i inst
+        exact switch_caseO W₀ R C prog hW hal hplat ihbO hres hresC hctxb hd hdp T targs cargs shape hs scrut brs
+          (by simp at hsz; omega) (lv := (· ∈ (Stmt.switch T targs cargs shape hs scrut brs).fvs))
+          (fun i hi => by simpa [Stmt.fvs] using hi) hstd hcal ss st' out h hl
       | pure e =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          · rename_i hτ
-            split at h
-            · cases h
-            · rename_i v hv
-              simp only [Pure.pure, Except.pure] at h
-              cases h
-              have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb e hlv hstd hcal v hv l
-                (by cases τ <;> first | exact hl | simp [Ty.isResult] at hτ)
-              refine StmtRes.ofExpr W₀ R C prog hd hA ?_ hlen
-              intro fr env x m ws hx hw
-              simp only [Stmt.execU] at hx
-              cases τ <;> simp only [Ty.toValue, Option.some.injEq] at hx <;> (try simp [Ty.isResult] at hτ) <;>
-                first | (subst hx; exact hw) | (rw [Subsingleton.elim x (e.denote env)]; exact hw)
-      | ret e =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          · rename_i v hv
-            simp only [Pure.pure, Except.pure] at h
-            cases h
-            have hA := expr_correct W₀ R C prog hW hal hplat st hres hresC ctx hctxb e hlv hstd hcal v hv l hl
-            refine StmtRes.ofExpr W₀ R C prog hd hA ?_ hlen
-            intro fr env x m ws hx hw
-            simp only [Stmt.execU, Option.some.injEq] at hx
-            subst hx; exact hw
-      | fail τ' err =>
-          simp only [stmt, Pure.pure, Except.pure] at h
-          cases h
-          exact ⟨StOK.refl _, fun env v hv => by simp [Stmt.execU] at hv⟩
-      | letVal e p k => exact absurd rfl hch
-      | letStmt s p k => exact absurd rfl hch
-      | bindStmt s p k => exact absurd rfl hch
+        simp only [Stmt.std] at hstd
+        simp only [Stmt.callees] at hcal
+        simp only [stmt, Bind.bind, Except.bind] at h
+        split at h
+        · cases h
+        rename_i hτ
+        split at h
+        · cases h
+        rename_i v hv
+        simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        have hl' : layout st.resolve τ = .ok l := by cases τ <;> first | exact hl | simp [Ty.isResult] at hτ
+        have hA := expr_correct W₀ R C prog hW hal hplat (lv := (· ∈ e.fvs)) st hres hresC ctx hctxb e
+          (fun i hi => hi) hstd hcal v hv l hl'
+        rw [valOut_eq W₀ R C, freshOutT, hl']
+        simp only
+        refine val_case W₀ R C prog hW hd (S := (· ∈ (Stmt.pure e).fvs)) (fun i hi => by simpa [Stmt.fvs] using hi) hA
+          ?_ hlen _ _ (fun hm => ?_) _ fun hf => ?_
+        · intro fr env x m ws hx hw
+          simp only [Stmt.execU] at hx
+          cases τ <;> simp only [Ty.toValue, Option.some.injEq] at hx <;> (try simp [Ty.isResult] at hτ) <;>
+            first | (subst hx; exact hw) | (rw [Subsingleton.elim x (e.denote env)]; exact hw)
+        · simp only [Bool.and_eq_true] at hm
+          have hpτ : τ.plain := hm.1.2
+          refine ⟨((move_pure (σ := (W₀.instW R C).env) (ctx := ctx) (sizeOf e)).1 e st (Nat.le_refl _) hm.1.1 v hv).1,
+            fun fr env s₀ hc hown => move_ok W₀ R C hres e hm.1.1 hpτ hv hl' (fun i hi => by simp [Stmt.fvs, hi]) hc hown⟩
+        · simp only [Bool.and_eq_true] at hf
+          have hpv : τ.value.plain := by rw [Ty.value_of_not_result (by simpa using hτ)]; exact hf.2
+          exact ⟨hpv, fun m x ws hr => rep_len W₀ R C hres hpv hl hr,
+            fun σ y hy => flatVars_mem hf.1 y hy⟩
+      | @ret _ τ' e =>
+        simp only [Stmt.std] at hstd
+        simp only [Stmt.callees] at hcal
+        simp only [stmt, Bind.bind, Except.bind] at h
+        split at h
+        · cases h
+        rename_i v hv
+        simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        have hA := expr_correct W₀ R C prog hW hal hplat (lv := (· ∈ e.fvs)) st hres hresC ctx hctxb e
+          (fun i hi => hi) hstd hcal v hv l hl
+        rw [valOut_eq W₀ R C, freshOutT, hl]
+        simp only
+        refine val_case W₀ R C prog hW hd (S := (· ∈ (Stmt.ret e).fvs)) (fun i hi => by simpa [Stmt.fvs] using hi) hA
+          ?_ hlen _ _ (fun hm => ?_) _ fun hf => ?_
+        · intro fr env x m ws hx hw
+          simp only [Stmt.execU, Option.some.injEq] at hx
+          subst hx; exact hw
+        · simp only [Bool.and_eq_true] at hm
+          have hpτ : τ'.plain := hm.1.2
+          refine ⟨((move_pure (σ := (W₀.instW R C).env) (ctx := ctx) (sizeOf e)).1 e st (Nat.le_refl _) hm.1.1 v hv).1,
+            fun fr env s₀ hc hown => move_ok W₀ R C hres e hm.1.1 hpτ hv hl (fun i hi => by simp [Stmt.fvs, hi]) hc hown⟩
+        · simp only [Bool.and_eq_true] at hf
+          exact ⟨hf.2, fun m x ws hr => rep_len W₀ R C hres hf.2 hl hr, fun σ y hy => flatVars_mem hf.1 y hy⟩
       | call f targs cargs inputs τ' h₁ h₂ args =>
-          cases f with
+        cases hip : inPlaceArgs st.resolve own ctx f τ' args with
+        | some ext =>
+          exact inplace_case W₀ R C prog hW hal hplat hres hresC hctxb hd f targs cargs inputs h₁ h₂ args hip hstd hcal
+            ss st' out h hl
+        | none =>
+        by_cases hau : f = .prim .arrayUpdate
+        · subst hau
+          exact copy_case W₀ R C prog hW hal hplat hres hresC hctxb hd targs cargs inputs h₁ h₂ args hip hstd hcal
+            ss st' out h hl
+        have hout : out = [] := by rw [stmt_out_call W₀ R C f targs cargs inputs τ' h₁ h₂ args hip h, copyOut_ne hau]
+        rw [stmt_call_none W₀ R C f targs cargs inputs τ' h₁ h₂ args hip] at h
+        refine StmtRes.toO' W₀ R C prog hout ?_ own
+        generalize hS : (· ∈ (Stmt.call f targs cargs inputs τ' h₁ h₂ args).fvs) = S
+        have hlv : ∀ i ∈ (Stmt.call f targs cargs inputs τ' h₁ h₂ args).fvs, S i := fun i hi => hS ▸ hi
+        cases f with
           | prim p =>
             cases p
             case lift =>
@@ -2246,6 +3085,7 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
               simp only [Stmt.callees] at hcal
               exact lift_case W₀ R C prog hW hal hplat hres hresC hctxb hd targs cargs inputs τ' h₁ h₂ args hlv hstd
                 hcal hdp ss st' h hl
+            case arrayUpdate => exact absurd rfl hau
             all_goals
               simp only [Stmt.std] at hstd
               simp only [Stmt.callees] at hcal
@@ -2260,7 +3100,7 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
             rw [layout_eq R C st hres, hl₀] at hl'
             simp only [Except.ok.injEq] at hl'
             obtain rfl : l = _ := hl'.symm
-            simp only [stmt, inPlaceArgs_nil, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind] at h
+            simp only [stmt, inPlaceArgs_nil, Bind.bind, Except.bind] at h
             split at h
             · cases h
             · rename_i u hsig
@@ -2279,7 +3119,8 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                 generalize hf : fresh st₁ l.size = q at h
                 obtain ⟨ls, st₂⟩ := q
                 try simp only at h
-                cases h
+                simp only [Except.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨rfl, rfl, -⟩ := h
                 obtain ⟨rfl, hst₁, hn₁⟩ := crateInst_ok R C (hA.1.res hres) (hA.1.resC hresC) _ _ _ hci
                 obtain ⟨hst, hr, hrun'⟩ := ExprRes.callR W₀ R C prog hA (instName R C (ctorName fn) targs cargs)
                   (callImplR (.crate fn) targs cargs inputs τ' h₁ h₂) l
@@ -2288,117 +3129,111 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
                   hlen (fun env v hv => ?_)
                 rw [Stmt.execU_call] at hv
                 exact hrun' env v hv
-      | global g targs cargs τ' hg =>
-          simp only [Ty.value] at hl
-          simp only [Stmt.callees] at hcal
-          obtain ⟨ls₀, l₀, hls₀, hl₀, hrun⟩ := hcal
-          obtain rfl := layoutsAt_nil _ _ hls₀
-          have hl' := hl
-          rw [layout_eq R C st hres, hl₀] at hl'
-          simp only [Except.ok.injEq] at hl'
-          obtain rfl : l = _ := hl'.symm
-          simp only [stmt, slots, hl, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-          simp only [resolveArgs_eq st R C hres hresC] at h
-          split at h
-          · cases h
-          · rename_i u hchk
-            have hpτ : τ'.plain := (checkTy_ok st _ _ hchk).1
-            generalize hci : crateInst st (ctorName g) targs cargs = q at h
-            obtain ⟨name, st₁⟩ := q
-            simp only [callTo] at h
-            generalize hf : fresh st₁ l.size = q at h
-            obtain ⟨ls, st₂⟩ := q
-            try simp only at h
-            cases h
-            obtain ⟨rfl, hst₁, hn₁⟩ := crateInst_ok R C hres hresC _ _ _ hci
-            obtain ⟨hst, hr, hrun'⟩ := ExprRes.callR W₀ R C prog (as := { vals := [], st := st })
-              (args := fun _ => Env.nil)
-              (ExprRes.pure W₀ R C prog st ctx [] rfl (fun _ h => (List.not_mem_nil h).elim)
-                (fun _ _ _ _ => by simp only [RelEnv, List.map, RepEnvF]))
-              (instName R C (ctorName g) targs cargs) (fun _ => globalImplR g targs cargs τ' hg) l
-              (fun m x ws hx => rep_len W₀ R C hres hpτ hl hx) hrun hst₁ hn₁ hf
-            refine StmtRes.ofRun W₀ R C prog hd _ (vars ls) hst (by simp [vars, List.all_map, pureE]) hr
-              hlen (fun env v hv => ?_)
-            rw [Stmt.execU_global] at hv
-            exact hrun' env v hv
-      | scalarBinop op ty a b =>
-          exact scalarBinop_case W₀ R C prog hW hal hplat hdiv hres hresC hctxb hd op ty a b hlv hstd hcal ss st' h hl
-      | neg ty a =>
-          exact neg_case W₀ R C prog hW hal hplat hres hresC hctxb hd ty a hlv hstd hcal ss st' h hl
-      | assert c =>
-          simp only [stmt, Pure.pure, Except.pure] at h
-          cases h
-          rw [layout_eq R C st hres] at hl
-          obtain rfl := layoutAt_unit _ _ hl
-          refine StmtRes.ofRun W₀ R C prog hd [] [word 0] (StOK.refl _) rfl (readsIn_word_mem _ _ _ _)
-            hlen (fun env v hv => ⟨0, fun fr s₀ hc _ => ⟨s₀, RunsTo.nil _ _, Frame.refl _ _ hc.1, ?_⟩⟩)
-          show RepF _ _ _ .word .unit v _
-          rw [RepF_unit, Rep_unit]; rfl
-      | ite c t e =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          obtain ⟨hstdc, hstdt, hstde⟩ := hstd
-          obtain ⟨hcalc, hcalt, hcale⟩ := hcal
-          simp only [stmt, Bind.bind, Except.bind] at h
-          split at h
-          · cases h
-          · rename_i r hr
-            obtain ⟨cnd, st₁, sc⟩ := r
-            have hC := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf c)).2.2.1 st hres hresC ctx hctxb S c
-              (by fvs_sub) (Nat.le_refl _) hstdc hcalc cnd st₁ sc hr
-            split at h
-            · cases h
-            · rename_i r ht
-              obtain ⟨st_, st₂⟩ := r
-              have hT := ihs st₁ (hC.1.res hres) (hC.1.resC hresC) ctx (hctxb.mono hC.1.1) d l (hd.mono hC.1.1) S t
-                (by fvs_sub) (by simp at hsz; omega) hdp hstdt hcalt st_ st₂ ht (by rw [hC.1.2.1]; exact hl)
-              split at h
-              · cases h
-              · rename_i r he
-                obtain ⟨se, st₃⟩ := r
-                have hst₂ := hC.1.trans hT.1
-                have hE := ihs st₂ (hst₂.res hres) (hst₂.resC hresC) ctx (hctxb.mono hst₂.1) d l (hd.mono hst₂.1) S e
-                  (by fvs_sub) (by simp at hsz; omega) hdp hstde hcale se st₃ he (by rw [hst₂.2.1]; exact hl)
-                simp only [Pure.pure, Except.pure] at h
-                cases h
-                refine ⟨hst₂.trans hE.1, fun env v hv => ?_⟩
-                obtain ⟨hsC, hpC, hrC, hrunC⟩ := hC
-                obtain ⟨NC, hrunC⟩ := hrunC env
-                simp only [Stmt.execU] at hv
-                by_cases hp : (c.denote env).prop
-                · rw [ite_eq_left_of_eq_true _ _ (eq_true hp)] at hv
-                  obtain ⟨NT, hT'⟩ := hT.2 env v hv
-                  refine ⟨NC + NT, fun fr s₀ hc hfree => ?_⟩
-                  obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC fr s₀ hc (by omega)
-                  refine DestResW.after prog hrun₁ hfr₁ ?_
-                  refine DestResW.ite_true prog hpC (by rw [hcv]; exact @decide_eq_true _ (c.denote env).dec hp) ?_
-                  exact DestResW.mono prog hsC.1 (hT' fr s₁ (by rw [hsC.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
-                    (by have := hfr₁.free_le; omega))
-                · rw [ite_eq_right_of_eq_false _ _ (eq_false hp)] at hv
-                  obtain ⟨NE, hE'⟩ := hE.2 env v hv
-                  refine ⟨NC + NE, fun fr s₀ hc hfree => ?_⟩
-                  obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC fr s₀ hc (by omega)
-                  refine DestResW.after prog hrun₁ hfr₁ ?_
-                  refine DestResW.ite_false prog hpC (by rw [hcv]; exact @decide_eq_false _ (c.denote env).dec hp) ?_
-                  exact DestResW.mono prog hst₂.1 (hE' fr s₁ (by rw [hst₂.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₁ hc)
-                    (by have := hfr₁.free_le; omega))
-      | switch T targs cargs shape hs scrut brs =>
-          rename_i inst
-          exact switch_case W₀ R C prog hW hal hplat ihb hres hresC hctxb hd hdp T targs cargs shape hs scrut brs
-            (by simp at hsz; omega) hlv hstd hcal ss st' h hl
+      | fail τ' err =>
+        simp only [stmt, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        exact StmtRes.toO W₀ R C prog ⟨StOK.refl _, fun env v hv => by simp [Stmt.execU] at hv⟩ own
       | loop p init body =>
-          exact loop_case W₀ R C prog hW hal hplat ihs hres hresC hctxb hd p init body (by simp at hsz; omega) hdp
-            hlv hstd hcal ss st' h hl
+        have hout : out = [] := by
+          have h' := h
+          simp only [stmt, Bind.bind, Except.bind] at h'
+          repeat' split at h'
+          all_goals first
+            | (cases h'; done)
+            | (simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h'; exact h'.2.2.symm)
+        refine StmtRes.toO' W₀ R C prog hout ?_ own
+        exact loop_case W₀ R C prog hW hal hplat ihs hres hresC hctxb hd p init body (by simp at hsz; omega) hdp
+          (fun i hi => hi) hstd hcal ss st' h hl
       | borrow m targs cargs inputs h₁ h₂ args p k =>
-          simp only [Stmt.std] at hstd
-          simp only [Stmt.callees] at hcal
-          exact borrow_case W₀ R C prog hW hal hplat ihs hres hresC hctxb hd hdp m targs cargs inputs h₁ h₂ args p k
-            (by simp at hsz; omega) hlv hstd hcal ss st' h hl
-    · intro st hres hresC ctx hctxb d l ls hd hls lv Γ shape τ brs hlv hsz hdp hstd hcal tagged vs i hi htg ss st' h hl
+        have hout : out = [] := by
+          have h' := h
+          simp only [stmt, Bind.bind, Except.bind] at h'
+          repeat' split at h'
+          all_goals first
+            | (cases h'; done)
+            | (simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h'; exact h'.2.2.symm)
+        refine StmtRes.toO' W₀ R C prog hout ?_ own
+        simp only [Stmt.std] at hstd
+        simp only [Stmt.callees] at hcal
+        exact borrow_case W₀ R C prog hW hal hplat ihs hres hresC hctxb hd hdp m targs cargs inputs h₁ h₂ args p k
+          (by simp at hsz; omega) (fun i hi => hi) hstd hcal ss st' h hl
+      | scalarBinop op ty a b =>
+        have hout : out = [] := by
+          have h' := h
+          simp only [stmt, Bind.bind, Except.bind] at h'
+          repeat' split at h'
+          all_goals first
+            | (cases h'; done)
+            | (simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h'; exact h'.2.2.symm)
+        refine StmtRes.toO' W₀ R C prog hout ?_ own
+        exact scalarBinop_case W₀ R C prog hW hal hplat hdiv hres hresC hctxb hd op ty a b (fun i hi => hi) hstd hcal
+          ss st' h hl
+      | neg ty a =>
+        have hout : out = [] := by
+          have h' := h
+          simp only [stmt, Bind.bind, Except.bind] at h'
+          repeat' split at h'
+          all_goals first
+            | (cases h'; done)
+            | (simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h'; exact h'.2.2.symm)
+        refine StmtRes.toO' W₀ R C prog hout ?_ own
+        exact neg_case W₀ R C prog hW hal hplat hres hresC hctxb hd ty a (fun i hi => hi) hstd hcal ss st' h hl
+      | assert c =>
+        simp only [stmt, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        refine StmtRes.toO W₀ R C prog ?_ own
+        rw [layout_eq R C st hres] at hl
+        obtain rfl := layoutAt_unit _ _ hl
+        refine StmtRes.ofRun W₀ R C prog hd [] [word 0] (StOK.refl _) rfl (readsIn_word_mem _ _ _ _)
+          hlen (fun env v hv => ⟨0, fun fr s₀ hc _ => ⟨s₀, RunsTo.nil _ _, Frame.refl _ _ hc.1, ?_⟩⟩)
+        show RepF _ _ _ .word .unit v _
+        rw [RepF_unit, Rep_unit]; rfl
+      | global g targs cargs τ' hg =>
+        have hout : out = [] := by
+          have h' := h
+          simp only [stmt, Bind.bind, Except.bind] at h'
+          repeat' split at h'
+          all_goals first
+            | (cases h'; done)
+            | (simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h'; exact h'.2.2.symm)
+        refine StmtRes.toO' W₀ R C prog hout ?_ own
+        simp only [Ty.value] at hl
+        simp only [Stmt.callees] at hcal
+        obtain ⟨ls₀, l₀, hls₀, hl₀, hrun⟩ := hcal
+        obtain rfl := layoutsAt_nil _ _ hls₀
+        have hl' := hl
+        rw [layout_eq R C st hres, hl₀] at hl'
+        simp only [Except.ok.injEq] at hl'
+        obtain rfl : l = _ := hl'.symm
+        simp only [stmt, slots, hl, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
+        simp only [resolveArgs_eq st R C hres hresC] at h
+        split at h
+        · cases h
+        · rename_i u hchk
+          have hpτ : τ'.plain := (checkTy_ok st _ _ hchk).1
+          generalize hci : crateInst st (ctorName g) targs cargs = q at h
+          obtain ⟨name, st₁⟩ := q
+          simp only [callTo] at h
+          generalize hf : fresh st₁ l.size = q at h
+          obtain ⟨ls, st₂⟩ := q
+          try simp only at h
+          cases h
+          obtain ⟨rfl, hst₁, hn₁⟩ := crateInst_ok R C hres hresC _ _ _ hci
+          obtain ⟨hst, hr, hrun'⟩ := ExprRes.callR W₀ R C prog (as := { vals := [], st := st })
+            (args := fun _ => Env.nil)
+            (ExprRes.pure W₀ R C prog st ctx [] rfl (fun _ h => (List.not_mem_nil h).elim)
+              (fun _ _ _ _ => by simp only [RelEnv, List.map, RepEnvF]))
+            (instName R C (ctorName g) targs cargs) (fun _ => globalImplR g targs cargs τ' hg) l
+            (fun m x ws hx => rep_len W₀ R C hres hpτ hl hx) hrun hst₁ hn₁ hf
+          refine StmtRes.ofRun W₀ R C prog hd _ (vars ls) hst (by simp [vars, List.all_map, pureE]) hr
+            hlen (fun env v hv => ?_)
+          rw [Stmt.execU_global] at hv
+          exact hrun' env v hv
+    · intro st hres hresC ctx hctxb own d l ls hd hls Γ shape τ brs hsz hdp hstd hcal tagged vs i hi htg ss st' out h hl
       cases brs with
       | nil =>
-        simp only [branches, Pure.pure, Except.pure] at h
-        cases h
+        simp only [branches, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
         exact ⟨StOK.refl _, fun k hk => by simp at hk⟩
       | cons b bs =>
         rename_i Δ shape'
@@ -2407,82 +3242,94 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
         simp only [branches, Bind.bind, Except.bind] at h
         split at h
         · cases h
-        · rename_i r hb
-          obtain ⟨sb, st₁⟩ := r
-          have hfl := fieldLocals_mem ls (variantOffset tagged vs i).1 (variantOffset tagged vs i).2
-          have hB := ihs st hres hresC _ (CtxBelow.append (fun ls' hls' x hx => hls x (hfl ls' hls' x hx)) hctxb) d l
-            (hd.fields hfl) (liveExt Δ.length lv) b (liveExt_of_down fun i hi => hlv i (by simp [SBranches.fvs, hi]))
-            (by simp at hsz; omega) hdp hstd.1 hcal.1 sb st₁ hb hl
-          -- the branch, when its tag is selected
-          have hbranch : ∀ (xs₀ : HList (Tys.denote (W₀.instW R C).env Δ)) (env : Env N (W₀.instW R C).env Γ)
-              (v : τ.value.denote (W₀.instW R C).env),
-              b.execU ((Env.ofHList Δ xs₀).append env) = some v → ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St),
-              CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → Nb ≤ free s₀.mem →
-              (variantOffset tagged vs i).2.length = Δ.length →
-              CtxRel (W₀.instW R C) st.resolve (fieldLocals ls (variantOffset tagged vs i).1 (variantOffset tagged vs i).2)
-                (fun _ => True) fr (Env.ofHList Δ xs₀) s₀ →
-              DestRes prog st d sb s₀ Nb (fun m ws => RepF (W₀.instW R C) fr m l τ.value v ws) := by
-            intro xs₀ env v hv
-            obtain ⟨Nb, hB'⟩ := hB.2 _ v hv
-            exact ⟨Nb, fun fr s₀ hc hfree hlen hcf =>
-              hB' fr s₀ (CtxRel_append _ _ _ _ (by rw [fieldLocals_length, hlen]) hcf hc) hfree⟩
+        rename_i r hb
+        obtain ⟨sb, st₁, ob⟩ := r
+        have hfl := fieldLocals_mem ls (variantOffset tagged vs i).1 (variantOffset tagged vs i).2
+        have hB := ihsO st hres hresC _ (CtxBelow.append (fun ls' hls' x hx => hls x (hfl ls' hls' x hx)) hctxb) own d l
+          (hd.fields hfl) b (by simp at hsz; omega) hdp hstd.1 hcal.1 sb st₁ ob hb hl
+        have hlvb : ∀ i ∈ b.fvs, liveExt Δ.length (· ∈ (SBranches.cons b bs).fvs) i :=
+          liveExt_of_down fun i hi => by simp [SBranches.fvs, hi]
+        -- the branch, when its tag is selected
+        have hbranch : ∀ (xs₀ : HList (Tys.denote (W₀.instW R C).env Δ)) (env : Env N (W₀.instW R C).env Γ)
+            (v : τ.value.denote (W₀.instW R C).env),
+            b.execU ((Env.ofHList Δ xs₀).append env) = some v → ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St),
+            CtxRel (W₀.instW R C) st.resolve ctx (· ∈ (SBranches.cons b bs).fvs) fr env s₀ →
+            OwnInv W₀ R C st.resolve ctx own (· ∈ (SBranches.cons b bs).fvs) env s₀ → Nb ≤ free s₀.mem →
+            (variantOffset tagged vs i).2.length = Δ.length → Tys.plainB Δ = true →
+            CtxRel (W₀.instW R C) st.resolve (fieldLocals ls (variantOffset tagged vs i).1 (variantOffset tagged vs i).2)
+              (fun _ => True) (fun a => fr a ∨ OwnBlock own s₀ a) (Env.ofHList Δ xs₀) s₀ →
+            DestResW prog (OwnBlock own s₀) st d sb s₀ Nb
+              (fun m ws => RepF (W₀.instW R C) fr m l τ.value v ws ∧ OutOK own s₀ m l ws ob) := by
+          intro xs₀ env v hv
+          obtain ⟨Nb, hB'⟩ := hB.2 _ v hv
+          refine ⟨Nb, fun fr s₀ hc hown hfree hlen hpl hcf => ?_⟩
+          have hlenf : (fieldLocals ls (variantOffset tagged vs i).1 (variantOffset tagged vs i).2).length =
+              Δ.length := by rw [fieldLocals_length, hlen]
+          refine hB' fr s₀ ((CtxRel_append _ _ _ _ hlenf (hcf.frame fun a h => Or.inl h) hc).mono hlvb)
+            ((OwnInv_append_vars W₀ R C hown _ _ hlenf (OwnVars_of_frame W₀ R C (hcf.frame fun a h => Or.inr h)
+              fun σ y _ => Var.plainB hpl y)).mono W₀ R C hlvb) hfree
+        split at h
+        · rename_i htag
           split at h
-          · rename_i htag
-            split at h
-            · cases h
-            · rename_i r hrest
-              obtain ⟨rest, st₂⟩ := r
-              simp only [Pure.pure, Except.pure] at h
-              cases h
-              have hREST := ihb st₁ (hB.1.res hres) (hB.1.resC hresC) ctx (hctxb.mono hB.1.1) d l ls (hd.mono hB.1.1)
-                (fun x hx => by have := hls x hx; have := hB.1.1; omega) lv bs
-                (fun i hi => hlv i (by simp [SBranches.fvs, hi])) (by simp at hsz; omega) hdp hstd.2 hcal.2
-                tagged vs (i + 1) (by simp at hi; omega) (by intro h; rw [htag] at h; cases h) rest st' hrest
-                (by rw [hB.1.2.1]; exact hl)
-              refine ⟨hB.1.trans hREST.1, fun k hk xs₀ env v hv => ?_⟩
-              cases k with
-              | zero =>
-                simp only [SBranches.execU, Alts.getV] at hv
-                have hv' : b.execU ((Env.ofHList Δ xs₀).append env) = some v := by
-                  rw [← Fn.apply_curry (Tys.denote (W₀.instW R C).env Δ)
-                    (fun fields => b.execU ((Env.ofHList Δ fields).append env)) xs₀]
-                  exact hv
-                obtain ⟨Nb, hbr⟩ := hbranch xs₀ env v hv'
-                refine ⟨Nb, fun fr s₀ hc hfree htagv hlen hcf => ?_⟩
-                refine DestResW.ite_true prog rfl ?_ (hbr fr s₀ hc hfree hlen hcf)
-                simp only [cval, pval, L.Cmp.eval, htagv htag, word, Nat.add_zero, beq_self_eq_true]
-              | succ k =>
-                simp only [SBranches.execU, Alts.getV] at hv
-                have hk' : k < shape'.length := by simpa using hk
-                obtain ⟨Nb, hrest'⟩ := hREST.2 k hk' xs₀ env v hv
-                refine ⟨Nb, fun fr s₀ hc hfree htagv hlen hcf => ?_⟩
-                have := hrest' fr s₀ (by rw [hB.1.2.1]; exact hc) hfree
-                  (fun ht => by rw [htagv ht]; congr 1; omega) (by rw [show i + 1 + k = i + (k + 1) by omega]; exact hlen)
-                  (by rw [hB.1.2.1, show i + 1 + k = i + (k + 1) by omega]; exact hcf)
-                refine DestResW.ite_false prog rfl ?_ (DestResW.mono prog hB.1.1 this)
-                simp only [cval, pval, L.Cmp.eval, htagv htag, word, beq_eq_false_iff_ne, ne_eq]
-                intro heq
-                have h1 := congrArg UInt64.toNat heq
-                simp only [UInt64.toNat_ofNat'] at h1
-                rw [Nat.mod_eq_of_lt (by simp at hi; omega), Nat.mod_eq_of_lt (by simp at hi; omega)] at h1
-                omega
-          · rename_i htag
-            simp only [Pure.pure, Except.pure] at h
-            cases h
-            refine ⟨hB.1, fun k hk xs₀ env v hv => ?_⟩
-            cases k with
-            | zero =>
-              simp only [SBranches.execU, Alts.getV] at hv
-              have hv' : b.execU ((Env.ofHList Δ xs₀).append env) = some v := by
-                rw [← Fn.apply_curry (Tys.denote (W₀.instW R C).env Δ)
-                  (fun fields => b.execU ((Env.ofHList Δ fields).append env)) xs₀]
-                exact hv
-              obtain ⟨Nb, hbr⟩ := hbranch xs₀ env v hv'
-              exact ⟨Nb, fun fr s₀ hc hfree _ hlen hcf => hbr fr s₀ hc hfree hlen hcf⟩
-            | succ k =>
-              have := htg (by simpa using htag)
-              simp at this hk
-              omega
+          · cases h
+          rename_i r hrest
+          obtain ⟨rest, st₂, orest⟩ := r
+          simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl, rfl⟩ := h
+          have hREST := ihbO st₁ (hB.1.res hres) (hB.1.resC hresC) ctx (hctxb.mono hB.1.1) own d l ls (hd.mono hB.1.1)
+            (fun x hx => by have := hls x hx; have := hB.1.1; omega) bs (by simp at hsz; omega) hdp hstd.2 hcal.2
+            tagged vs (i + 1) (by simp at hi; omega) (by intro h; rw [htag] at h; cases h) rest st₂ orest hrest
+            (by rw [hB.1.2.1]; exact hl)
+          refine ⟨hB.1.trans hREST.1, fun k hk xs₀ env v hv => ?_⟩
+          cases k with
+          | zero =>
+            simp only [SBranches.execU, Alts.getV] at hv
+            have hv' : b.execU ((Env.ofHList Δ xs₀).append env) = some v := by
+              rw [← Fn.apply_curry (Tys.denote (W₀.instW R C).env Δ)
+                (fun fields => b.execU ((Env.ofHList Δ fields).append env)) xs₀]
+              exact hv
+            obtain ⟨Nb, hbr⟩ := hbranch xs₀ env v hv'
+            refine ⟨Nb, fun fr s₀ hc hown hfree htagv hlen hpl hcf => ?_⟩
+            refine DestResW.ite_true prog rfl ?_ (DestResW.weaken prog (Nat.le_refl _)
+              (fun m ws hq => ⟨hq.1, hq.2.sub fun j e h' => (outP_mergeO h').1⟩)
+              (hbr fr s₀ hc hown hfree hlen hpl hcf))
+            simp only [cval, pval, L.Cmp.eval, htagv htag, word, Nat.add_zero, beq_self_eq_true]
+          | succ k =>
+            simp only [SBranches.execU, Alts.getV] at hv
+            have hk' : k < shape'.length := by simpa using hk
+            obtain ⟨o, ho⟩ := branches_some W₀ R C bs (fun he => by rw [he] at hk'; simp at hk') hrest
+            obtain ⟨Nb, hrest'⟩ := hREST.2 k hk' xs₀ env v hv
+            refine ⟨Nb, fun fr s₀ hc hown hfree htagv hlen hpl hcf => ?_⟩
+            have hlvr : ∀ i, i ∈ bs.fvs → i ∈ (SBranches.cons b bs).fvs := fun i hi => by simp [SBranches.fvs, hi]
+            have := hrest' fr s₀ (by rw [hB.1.2.1]; exact hc.mono hlvr) (by rw [hB.1.2.1]; exact hown.mono W₀ R C hlvr)
+              hfree (fun ht => by rw [htagv ht]; congr 1; omega)
+              (by rw [show i + 1 + k = i + (k + 1) by omega]; exact hlen) (by simpa using hpl)
+              (by rw [hB.1.2.1, show i + 1 + k = i + (k + 1) by omega]; exact hcf)
+            refine DestResW.ite_false prog rfl ?_ (DestResW.mono prog hB.1.1 (DestResW.weaken prog (Nat.le_refl _)
+              (fun m ws hq => ⟨hq.1, hq.2.sub fun j e h' => by rw [ho]; exact (outP_mergeO h').2 o ho⟩) this))
+            simp only [cval, pval, L.Cmp.eval, htagv htag, word, beq_eq_false_iff_ne, ne_eq]
+            intro heq
+            have h1 := congrArg UInt64.toNat heq
+            simp only [UInt64.toNat_ofNat'] at h1
+            rw [Nat.mod_eq_of_lt (by simp at hi; omega), Nat.mod_eq_of_lt (by simp at hi; omega)] at h1
+            omega
+        · rename_i htag
+          simp only [Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl, rfl⟩ := h
+          refine ⟨hB.1, fun k hk xs₀ env v hv => ?_⟩
+          cases k with
+          | zero =>
+            simp only [SBranches.execU, Alts.getV] at hv
+            have hv' : b.execU ((Env.ofHList Δ xs₀).append env) = some v := by
+              rw [← Fn.apply_curry (Tys.denote (W₀.instW R C).env Δ)
+                (fun fields => b.execU ((Env.ofHList Δ fields).append env)) xs₀]
+              exact hv
+            obtain ⟨Nb, hbr⟩ := hbranch xs₀ env v hv'
+            exact ⟨Nb, fun fr s₀ hc hown hfree _ hlen hpl hcf => hbr fr s₀ hc hown hfree hlen hpl hcf⟩
+          | succ k =>
+            have := htg (by simpa using htag)
+            simp at this hk
+            omega
 
 include hplat hW hal in
 /-- The statement theorem: the statements compiled from a statement of the IR (its callees
@@ -2493,10 +3340,12 @@ theorem stmt_correct (hdiv : DivOK prog) {st : St N} (hres : st.resolve = subst 
     (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout}
     (hd : DestOK ctx st l d) {Γ : List (Ty N)} {τ : Ty N} (hdp : ∀ ls, d = .locals ls → τ.value.plain)
     {lv : Nat → Prop} (s : Stmt N F G (W₀.instW R C).env Γ τ) (hlv : ∀ i ∈ s.fvs, lv i) (hstd : s.std)
-    (hcal : s.callees W₀ R C prog) (ss : List L.Stmt) (st' : St N) (h : stmt st ctx [] d s = .ok (ss, st'))
+    (hcal : s.callees W₀ R C prog) (ss : List L.Stmt) (st' : St N) (out : Out)
+    (h : stmt st ctx [] d s = .ok (ss, st', out))
     (hl : layout st.resolve τ.value = .ok l) : StmtRes W₀ R C prog st ctx lv d ss st' l s.execU :=
   StmtRes.mono_lv W₀ R C prog (((stmt_correct_aux W₀ R C prog hW hal hplat hdiv (sizeOf s)).1 st hres hresC ctx hctxb
-    [] d l hd s (Nat.le_refl _) hdp hstd hcal ss st' h hl).toRes W₀ R C prog hW) hlv
+    [] d l hd s (Nat.le_refl _) hdp hstd hcal ss st' out h hl).toRes W₀ R C prog hW) hlv
+
 
 end
 

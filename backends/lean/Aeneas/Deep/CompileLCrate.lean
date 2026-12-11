@@ -123,7 +123,7 @@ theorem fn_correct (hdiv : DivOK prog) {Γ : List (Ty N)} {τ : Ty N}
     split at hfn
     · cases hfn
     · rename_i r hb
-      obtain ⟨body, st⟩ := r
+      obtain ⟨body, st, out⟩ := r
       simp only [Pure.pure, Except.pure] at hfn
       cases hfn
       obtain ⟨hpΓ, ls, hls', rfl, rfl⟩ := paramCtx_ok R C Γ ctx np hpc
@@ -132,7 +132,7 @@ theorem fn_correct (hdiv : DivOK prog) {Γ : List (Ty N)} {τ : Ty N}
       have hl' : layout st₀.resolve (Ty.result τ).value = .ok l := hl
       have hS := stmt_correct W₀ R C prog hW hal hplat hdiv (st := st₀) rfl rfl (fieldLocals_range_below _ _ _)
         (d := .ret) (l := l) trivial (fun _ h => by cases h) (lv := fun _ => True) s (fun _ _ => trivial)
-        hstd hcal body st
+        hstd hcal body st out
         hb hl'
       have hv' : s.execU xs = some v :=
         Stmt.execU_of_exec_ok s xs v (by rw [compile_correct e s hc xs]; exact (ofResult_eq_some _ _).mp hv)

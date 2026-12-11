@@ -210,22 +210,6 @@ theorem elem_slice_avoid {m : L.Mem} {le : Layout} {len off : Nat} {fr : Nat →
   refine elemsFp_elem (fun a ha hf => hav a ha ?_) i hi
   rw [fpW_slice_two _ _ _ _ hlen, toNat_ofNat_lt hoff]; exact hf
 
-mutual
-  /-- A layout without containers -/
-  def noBlockL : Layout → Bool
-    | .word | .limbs _ => true
-    | .tuple ls => noBlockLs ls
-    | .adt _ vs => noBlockLss vs
-    | .cf a b => noBlockL a && noBlockL b
-    | _ => false
-  def noBlockLs : List Layout → Bool
-    | [] => true
-    | l :: ls => noBlockL l && noBlockLs ls
-  def noBlockLss : List (List Layout) → Bool
-    | [] => true
-    | ls :: vs => noBlockLs ls && noBlockLss vs
-end
-
 theorem noBlockss_getD : ∀ (vs : List (List Layout)), noBlockLss vs = true → ∀ v,
     noBlockLs (vs.getD v []) = true
   | [], _, _ => rfl
@@ -1009,6 +993,976 @@ theorem CtxRel.repF {W : WEnv N} {resolve : Ty N → Ty N} {ctx : Ctx} {lv fr : 
   obtain ⟨ls, hls, hr⟩ := h.vars τ v l hv hl
   exact ⟨ls, hls, hr, fun hpl => h.fp τ v l hv hl hpl ls hls⟩
 
+end
+
+/-! ## Owned blocks and residual footprints (phase L.5d G3.2)
+
+A value may own some of its blocks: those at the *positions* (the indices of its words) an
+ownership predicate `P` holds of (`P j e`: the block of `e` words whose offset is word `j`
+is owned). A position is an *active block start* (`ownAt`) when the layout there is a
+container's block, in the variants the tags select (a `ControlFlow`, an ADT): its word is
+the offset of a block of the layout's extent. The *owned blocks* (`ownW`) are the blocks at
+the owned active block starts; the *residual footprint* (`fpWO`) is the footprint without
+them, the footprints of their elements kept. The footprint is the union of both
+(`fpW_split`); the owned blocks do not read the memory. -/
+
+mutual
+  /-- The residual footprint: the footprint without the owned blocks (the positions `P`
+  holds of), their elements kept -/
+  def fpWO (m : L.Mem) : Layout → List L.Word → (Nat → Nat → Prop) → Nat → Prop
+    | .word, _, _, _ => False
+    | .limbs _, _, _, _ => False
+    | .tuple ls, ws, P, a => fpWOs m ls ws P a
+    | .cf la lb, ws, P, a => (ws.headD 0 = 0 ∧ fpWO m la ((ws.drop 1).take la.size) (fun j => P (1 + j)) a) ∨
+        (ws.headD 0 = 1 ∧ fpWO m lb (ws.drop (1 + la.size)) (fun j => P (1 + la.size + j)) a)
+    | .adt tagged vs, ws, P, a => ∃ v, v < vs.length ∧ (if tagged then ws.headD 0 = UInt64.ofNat v else v = 0) ∧
+        fpWOs m (vs.getD v []) (ws.drop ((if tagged then 1 else 0) + Layout.sizess (vs.take v)))
+          (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a
+    | .block le n, ws, P, a => (¬ P 0 (n * le.size) ∧ blockAt (ws.headD 0).toNat (n * le.size) a) ∨
+        ∃ i, i < n ∧ fpW m le (heapWords m ((ws.headD 0).toNat + i * le.size) le.size) a
+    | .slice le, ws, _, a => fpW m (.slice le) ws a
+    | .iter le, ws, _, a => fpW m (.iter le) ws a
+    | .setter lc, ws, P, a => fpWO m lc ws.dropLast P a
+    | .back lb, ws, P, a => fpWO m lb ws P a
+  termination_by l _ _ _ => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  /-- The residual footprints of the components laid out in sequence -/
+  def fpWOs (m : L.Mem) : List Layout → List L.Word → (Nat → Nat → Prop) → Nat → Prop
+    | [], _, _, _ => False
+    | l :: ls, ws, P, a => fpWO m l (ws.take l.size) P a ∨ fpWOs m ls (ws.drop l.size) (fun j => P (l.size + j)) a
+  termination_by ls _ _ _ => sizeOf ls
+end
+
+mutual
+  /-- The owned blocks: the blocks at the active block starts `P` holds of -/
+  def ownW : Layout → List L.Word → (Nat → Nat → Prop) → Nat → Prop
+    | .word, _, _, _ => False
+    | .limbs _, _, _, _ => False
+    | .tuple ls, ws, P, a => ownWs ls ws P a
+    | .cf la lb, ws, P, a => (ws.headD 0 = 0 ∧ ownW la ((ws.drop 1).take la.size) (fun j => P (1 + j)) a) ∨
+        (ws.headD 0 = 1 ∧ ownW lb (ws.drop (1 + la.size)) (fun j => P (1 + la.size + j)) a)
+    | .adt tagged vs, ws, P, a => ∃ v, v < vs.length ∧ (if tagged then ws.headD 0 = UInt64.ofNat v else v = 0) ∧
+        ownWs (vs.getD v []) (ws.drop ((if tagged then 1 else 0) + Layout.sizess (vs.take v)))
+          (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a
+    | .block le n, ws, P, a => P 0 (n * le.size) ∧ blockAt (ws.headD 0).toNat (n * le.size) a
+    | .slice _, _, _, _ => False
+    | .iter _, _, _, _ => False
+    | .setter lc, ws, P, a => ownW lc ws.dropLast P a
+    | .back lb, ws, P, a => ownW lb ws P a
+  termination_by l _ _ _ => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  /-- The owned blocks of the components laid out in sequence -/
+  def ownWs : List Layout → List L.Word → (Nat → Nat → Prop) → Nat → Prop
+    | [], _, _, _ => False
+    | l :: ls, ws, P, a => ownW l (ws.take l.size) P a ∨ ownWs ls (ws.drop l.size) (fun j => P (l.size + j)) a
+  termination_by ls _ _ _ => sizeOf ls
+end
+
+mutual
+  /-- Position `j` is an active block start of `e` words: the layout there is a block of
+  `e` words, in the variants the tags select -/
+  def ownAt : Layout → List L.Word → Nat → Nat → Prop
+    | .word, _, _, _ => False
+    | .limbs _, _, _, _ => False
+    | .tuple ls, ws, j, e => ownAts ls ws j e
+    | .cf la lb, ws, j, e => (ws.headD 0 = 0 ∧ ∃ i, j = 1 + i ∧ ownAt la ((ws.drop 1).take la.size) i e) ∨
+        (ws.headD 0 = 1 ∧ ∃ i, j = 1 + la.size + i ∧ ownAt lb (ws.drop (1 + la.size)) i e)
+    | .adt tagged vs, ws, j, e => ∃ v, v < vs.length ∧ (if tagged then ws.headD 0 = UInt64.ofNat v else v = 0) ∧
+        ∃ i, j = (if tagged then 1 else 0) + Layout.sizess (vs.take v) + i ∧
+          ownAts (vs.getD v []) (ws.drop ((if tagged then 1 else 0) + Layout.sizess (vs.take v))) i e
+    | .block le n, _, j, e => j = 0 ∧ e = n * le.size
+    | .slice _, _, _, _ => False
+    | .iter _, _, _, _ => False
+    | .setter lc, ws, j, e => ownAt lc ws.dropLast j e
+    | .back lb, ws, j, e => ownAt lb ws j e
+  termination_by l _ _ _ => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  /-- The active block starts of the components laid out in sequence -/
+  def ownAts : List Layout → List L.Word → Nat → Nat → Prop
+    | [], _, _, _ => False
+    | l :: ls, ws, j, e => ownAt l (ws.take l.size) j e ∨ ∃ i, j = l.size + i ∧ ownAts ls (ws.drop l.size) i e
+  termination_by ls _ _ _ => sizeOf ls
+end
+
+section
+variable (m : L.Mem) (ws : List L.Word) (P : Nat → Nat → Prop) (a : Nat)
+
+theorem fpWO_word : fpWO m .word ws P a = False := by rw [fpWO]
+theorem fpWO_limbs (n : Nat) : fpWO m (.limbs n) ws P a = False := by rw [fpWO]
+theorem fpWO_tuple (ls : List Layout) : fpWO m (.tuple ls) ws P a = fpWOs m ls ws P a := by rw [fpWO]
+theorem fpWO_cf (la lb : Layout) : fpWO m (.cf la lb) ws P a =
+    ((ws.headD 0 = 0 ∧ fpWO m la ((ws.drop 1).take la.size) (fun j => P (1 + j)) a) ∨
+      (ws.headD 0 = 1 ∧ fpWO m lb (ws.drop (1 + la.size)) (fun j => P (1 + la.size + j)) a)) := by rw [fpWO]
+theorem fpWO_adt (tagged : Bool) (vs : List (List Layout)) : fpWO m (.adt tagged vs) ws P a =
+    ∃ v, v < vs.length ∧ (if tagged then ws.headD 0 = UInt64.ofNat v else v = 0) ∧
+      fpWOs m (vs.getD v []) (ws.drop ((if tagged then 1 else 0) + Layout.sizess (vs.take v)))
+        (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a := by rw [fpWO]
+theorem fpWO_block (le : Layout) (n : Nat) : fpWO m (.block le n) ws P a =
+    ((¬ P 0 (n * le.size) ∧ blockAt (ws.headD 0).toNat (n * le.size) a) ∨
+      ∃ i, i < n ∧ fpW m le (heapWords m ((ws.headD 0).toNat + i * le.size) le.size) a) := by rw [fpWO]
+theorem fpWO_slice (le : Layout) : fpWO m (.slice le) ws P a = fpW m (.slice le) ws a := by rw [fpWO]
+theorem fpWO_iter (le : Layout) : fpWO m (.iter le) ws P a = fpW m (.iter le) ws a := by rw [fpWO]
+theorem fpWO_setter (lc : Layout) : fpWO m (.setter lc) ws P a = fpWO m lc ws.dropLast P a := by rw [fpWO]
+theorem fpWO_back (lb : Layout) : fpWO m (.back lb) ws P a = fpWO m lb ws P a := by rw [fpWO]
+theorem fpWOs_nil : fpWOs m [] ws P a = False := by rw [fpWOs]
+theorem fpWOs_cons (l : Layout) (ls : List Layout) : fpWOs m (l :: ls) ws P a =
+    (fpWO m l (ws.take l.size) P a ∨ fpWOs m ls (ws.drop l.size) (fun j => P (l.size + j)) a) := by rw [fpWOs]
+
+theorem ownW_word : ownW .word ws P a = False := by rw [ownW]
+theorem ownW_limbs (n : Nat) : ownW (.limbs n) ws P a = False := by rw [ownW]
+theorem ownW_tuple (ls : List Layout) : ownW (.tuple ls) ws P a = ownWs ls ws P a := by rw [ownW]
+theorem ownW_cf (la lb : Layout) : ownW (.cf la lb) ws P a =
+    ((ws.headD 0 = 0 ∧ ownW la ((ws.drop 1).take la.size) (fun j => P (1 + j)) a) ∨
+      (ws.headD 0 = 1 ∧ ownW lb (ws.drop (1 + la.size)) (fun j => P (1 + la.size + j)) a)) := by rw [ownW]
+theorem ownW_adt (tagged : Bool) (vs : List (List Layout)) : ownW (.adt tagged vs) ws P a =
+    ∃ v, v < vs.length ∧ (if tagged then ws.headD 0 = UInt64.ofNat v else v = 0) ∧
+      ownWs (vs.getD v []) (ws.drop ((if tagged then 1 else 0) + Layout.sizess (vs.take v)))
+        (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a := by rw [ownW]
+theorem ownW_block (le : Layout) (n : Nat) : ownW (.block le n) ws P a =
+    (P 0 (n * le.size) ∧ blockAt (ws.headD 0).toNat (n * le.size) a) := by rw [ownW]
+theorem ownW_slice (le : Layout) : ownW (.slice le) ws P a = False := by rw [ownW]
+theorem ownW_iter (le : Layout) : ownW (.iter le) ws P a = False := by rw [ownW]
+theorem ownW_setter (lc : Layout) : ownW (.setter lc) ws P a = ownW lc ws.dropLast P a := by rw [ownW]
+theorem ownW_back (lb : Layout) : ownW (.back lb) ws P a = ownW lb ws P a := by rw [ownW]
+theorem ownWs_nil : ownWs [] ws P a = False := by rw [ownWs]
+theorem ownWs_cons (l : Layout) (ls : List Layout) : ownWs (l :: ls) ws P a =
+    (ownW l (ws.take l.size) P a ∨ ownWs ls (ws.drop l.size) (fun j => P (l.size + j)) a) := by rw [ownWs]
+
+end
+
+section
+variable (ws : List L.Word) (j e : Nat)
+
+theorem ownAt_word : ownAt .word ws j e = False := by rw [ownAt]
+theorem ownAt_limbs (n : Nat) : ownAt (.limbs n) ws j e = False := by rw [ownAt]
+theorem ownAt_tuple (ls : List Layout) : ownAt (.tuple ls) ws j e = ownAts ls ws j e := by rw [ownAt]
+theorem ownAt_cf (la lb : Layout) : ownAt (.cf la lb) ws j e =
+    ((ws.headD 0 = 0 ∧ ∃ i, j = 1 + i ∧ ownAt la ((ws.drop 1).take la.size) i e) ∨
+      (ws.headD 0 = 1 ∧ ∃ i, j = 1 + la.size + i ∧ ownAt lb (ws.drop (1 + la.size)) i e)) := by rw [ownAt]
+theorem ownAt_adt (tagged : Bool) (vs : List (List Layout)) : ownAt (.adt tagged vs) ws j e =
+    ∃ v, v < vs.length ∧ (if tagged then ws.headD 0 = UInt64.ofNat v else v = 0) ∧
+      ∃ i, j = (if tagged then 1 else 0) + Layout.sizess (vs.take v) + i ∧
+        ownAts (vs.getD v []) (ws.drop ((if tagged then 1 else 0) + Layout.sizess (vs.take v))) i e := by rw [ownAt]
+theorem ownAt_block (le : Layout) (n : Nat) : ownAt (.block le n) ws j e = (j = 0 ∧ e = n * le.size) := by rw [ownAt]
+theorem ownAt_slice (le : Layout) : ownAt (.slice le) ws j e = False := by rw [ownAt]
+theorem ownAt_iter (le : Layout) : ownAt (.iter le) ws j e = False := by rw [ownAt]
+theorem ownAt_setter (lc : Layout) : ownAt (.setter lc) ws j e = ownAt lc ws.dropLast j e := by rw [ownAt]
+theorem ownAt_back (lb : Layout) : ownAt (.back lb) ws j e = ownAt lb ws j e := by rw [ownAt]
+theorem ownAts_nil : ownAts [] ws j e = False := by rw [ownAts]
+theorem ownAts_cons (l : Layout) (ls : List Layout) : ownAts (l :: ls) ws j e =
+    (ownAt l (ws.take l.size) j e ∨ ∃ i, j = l.size + i ∧ ownAts ls (ws.drop l.size) i e) := by rw [ownAts]
+
+end
+
+mutual
+  /-- The footprint: the residual footprint and the owned blocks -/
+  theorem fpW_split (m : L.Mem) : ∀ (l : Layout) (ws : List L.Word) (P : Nat → Nat → Prop) (a : Nat),
+      fpW m l ws a ↔ fpWO m l ws P a ∨ ownW l ws P a
+    | .word, ws, P, a => by rw [fpW_word, fpWO_word, ownW_word]; simp
+    | .limbs n, ws, P, a => by rw [fpW_limbs, fpWO_limbs, ownW_limbs]; simp
+    | .tuple ls, ws, P, a => by rw [fpW_tuple, fpWO_tuple, ownW_tuple]; exact fpWs_split m ls ws P a
+    | .cf la lb, ws, P, a => by
+      rw [fpW_cf, fpWO_cf, ownW_cf, fpW_split m la _ (fun j => P (1 + j)) a,
+        fpW_split m lb _ (fun j => P (1 + la.size + j)) a]
+      constructor
+      · rintro (⟨h0, h | h⟩ | ⟨h1, h | h⟩)
+        · exact Or.inl (Or.inl ⟨h0, h⟩)
+        · exact Or.inr (Or.inl ⟨h0, h⟩)
+        · exact Or.inl (Or.inr ⟨h1, h⟩)
+        · exact Or.inr (Or.inr ⟨h1, h⟩)
+      · rintro ((⟨h0, h⟩ | ⟨h1, h⟩) | (⟨h0, h⟩ | ⟨h1, h⟩))
+        · exact Or.inl ⟨h0, Or.inl h⟩
+        · exact Or.inr ⟨h1, Or.inl h⟩
+        · exact Or.inl ⟨h0, Or.inr h⟩
+        · exact Or.inr ⟨h1, Or.inr h⟩
+    | .adt tagged vs, ws, P, a => by
+      rw [fpW_adt, fpWO_adt, ownW_adt]
+      constructor
+      · rintro ⟨v, hv, ht, hf⟩
+        rcases (fpWs_split m (vs.getD v []) _
+          (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a).mp hf with h | h
+        · exact Or.inl ⟨v, hv, ht, h⟩
+        · exact Or.inr ⟨v, hv, ht, h⟩
+      · rintro (⟨v, hv, ht, h⟩ | ⟨v, hv, ht, h⟩)
+        · exact ⟨v, hv, ht, (fpWs_split m (vs.getD v []) _
+            (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a).mpr (Or.inl h)⟩
+        · exact ⟨v, hv, ht, (fpWs_split m (vs.getD v []) _
+            (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a).mpr (Or.inr h)⟩
+    | .block le n, ws, P, a => by
+      rw [fpW_block, fpWO_block, ownW_block]
+      by_cases hP : P 0 (n * le.size)
+      · constructor
+        · rintro (hb | he)
+          · exact Or.inr ⟨hP, hb⟩
+          · exact Or.inl (Or.inr he)
+        · rintro ((⟨hn, -⟩ | he) | ⟨-, hb⟩)
+          · exact absurd hP hn
+          · exact Or.inr he
+          · exact Or.inl hb
+      · constructor
+        · rintro (hb | he)
+          · exact Or.inl (Or.inl ⟨hP, hb⟩)
+          · exact Or.inl (Or.inr he)
+        · rintro ((⟨-, hb⟩ | he) | ⟨hp, -⟩)
+          · exact Or.inl hb
+          · exact Or.inr he
+          · exact absurd hp hP
+    | .slice le, ws, P, a => by rw [fpWO_slice, ownW_slice]; simp
+    | .iter le, ws, P, a => by rw [fpWO_iter, ownW_iter]; simp
+    | .setter lc, ws, P, a => by rw [fpW_setter, fpWO_setter, ownW_setter]; exact fpW_split m lc _ P a
+    | .back lb, ws, P, a => by rw [fpW_back, fpWO_back, ownW_back]; exact fpW_split m lb _ P a
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem fpWs_split (m : L.Mem) : ∀ (ls : List Layout) (ws : List L.Word) (P : Nat → Nat → Prop) (a : Nat),
+      fpWs m ls ws a ↔ fpWOs m ls ws P a ∨ ownWs ls ws P a
+    | [], ws, P, a => by rw [fpWs_nil, fpWOs_nil, ownWs_nil]; simp
+    | l :: ls, ws, P, a => by
+      rw [fpWs_cons, fpWOs_cons, ownWs_cons, fpW_split m l _ P a, fpWs_split m ls _ (fun j => P (l.size + j)) a]
+      constructor
+      · rintro ((h | h) | (h | h))
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr (Or.inl h)
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr (Or.inr h)
+      · rintro ((h | h) | (h | h))
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr (Or.inl h)
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr (Or.inr h)
+  termination_by ls => sizeOf ls
+end
+
+/-- The residual footprint is within the footprint -/
+theorem fpWO_fpW {m : L.Mem} {l : Layout} {ws : List L.Word} {P : Nat → Nat → Prop} {a : Nat}
+    (h : fpWO m l ws P a) : fpW m l ws a := (fpW_split m l ws P a).mpr (Or.inl h)
+
+/-- The owned blocks are within the footprint -/
+theorem ownW_fpW (m : L.Mem) {l : Layout} {ws : List L.Word} {P : Nat → Nat → Prop} {a : Nat}
+    (h : ownW l ws P a) : fpW m l ws a := (fpW_split m l ws P a).mpr (Or.inr h)
+
+mutual
+  /-- More ownership, more owned blocks -/
+  theorem ownW_mono {P P' : Nat → Nat → Prop} (hP : ∀ j e, P j e → P' j e) :
+      ∀ (l : Layout) (ws : List L.Word) (a : Nat), ownW l ws P a → ownW l ws P' a
+    | .word, ws, a, h => by rw [ownW_word] at h; exact h.elim
+    | .limbs n, ws, a, h => by rw [ownW_limbs] at h; exact h.elim
+    | .tuple ls, ws, a, h => by rw [ownW_tuple] at h ⊢; exact ownWs_mono hP ls ws a h
+    | .cf la lb, ws, a, h => by
+      rw [ownW_cf] at h ⊢
+      rcases h with ⟨h0, h⟩ | ⟨h1, h⟩
+      · exact Or.inl ⟨h0, ownW_mono (fun j e => hP (1 + j) e) la _ a h⟩
+      · exact Or.inr ⟨h1, ownW_mono (fun j e => hP (1 + la.size + j) e) lb _ a h⟩
+    | .adt tagged vs, ws, a, h => by
+      rw [ownW_adt] at h ⊢
+      obtain ⟨v, hv, ht, h⟩ := h
+      exact ⟨v, hv, ht, ownWs_mono (fun j e => hP ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j) e)
+        (vs.getD v []) _ a h⟩
+    | .block le n, ws, a, h => by rw [ownW_block] at h ⊢; exact ⟨hP _ _ h.1, h.2⟩
+    | .slice le, ws, a, h => by rw [ownW_slice] at h; exact h.elim
+    | .iter le, ws, a, h => by rw [ownW_iter] at h; exact h.elim
+    | .setter lc, ws, a, h => by rw [ownW_setter] at h ⊢; exact ownW_mono hP lc _ a h
+    | .back lb, ws, a, h => by rw [ownW_back] at h ⊢; exact ownW_mono hP lb _ a h
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem ownWs_mono {P P' : Nat → Nat → Prop} (hP : ∀ j e, P j e → P' j e) :
+      ∀ (ls : List Layout) (ws : List L.Word) (a : Nat), ownWs ls ws P a → ownWs ls ws P' a
+    | [], ws, a, h => by rw [ownWs_nil] at h; exact h.elim
+    | l :: ls, ws, a, h => by
+      rw [ownWs_cons] at h ⊢
+      rcases h with h | h
+      · exact Or.inl (ownW_mono hP l _ a h)
+      · exact Or.inr (ownWs_mono (fun j e => hP (l.size + j) e) ls _ a h)
+  termination_by ls => sizeOf ls
+end
+
+mutual
+  /-- Less ownership: the residual footprint grows by the blocks no longer owned -/
+  theorem fpWO_mono (m : L.Mem) {P P' : Nat → Nat → Prop} :
+      ∀ (l : Layout) (ws : List L.Word) (a : Nat), fpWO m l ws P a →
+        fpWO m l ws P' a ∨ ownW l ws (fun j e => P' j e ∧ ¬ P j e) a
+    | .word, ws, a, h => by rw [fpWO_word] at h; exact h.elim
+    | .limbs n, ws, a, h => by rw [fpWO_limbs] at h; exact h.elim
+    | .tuple ls, ws, a, h => by
+      rw [fpWO_tuple] at h; rw [fpWO_tuple, ownW_tuple]; exact fpWOs_mono m ls ws a h
+    | .cf la lb, ws, a, h => by
+      rw [fpWO_cf] at h; rw [fpWO_cf, ownW_cf]
+      rcases h with ⟨h0, h⟩ | ⟨h1, h⟩
+      · rcases fpWO_mono m (P := fun j => P (1 + j)) (P' := fun j => P' (1 + j)) la _ a h with h | h
+        · exact Or.inl (Or.inl ⟨h0, h⟩)
+        · exact Or.inr (Or.inl ⟨h0, h⟩)
+      · rcases fpWO_mono m (P := fun j => P (1 + la.size + j)) (P' := fun j => P' (1 + la.size + j)) lb _ a h
+          with h | h
+        · exact Or.inl (Or.inr ⟨h1, h⟩)
+        · exact Or.inr (Or.inr ⟨h1, h⟩)
+    | .adt tagged vs, ws, a, h => by
+      rw [fpWO_adt] at h; rw [fpWO_adt, ownW_adt]
+      obtain ⟨v, hv, ht, h⟩ := h
+      rcases fpWOs_mono m (P := fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j))
+        (P' := fun j => P' ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) (vs.getD v []) _ a h with h | h
+      · exact Or.inl ⟨v, hv, ht, h⟩
+      · exact Or.inr ⟨v, hv, ht, h⟩
+    | .block le n, ws, a, h => by
+      rw [fpWO_block] at h; rw [fpWO_block, ownW_block]
+      rcases h with ⟨hn, hb⟩ | he
+      · by_cases hP' : P' 0 (n * le.size)
+        · exact Or.inr ⟨⟨hP', hn⟩, hb⟩
+        · exact Or.inl (Or.inl ⟨hP', hb⟩)
+      · exact Or.inl (Or.inr he)
+    | .slice le, ws, a, h => by rw [fpWO_slice] at h; rw [fpWO_slice]; exact Or.inl h
+    | .iter le, ws, a, h => by rw [fpWO_iter] at h; rw [fpWO_iter]; exact Or.inl h
+    | .setter lc, ws, a, h => by
+      rw [fpWO_setter] at h; rw [fpWO_setter, ownW_setter]; exact fpWO_mono m lc _ a h
+    | .back lb, ws, a, h => by
+      rw [fpWO_back] at h; rw [fpWO_back, ownW_back]; exact fpWO_mono m lb _ a h
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem fpWOs_mono (m : L.Mem) {P P' : Nat → Nat → Prop} :
+      ∀ (ls : List Layout) (ws : List L.Word) (a : Nat), fpWOs m ls ws P a →
+        fpWOs m ls ws P' a ∨ ownWs ls ws (fun j e => P' j e ∧ ¬ P j e) a
+    | [], ws, a, h => by rw [fpWOs_nil] at h; exact h.elim
+    | l :: ls, ws, a, h => by
+      rw [fpWOs_cons] at h; rw [fpWOs_cons, ownWs_cons]
+      rcases h with h | h
+      · rcases fpWO_mono m l _ a h with h | h
+        · exact Or.inl (Or.inl h)
+        · exact Or.inr (Or.inl h)
+      · rcases fpWOs_mono m (P := fun j => P (l.size + j)) (P' := fun j => P' (l.size + j)) ls _ a h with h | h
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr (Or.inr h)
+  termination_by ls => sizeOf ls
+end
+
+mutual
+  /-- No owned position, no owned block -/
+  theorem ownW_none {P : Nat → Nat → Prop} (hP : ∀ j e, ¬ P j e) :
+      ∀ (l : Layout) (ws : List L.Word) (a : Nat), ¬ ownW l ws P a
+    | .word, ws, a, h => by rw [ownW_word] at h; exact h
+    | .limbs n, ws, a, h => by rw [ownW_limbs] at h; exact h
+    | .tuple ls, ws, a, h => by rw [ownW_tuple] at h; exact ownWs_none hP ls ws a h
+    | .cf la lb, ws, a, h => by
+      rw [ownW_cf] at h
+      rcases h with ⟨-, h⟩ | ⟨-, h⟩
+      · exact ownW_none (fun j e => hP (1 + j) e) la _ a h
+      · exact ownW_none (fun j e => hP (1 + la.size + j) e) lb _ a h
+    | .adt tagged vs, ws, a, h => by
+      rw [ownW_adt] at h
+      obtain ⟨v, -, -, h⟩ := h
+      exact ownWs_none (fun j e => hP ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j) e)
+        (vs.getD v []) _ a h
+    | .block le n, ws, a, h => by rw [ownW_block] at h; exact hP _ _ h.1
+    | .slice le, ws, a, h => by rw [ownW_slice] at h; exact h
+    | .iter le, ws, a, h => by rw [ownW_iter] at h; exact h
+    | .setter lc, ws, a, h => by rw [ownW_setter] at h; exact ownW_none hP lc _ a h
+    | .back lb, ws, a, h => by rw [ownW_back] at h; exact ownW_none hP lb _ a h
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem ownWs_none {P : Nat → Nat → Prop} (hP : ∀ j e, ¬ P j e) :
+      ∀ (ls : List Layout) (ws : List L.Word) (a : Nat), ¬ ownWs ls ws P a
+    | [], ws, a, h => by rw [ownWs_nil] at h; exact h
+    | l :: ls, ws, a, h => by
+      rw [ownWs_cons] at h
+      rcases h with h | h
+      · exact ownW_none hP l _ a h
+      · exact ownWs_none (fun j e => hP (l.size + j) e) ls _ a h
+  termination_by ls => sizeOf ls
+end
+
+/-- More ownership, a smaller residual footprint -/
+theorem fpWO_anti (m : L.Mem) {P P' : Nat → Nat → Prop} (hP : ∀ j e, P j e → P' j e) {l : Layout}
+    {ws : List L.Word} {a : Nat} (h : fpWO m l ws P' a) : fpWO m l ws P a :=
+  (fpWO_mono m (P' := P) l ws a h).resolve_right (ownW_none (fun j e ⟨hp, hn⟩ => hn (hP j e hp)) l ws a)
+
+/-- Without ownership, the residual footprint is the footprint -/
+theorem fpWO_none (m : L.Mem) {P : Nat → Nat → Prop} (hP : ∀ j e, ¬ P j e) (l : Layout) (ws : List L.Word)
+    (a : Nat) : fpWO m l ws P a ↔ fpW m l ws a :=
+  ⟨fpWO_fpW, fun h => ((fpW_split m l ws P a).mp h).resolve_right (ownW_none hP l ws a)⟩
+
+theorem getD_take_lt {ws : List L.Word} {k j : Nat} (h : j < k) : (ws.take k).getD j 0 = ws.getD j 0 := by
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_take, h, ↓reduceIte]
+
+theorem getD_drop' (ws : List L.Word) (k j : Nat) : (ws.drop k).getD j 0 = ws.getD (k + j) 0 := by
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_drop]
+
+theorem getD_dropLast_lt {ws : List L.Word} {j : Nat} (h : j + 1 < ws.length) :
+    ws.dropLast.getD j 0 = ws.getD j 0 := by
+  simp only [List.getD_eq_getElem?_getD]
+  rw [List.getElem?_dropLast]
+  simp only [show j < ws.length - 1 by omega, ↓reduceIte]
+
+theorem getD_zero_headD (ws : List L.Word) : ws.getD 0 0 = ws.headD 0 := by cases ws <;> rfl
+
+/-- The fields of a variant within the words of the variants -/
+theorem sizess_take_add_le (vs : List (List Layout)) (v : Nat) (hv : v < vs.length) :
+    Layout.sizess (vs.take v) + Layout.sizes (vs.getD v []) ≤ Layout.sizess vs := by
+  have := sizess_split vs v hv
+  rw [List.getD_eq_getElem vs [] hv]
+  omega
+
+mutual
+  /-- An active block start is a position of the layout -/
+  theorem ownAt_lt : ∀ (l : Layout) (ws : List L.Word) (j e : Nat), ownAt l ws j e → j < l.size
+    | .word, _, _, _, h => by rw [ownAt_word] at h; exact h.elim
+    | .limbs _, _, _, _, h => by rw [ownAt_limbs] at h; exact h.elim
+    | .tuple ls, ws, j, e, h => by
+      rw [ownAt_tuple] at h; have := ownAts_lt ls ws j e h; simp only [Layout.size]; exact this
+    | .cf la lb, ws, j, e, h => by
+      rw [ownAt_cf] at h
+      simp only [Layout.size]
+      rcases h with ⟨-, i, rfl, h⟩ | ⟨-, i, rfl, h⟩
+      · have := ownAt_lt la _ i e h; omega
+      · have := ownAt_lt lb _ i e h; omega
+    | .adt tagged vs, ws, j, e, h => by
+      rw [ownAt_adt] at h
+      obtain ⟨v, hv, -, i, rfl, h⟩ := h
+      have h1 := ownAts_lt (vs.getD v []) _ i e h
+      have h2 := sizess_take_add_le vs v hv
+      simp only [Layout.size]
+      omega
+    | .block le n, _, j, e, h => by rw [ownAt_block] at h; simp [Layout.size, h.1]
+    | .slice _, _, _, _, h => by rw [ownAt_slice] at h; exact h.elim
+    | .iter _, _, _, _, h => by rw [ownAt_iter] at h; exact h.elim
+    | .setter lc, ws, j, e, h => by
+      rw [ownAt_setter] at h; have := ownAt_lt lc _ j e h; simp only [Layout.size]; omega
+    | .back lb, ws, j, e, h => by rw [ownAt_back] at h; have := ownAt_lt lb _ j e h; simpa [Layout.size] using this
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem ownAts_lt : ∀ (ls : List Layout) (ws : List L.Word) (j e : Nat), ownAts ls ws j e → j < Layout.sizes ls
+    | [], _, _, _, h => by rw [ownAts_nil] at h; exact h.elim
+    | l :: ls, ws, j, e, h => by
+      rw [ownAts_cons] at h
+      simp only [Layout.sizes]
+      rcases h with h | ⟨i, rfl, h⟩
+      · have := ownAt_lt l _ j e h; omega
+      · have := ownAts_lt ls _ i e h; omega
+  termination_by ls => sizeOf ls
+end
+
+mutual
+  /-- The owned blocks, by position: the blocks at the owned active block starts -/
+  theorem ownW_iff : ∀ (l : Layout) (ws : List L.Word) (P : Nat → Nat → Prop) (a : Nat), l.size ≤ ws.length →
+      (ownW l ws P a ↔ ∃ j e, P j e ∧ ownAt l ws j e ∧ blockAt (ws.getD j 0).toNat e a)
+    | .word, ws, P, a, _ => by rw [ownW_word]; simp [ownAt_word]
+    | .limbs n, ws, P, a, _ => by rw [ownW_limbs]; simp [ownAt_limbs]
+    | .tuple ls, ws, P, a, hlen => by
+      rw [ownW_tuple]; simp only [ownAt_tuple]; exact ownWs_iff ls ws P a (by simpa [Layout.size] using hlen)
+    | .cf la lb, ws, P, a, hlen => by
+      simp only [Layout.size] at hlen
+      rw [ownW_cf, ownW_iff la _ _ a (by simp; omega), ownW_iff lb _ _ a (by simp; omega)]
+      simp only [ownAt_cf]
+      constructor
+      · rintro (⟨h0, i, e, hp, ha, hb⟩ | ⟨h1, i, e, hp, ha, hb⟩)
+        · have hi := ownAt_lt la _ i e ha
+          refine ⟨1 + i, e, hp, Or.inl ⟨h0, i, rfl, ha⟩, ?_⟩
+          rw [getD_take_lt hi, getD_drop'] at hb; exact hb
+        · refine ⟨1 + la.size + i, e, hp, Or.inr ⟨h1, i, rfl, ha⟩, ?_⟩
+          rw [getD_drop'] at hb; exact hb
+      · rintro ⟨j, e, hp, (⟨h0, i, rfl, ha⟩ | ⟨h1, i, rfl, ha⟩), hb⟩
+        · have hi := ownAt_lt la _ i e ha
+          refine Or.inl ⟨h0, i, e, hp, ha, ?_⟩
+          rw [getD_take_lt hi, getD_drop']; exact hb
+        · refine Or.inr ⟨h1, i, e, hp, ha, ?_⟩
+          rw [getD_drop']; exact hb
+    | .adt tagged vs, ws, P, a, hlen => by
+      simp only [Layout.size] at hlen
+      rw [ownW_adt]; simp only [ownAt_adt]
+      constructor
+      · rintro ⟨v, hv, ht, h⟩
+        have h2 := sizess_take_add_le vs v hv
+        rw [ownWs_iff (vs.getD v []) _ _ a (by simp only [List.length_drop]; omega)] at h
+        obtain ⟨i, e, hp, ha, hb⟩ := h
+        exact ⟨_, e, hp, ⟨v, hv, ht, i, rfl, ha⟩, by rw [getD_drop'] at hb; exact hb⟩
+      · rintro ⟨j, e, hp, ⟨v, hv, ht, i, rfl, ha⟩, hb⟩
+        have h2 := sizess_take_add_le vs v hv
+        refine ⟨v, hv, ht, ?_⟩
+        rw [ownWs_iff (vs.getD v []) _ _ a (by simp only [List.length_drop]; omega)]
+        exact ⟨i, e, hp, ha, by rw [getD_drop']; exact hb⟩
+    | .block le n, ws, P, a, _ => by
+      rw [ownW_block]; simp only [ownAt_block]
+      constructor
+      · rintro ⟨hp, hb⟩
+        exact ⟨0, _, hp, ⟨rfl, rfl⟩, by rw [getD_zero_headD]; exact hb⟩
+      · rintro ⟨j, e, hp, ⟨rfl, rfl⟩, hb⟩
+        exact ⟨hp, by rw [← getD_zero_headD]; exact hb⟩
+    | .slice le, ws, P, a, _ => by rw [ownW_slice]; simp [ownAt_slice]
+    | .iter le, ws, P, a, _ => by rw [ownW_iter]; simp [ownAt_iter]
+    | .setter lc, ws, P, a, hlen => by
+      simp only [Layout.size] at hlen
+      rw [ownW_setter, ownW_iff lc _ P a (by simp; omega)]
+      simp only [ownAt_setter]
+      constructor
+      · rintro ⟨j, e, hp, ha, hb⟩
+        have := ownAt_lt lc _ j e ha
+        exact ⟨j, e, hp, ha, by rw [getD_dropLast_lt (by omega)] at hb; exact hb⟩
+      · rintro ⟨j, e, hp, ha, hb⟩
+        have := ownAt_lt lc _ j e ha
+        exact ⟨j, e, hp, ha, by rw [getD_dropLast_lt (by omega)]; exact hb⟩
+    | .back lb, ws, P, a, hlen => by
+      rw [ownW_back, ownW_iff lb ws P a (by simpa [Layout.size] using hlen)]; simp only [ownAt_back]
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem ownWs_iff : ∀ (ls : List Layout) (ws : List L.Word) (P : Nat → Nat → Prop) (a : Nat),
+      Layout.sizes ls ≤ ws.length →
+      (ownWs ls ws P a ↔ ∃ j e, P j e ∧ ownAts ls ws j e ∧ blockAt (ws.getD j 0).toNat e a)
+    | [], ws, P, a, _ => by rw [ownWs_nil]; simp [ownAts_nil]
+    | l :: ls, ws, P, a, hlen => by
+      simp only [Layout.sizes] at hlen
+      rw [ownWs_cons, ownW_iff l _ P a (by simp only [List.length_take]; omega),
+        ownWs_iff ls _ _ a (by simp only [List.length_drop]; omega)]
+      simp only [ownAts_cons]
+      constructor
+      · rintro (⟨j, e, hp, ha, hb⟩ | ⟨i, e, hp, ha, hb⟩)
+        · have hj := ownAt_lt l _ j e ha
+          exact ⟨j, e, hp, Or.inl ha, by rw [getD_take_lt hj] at hb; exact hb⟩
+        · exact ⟨l.size + i, e, hp, Or.inr ⟨i, rfl, ha⟩, by rw [getD_drop'] at hb; exact hb⟩
+      · rintro ⟨j, e, hp, (ha | ⟨i, rfl, ha⟩), hb⟩
+        · have hj := ownAt_lt l _ j e ha
+          exact Or.inl ⟨j, e, hp, ha, by rw [getD_take_lt hj]; exact hb⟩
+        · exact Or.inr ⟨i, e, hp, ha, by rw [getD_drop']; exact hb⟩
+  termination_by ls => sizeOf ls
+end
+
+/-- Pairwise disjoint owned blocks: the blocks at two owned active block starts are
+disjoint -/
+def OwnDisj (l : Layout) (ws : List L.Word) (P : Nat → Nat → Prop) : Prop :=
+  ∀ j e j' e', P j e → P j' e' → j ≠ j' → ownAt l ws j e → ownAt l ws j' e' →
+    ∀ a, blockAt (ws.getD j 0).toNat e a → ¬ blockAt (ws.getD j' 0).toNat e' a
+
+/-- Less ownership keeps the owned blocks disjoint -/
+theorem OwnDisj.mono {l : Layout} {ws : List L.Word} {P P' : Nat → Nat → Prop} (h : OwnDisj l ws P)
+    (hP : ∀ j e, P' j e → P j e) : OwnDisj l ws P' :=
+  fun j e j' e' hp hp' hne ha ha' => h j e j' e' (hP j e hp) (hP j' e' hp') hne ha ha'
+
+/-- The words of an element of a block, in memories which agree on the block -/
+theorem heapWords_agree {m m' : L.Mem} {off n k i : Nat} (hi : i < n)
+    (h : ∀ a, blockAt off (n * k) a → (heap m')[a]? = (heap m)[a]?) :
+    heapWords m' (off + i * k) k = heapWords m (off + i * k) k := by
+  simp only [heapWords]
+  apply List.map_congr_left
+  intro j hj
+  simp only [List.mem_range] at hj
+  have : (i + 1) * k ≤ n * k := Nat.mul_le_mul_right _ hi
+  rw [Nat.succ_mul] at this
+  rw [h (off + i * k + j) ⟨by omega, by omega⟩]
+
+mutual
+  /-- Memories which agree on a footprint give the same footprint -/
+  theorem fpW_agree {m m' : L.Mem} : ∀ (l : Layout) (ws : List L.Word),
+      (∀ a, fpW m l ws a → (heap m')[a]? = (heap m)[a]?) → ∀ a, fpW m' l ws a ↔ fpW m l ws a
+    | .word, ws, _, a => by rw [fpW_word, fpW_word]
+    | .limbs n, ws, _, a => by rw [fpW_limbs, fpW_limbs]
+    | .tuple ls, ws, h, a => by
+      rw [fpW_tuple, fpW_tuple]; exact fpWs_agree ls ws (fun a ha => h a (by rw [fpW_tuple]; exact ha)) a
+    | .cf la lb, ws, h, a => by
+      rw [fpW_cf, fpW_cf]
+      constructor
+      · rintro (⟨h0, hf⟩ | ⟨h1, hf⟩)
+        · exact Or.inl ⟨h0, (fpW_agree la _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inl ⟨h0, ha⟩)) a).mp hf⟩
+        · exact Or.inr ⟨h1, (fpW_agree lb _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inr ⟨h1, ha⟩)) a).mp hf⟩
+      · rintro (⟨h0, hf⟩ | ⟨h1, hf⟩)
+        · exact Or.inl ⟨h0, (fpW_agree la _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inl ⟨h0, ha⟩)) a).mpr hf⟩
+        · exact Or.inr ⟨h1, (fpW_agree lb _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inr ⟨h1, ha⟩)) a).mpr hf⟩
+    | .adt tagged vs, ws, h, a => by
+      rw [fpW_adt, fpW_adt]
+      constructor
+      · rintro ⟨v, hv, ht, hf⟩
+        exact ⟨v, hv, ht, (fpWs_agree (vs.getD v []) _
+          (fun a ha => h a (by rw [fpW_adt]; exact ⟨v, hv, ht, ha⟩)) a).mp hf⟩
+      · rintro ⟨v, hv, ht, hf⟩
+        exact ⟨v, hv, ht, (fpWs_agree (vs.getD v []) _
+          (fun a ha => h a (by rw [fpW_adt]; exact ⟨v, hv, ht, ha⟩)) a).mpr hf⟩
+    | .block le n, ws, h, a => by
+      rw [fpW_block, fpW_block]
+      have hb : ∀ a, blockAt (ws.headD 0).toNat (n * le.size) a → (heap m')[a]? = (heap m)[a]? :=
+        fun a ha => h a (by rw [fpW_block]; exact Or.inl ha)
+      refine or_congr Iff.rfl ⟨fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩, fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩⟩
+      · rw [heapWords_agree hi hb] at hf
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_block]; exact Or.inr ⟨i, hi, ha⟩)) a).mp hf
+      · rw [heapWords_agree hi hb]
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_block]; exact Or.inr ⟨i, hi, ha⟩)) a).mpr hf
+    | .slice le, ws, h, a => by
+      rw [fpW_slice, fpW_slice]
+      have hb : ∀ a, blockAt (ws.headD 0).toNat ((ws.getD 1 0).toNat * le.size) a → (heap m')[a]? = (heap m)[a]? :=
+        fun a ha => h a (by rw [fpW_slice]; exact Or.inl ha)
+      refine or_congr Iff.rfl ⟨fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩, fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩⟩
+      · rw [heapWords_agree hi hb] at hf
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_slice]; exact Or.inr ⟨i, hi, ha⟩)) a).mp hf
+      · rw [heapWords_agree hi hb]
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_slice]; exact Or.inr ⟨i, hi, ha⟩)) a).mpr hf
+    | .iter le, ws, h, a => by
+      rw [fpW_iter, fpW_iter]
+      have hb : ∀ a, blockAt (ws.headD 0).toNat ((ws.getD 1 0).toNat * le.size) a → (heap m')[a]? = (heap m)[a]? :=
+        fun a ha => h a (by rw [fpW_iter]; exact Or.inl ha)
+      refine or_congr Iff.rfl ⟨fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩, fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩⟩
+      · rw [heapWords_agree hi hb] at hf
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_iter]; exact Or.inr ⟨i, hi, ha⟩)) a).mp hf
+      · rw [heapWords_agree hi hb]
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_iter]; exact Or.inr ⟨i, hi, ha⟩)) a).mpr hf
+    | .setter lc, ws, h, a => by
+      rw [fpW_setter, fpW_setter]; exact fpW_agree lc _ (fun a ha => h a (by rw [fpW_setter]; exact ha)) a
+    | .back lb, ws, h, a => by
+      rw [fpW_back, fpW_back]; exact fpW_agree lb _ (fun a ha => h a (by rw [fpW_back]; exact ha)) a
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem fpWs_agree {m m' : L.Mem} : ∀ (ls : List Layout) (ws : List L.Word),
+      (∀ a, fpWs m ls ws a → (heap m')[a]? = (heap m)[a]?) → ∀ a, fpWs m' ls ws a ↔ fpWs m ls ws a
+    | [], ws, _, a => by rw [fpWs_nil, fpWs_nil]
+    | l :: ls, ws, h, a => by
+      rw [fpWs_cons, fpWs_cons, fpW_agree l _ (fun a ha => h a (by rw [fpWs_cons]; exact Or.inl ha)) a,
+        fpWs_agree ls _ (fun a ha => h a (by rw [fpWs_cons]; exact Or.inr ha)) a]
+  termination_by ls => sizeOf ls
+end
+
+mutual
+  /-- Memories which agree on a footprint give the same residual footprint -/
+  theorem fpWO_agree {m m' : L.Mem} : ∀ (l : Layout) (ws : List L.Word) (P : Nat → Nat → Prop),
+      (∀ a, fpW m l ws a → (heap m')[a]? = (heap m)[a]?) → ∀ a, fpWO m' l ws P a ↔ fpWO m l ws P a
+    | .word, ws, P, _, a => by rw [fpWO_word, fpWO_word]
+    | .limbs n, ws, P, _, a => by rw [fpWO_limbs, fpWO_limbs]
+    | .tuple ls, ws, P, h, a => by
+      rw [fpWO_tuple, fpWO_tuple]; exact fpWOs_agree ls ws P (fun a ha => h a (by rw [fpW_tuple]; exact ha)) a
+    | .cf la lb, ws, P, h, a => by
+      rw [fpWO_cf, fpWO_cf]
+      constructor
+      · rintro (⟨h0, hf⟩ | ⟨h1, hf⟩)
+        · exact Or.inl ⟨h0, (fpWO_agree la _ _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inl ⟨h0, ha⟩)) a).mp hf⟩
+        · exact Or.inr ⟨h1, (fpWO_agree lb _ _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inr ⟨h1, ha⟩)) a).mp hf⟩
+      · rintro (⟨h0, hf⟩ | ⟨h1, hf⟩)
+        · exact Or.inl ⟨h0, (fpWO_agree la _ _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inl ⟨h0, ha⟩)) a).mpr hf⟩
+        · exact Or.inr ⟨h1, (fpWO_agree lb _ _ (fun a ha => h a (by rw [fpW_cf]; exact Or.inr ⟨h1, ha⟩)) a).mpr hf⟩
+    | .adt tagged vs, ws, P, h, a => by
+      rw [fpWO_adt, fpWO_adt]
+      constructor
+      · rintro ⟨v, hv, ht, hf⟩
+        exact ⟨v, hv, ht, (fpWOs_agree (vs.getD v []) _ _
+          (fun a ha => h a (by rw [fpW_adt]; exact ⟨v, hv, ht, ha⟩)) a).mp hf⟩
+      · rintro ⟨v, hv, ht, hf⟩
+        exact ⟨v, hv, ht, (fpWOs_agree (vs.getD v []) _ _
+          (fun a ha => h a (by rw [fpW_adt]; exact ⟨v, hv, ht, ha⟩)) a).mpr hf⟩
+    | .block le n, ws, P, h, a => by
+      rw [fpWO_block, fpWO_block]
+      have hb : ∀ a, blockAt (ws.headD 0).toNat (n * le.size) a → (heap m')[a]? = (heap m)[a]? :=
+        fun a ha => h a (by rw [fpW_block]; exact Or.inl ha)
+      refine or_congr Iff.rfl ⟨fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩, fun ⟨i, hi, hf⟩ => ⟨i, hi, ?_⟩⟩
+      · rw [heapWords_agree hi hb] at hf
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_block]; exact Or.inr ⟨i, hi, ha⟩)) a).mp hf
+      · rw [heapWords_agree hi hb]
+        exact (fpW_agree le _ (fun a ha => h a (by rw [fpW_block]; exact Or.inr ⟨i, hi, ha⟩)) a).mpr hf
+    | .slice le, ws, P, h, a => by rw [fpWO_slice, fpWO_slice]; exact fpW_agree _ _ h a
+    | .iter le, ws, P, h, a => by rw [fpWO_iter, fpWO_iter]; exact fpW_agree _ _ h a
+    | .setter lc, ws, P, h, a => by
+      rw [fpWO_setter, fpWO_setter]; exact fpWO_agree lc _ _ (fun a ha => h a (by rw [fpW_setter]; exact ha)) a
+    | .back lb, ws, P, h, a => by
+      rw [fpWO_back, fpWO_back]; exact fpWO_agree lb _ _ (fun a ha => h a (by rw [fpW_back]; exact ha)) a
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem fpWOs_agree {m m' : L.Mem} : ∀ (ls : List Layout) (ws : List L.Word) (P : Nat → Nat → Prop),
+      (∀ a, fpWs m ls ws a → (heap m')[a]? = (heap m)[a]?) → ∀ a, fpWOs m' ls ws P a ↔ fpWOs m ls ws P a
+    | [], ws, P, _, a => by rw [fpWOs_nil, fpWOs_nil]
+    | l :: ls, ws, P, h, a => by
+      rw [fpWOs_cons, fpWOs_cons, fpWO_agree l _ _ (fun a ha => h a (by rw [fpWs_cons]; exact Or.inl ha)) a,
+        fpWOs_agree ls _ _ (fun a ha => h a (by rw [fpWs_cons]; exact Or.inr ha)) a]
+  termination_by ls => sizeOf ls
+end
+
+/-- An extension which writes outside a footprint below the old top keeps the footprint -/
+theorem fpW_extW {D : Nat → Prop} {m m' : L.Mem} (hm : MemExtW D m m') {l : Layout} {ws : List L.Word}
+    (hb : ∀ a, fpW m l ws a → a < top m) (hD : ∀ a, D a → ¬ fpW m l ws a) (a : Nat) :
+    fpW m' l ws a ↔ fpW m l ws a :=
+  fpW_agree l ws (fun a ha => hm.below a (hb a ha) (fun hd => hD a hd ha)) a
+
+/-- The same for the residual footprint -/
+theorem fpWO_extW {D : Nat → Prop} {m m' : L.Mem} (hm : MemExtW D m m') {l : Layout} {ws : List L.Word}
+    (hb : ∀ a, fpW m l ws a → a < top m) (hD : ∀ a, D a → ¬ fpW m l ws a) (P : Nat → Nat → Prop) (a : Nat) :
+    fpWO m' l ws P a ↔ fpWO m l ws P a :=
+  fpWO_agree l ws P (fun a ha => hm.below a (hb a ha) (fun hd => hD a hd ha)) a
+
+/-- Two components in sequence: their residual footprints -/
+theorem fpWOs_cons_append (m : L.Mem) (l : Layout) (ls : List Layout) (w₁ w₂ : List L.Word) (h : w₁.length = l.size)
+    (P : Nat → Nat → Prop) (a : Nat) :
+    fpWOs m (l :: ls) (w₁ ++ w₂) P a ↔ (fpWO m l w₁ P a ∨ fpWOs m ls w₂ (fun j => P (l.size + j)) a) := by
+  rw [fpWOs_cons, List.take_left' h, List.drop_left' h]
+
+/-- Components followed by other words: their residual footprints -/
+theorem fpWOs_append (m : L.Mem) : ∀ (ls : List Layout) (ws ws' : List L.Word), ws.length = Layout.sizes ls →
+    ∀ (P : Nat → Nat → Prop) (a : Nat), fpWOs m ls (ws ++ ws') P a ↔ fpWOs m ls ws P a
+  | [], _, _, _, P, a => by simp only [fpWOs_nil]
+  | l :: ls, ws, ws', hlen, P, a => by
+    simp only [Layout.sizes_eq, List.map_cons, List.sum_cons] at hlen
+    rw [fpWOs_cons, fpWOs_cons, List.take_append_of_le_length (by omega), List.drop_append_of_le_length (by omega),
+      fpWOs_append m ls (ws.drop l.size) ws' (by simp [hlen]) _ a]
+
+/-- One component -/
+theorem fpWOs_one (m : L.Mem) (l : Layout) (ws : List L.Word) (h : ws.length = l.size) (P : Nat → Nat → Prop)
+    (a : Nat) : fpWOs m [l] ws P a ↔ fpWO m l ws P a := by
+  rw [fpWOs_cons, fpWOs_nil, List.take_of_length_le (by omega)]; simp
+
+/-- `continue`: the residual footprint of the payload -/
+theorem fpWO_cont_words (m : L.Mem) (la lb : Layout) (wa : List L.Word) (hlen : wa.length = la.size)
+    (P : Nat → Nat → Prop) (a : Nat) :
+    fpWO m (.cf la lb) (0 :: wa ++ zeros lb.size) P a ↔ fpWO m la wa (fun j => P (1 + j)) a := by
+  rw [fpWO_cf]
+  simp only [List.cons_append, List.headD_cons, List.drop_succ_cons, List.drop_zero, true_and, List.take_left' hlen]
+  constructor
+  · rintro (h | ⟨h, -⟩)
+    · exact h
+    · exact absurd h (by decide)
+  · exact Or.inl
+
+/-- `break`: the residual footprint of the payload -/
+theorem fpWO_done_words (m : L.Mem) (la lb : Layout) (wb : List L.Word) (P : Nat → Nat → Prop) (a : Nat) :
+    fpWO m (.cf la lb) (1 :: zeros la.size ++ wb) P a ↔ fpWO m lb wb (fun j => P (1 + la.size + j)) a := by
+  rw [fpWO_cf]
+  have hd : List.drop (1 + la.size) (1 :: zeros la.size ++ wb) = wb := by
+    rw [Nat.add_comm, List.cons_append, List.drop_succ_cons, List.drop_left' (by simp [zeros])]
+  simp only [List.cons_append, List.headD_cons] at hd ⊢
+  rw [hd]
+  constructor
+  · rintro (⟨h, -⟩ | ⟨-, h⟩)
+    · exact absurd h (by decide)
+    · exact h
+  · exact fun h => Or.inr ⟨trivial, h⟩
+
+/-- The words of an ADT of variant `v` with the fields `wf`: the residual footprint of the
+fields -/
+theorem fpWO_adt_words (m : L.Mem) (tagged : Bool) (vs : List (List Layout)) (v : Nat) (hv : v < vs.length)
+    (hlen : vs.length < 2 ^ 64) (htag : tagged = false → vs.length ≤ 1) (wf : List L.Word)
+    (hwf : wf.length = Layout.sizes (vs.getD v [])) (P : Nat → Nat → Prop) (a : Nat) :
+    fpWO m (.adt tagged vs) ((if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v)) ++ wf ++
+      zeros (Layout.sizess (vs.drop (v + 1)))) P a ↔
+      fpWOs m (vs.getD v []) wf (fun j => P ((if tagged then 1 else 0) + Layout.sizess (vs.take v) + j)) a := by
+  have hdrop : ((if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v)) ++ wf ++
+      zeros (Layout.sizess (vs.drop (v + 1)))).drop ((if tagged then 1 else 0) + Layout.sizess (vs.take v)) =
+      wf ++ zeros (Layout.sizess (vs.drop (v + 1))) := by
+    have hpre : ((if tagged then [UInt64.ofNat v] else []) ++ zeros (Layout.sizess (vs.take v))).length =
+        (if tagged then 1 else 0) + Layout.sizess (vs.take v) := by cases tagged <;> simp [zeros] <;> omega
+    rw [List.append_assoc _ wf, List.drop_left' hpre]
+  rw [fpWO_adt]
+  constructor
+  · rintro ⟨v', hv', htag', hfp⟩
+    obtain rfl : v' = v := by
+      cases tagged with
+      | true =>
+        simp only [↓reduceIte, List.cons_append, List.headD_cons] at htag'
+        exact (ofNat_inj (by omega) (by omega) htag').symm
+      | false => simp only [Bool.false_eq_true, ↓reduceIte] at htag'; have := htag rfl; omega
+    rw [hdrop, fpWOs_append m _ _ _ hwf] at hfp
+    exact hfp
+  · intro hfp
+    refine ⟨v, hv, ?_, ?_⟩
+    · cases tagged with
+      | true => simp
+      | false => have := htag rfl; simp only [Bool.false_eq_true, ↓reduceIte]; omega
+    · rw [hdrop, fpWOs_append m _ _ _ hwf]; exact hfp
+
+/-- An array by its word: the residual footprint (without its block when owned) -/
+theorem fpWO_block_one (m : L.Mem) (le : Layout) (n : Nat) (w : L.Word) (P : Nat → Nat → Prop) (a : Nat) :
+    fpWO m (.block le n) [w] P a ↔ ((¬ P 0 (n * le.size) ∧ blockAt w.toNat (n * le.size) a) ∨
+      ∃ i, i < n ∧ fpW m le (heapWords m (w.toNat + i * le.size) le.size) a) := by
+  rw [fpWO_block]; rfl
+
+/-- An array by its word: its owned block -/
+theorem ownW_block_one (le : Layout) (n : Nat) (w : L.Word) (P : Nat → Nat → Prop) (a : Nat) :
+    ownW (.block le n) [w] P a ↔ (P 0 (n * le.size) ∧ blockAt w.toNat (n * le.size) a) := by
+  rw [ownW_block]; rfl
+
+/-- The fields of a variant come before those of the later variants -/
+theorem sizess_take_lt : ∀ (vs : List (List Layout)) (v v' : Nat), v < v' → v' ≤ vs.length →
+    Layout.sizess (vs.take v) + Layout.sizes (vs.getD v []) ≤ Layout.sizess (vs.take v')
+  | [], _, _, h, h' => by simp at h'; omega
+  | ls :: vs, 0, v' + 1, _, _ => by
+    simp only [List.take_zero, List.getD_cons_zero, List.take_succ_cons, Layout.sizess]; omega
+  | ls :: vs, v + 1, v' + 1, h, h' => by
+    simp only [List.take_succ_cons, List.getD_cons_succ, Layout.sizess]
+    have := sizess_take_lt vs v v' (by omega) (by simpa using h'); omega
+  | _ :: _, _ + 1, 0, h, _ => by omega
+  | _ :: _, 0, 0, h, _ => by omega
+
+mutual
+  /-- The extent of an active block start is that of the layout -/
+  theorem ownAt_unique : ∀ (l : Layout) (ws : List L.Word) (j e e' : Nat), ownAt l ws j e → ownAt l ws j e' → e = e'
+    | .word, _, _, _, _, h, _ => by rw [ownAt_word] at h; exact h.elim
+    | .limbs _, _, _, _, _, h, _ => by rw [ownAt_limbs] at h; exact h.elim
+    | .tuple ls, ws, j, e, e', h, h' => by
+      rw [ownAt_tuple] at h h'; exact ownAts_unique ls ws j e e' h h'
+    | .cf la lb, ws, j, e, e', h, h' => by
+      rw [ownAt_cf] at h h'
+      rcases h with ⟨h0, i, rfl, h⟩ | ⟨h1, i, rfl, h⟩ <;> rcases h' with ⟨h0', i', hi', h'⟩ | ⟨h1', i', hi', h'⟩
+      · obtain rfl : i = i' := by omega
+        exact ownAt_unique la _ i e e' h h'
+      · rw [h0] at h1'; exact absurd h1' (by decide)
+      · rw [h1] at h0'; exact absurd h0' (by decide)
+      · obtain rfl : i = i' := by omega
+        exact ownAt_unique lb _ i e e' h h'
+    | .adt tagged vs, ws, j, e, e', h, h' => by
+      rw [ownAt_adt] at h h'
+      obtain ⟨v, hv, ht, i, rfl, h⟩ := h
+      obtain ⟨v', hv', ht', i', hi', h'⟩ := h'
+      have hi := ownAts_lt _ _ i e h
+      have hi' := ownAts_lt _ _ i' e' h'
+      obtain rfl : v = v' := by
+        rcases Nat.lt_trichotomy v v' with hlt | heq | hlt
+        · have := sizess_take_lt vs v v' hlt (by omega); omega
+        · exact heq
+        · have := sizess_take_lt vs v' v hlt (by omega); omega
+      obtain rfl : i = i' := by omega
+      exact ownAts_unique (vs.getD v []) _ i e e' h h'
+    | .block le n, _, j, e, e', h, h' => by rw [ownAt_block] at h h'; omega
+    | .slice _, _, _, _, _, h, _ => by rw [ownAt_slice] at h; exact h.elim
+    | .iter _, _, _, _, _, h, _ => by rw [ownAt_iter] at h; exact h.elim
+    | .setter lc, ws, j, e, e', h, h' => by rw [ownAt_setter] at h h'; exact ownAt_unique lc _ j e e' h h'
+    | .back lb, ws, j, e, e', h, h' => by rw [ownAt_back] at h h'; exact ownAt_unique lb _ j e e' h h'
+  termination_by l => sizeOf l
+  decreasing_by all_goals first
+    | decreasing_tactic
+    | (simp_wf; have := sizeOf_getD_le vs v; omega)
+
+  theorem ownAts_unique : ∀ (ls : List Layout) (ws : List L.Word) (j e e' : Nat), ownAts ls ws j e → ownAts ls ws j e' →
+      e = e'
+    | [], _, _, _, _, h, _ => by rw [ownAts_nil] at h; exact h.elim
+    | l :: ls, ws, j, e, e', h, h' => by
+      rw [ownAts_cons] at h h'
+      rcases h with h | ⟨i, rfl, h⟩ <;> rcases h' with h' | ⟨i', hi', h'⟩
+      · exact ownAt_unique l _ j e e' h h'
+      · have := ownAt_lt l _ _ e h; omega
+      · have := ownAt_lt l _ _ e' h'; omega
+      · obtain rfl : i = i' := by omega
+        exact ownAts_unique ls _ i e e' h h'
+  termination_by ls => sizeOf ls
+end
+
+mutual
+  /-- The static blocks of a layout are positions of it -/
+  theorem staticBlocks_lt : ∀ (l : Layout) (j e : Nat), (j, e) ∈ staticBlocks l → j < l.size
+    | .block le n, j, e, h => by simp [staticBlocks] at h; simp [Layout.size, h.1]
+    | .tuple ls, j, e, h => by
+      rw [staticBlocks] at h; have := staticBlockss_lt ls j e h; simpa [Layout.size] using this
+    | .adt false [fs], j, e, h => by
+      rw [staticBlocks] at h; have := staticBlockss_lt fs j e h
+      simp only [Layout.size, Layout.sizess, Bool.false_eq_true, ↓reduceIte]; omega
+    | .adt true _, _, _, h => by simp [staticBlocks] at h
+    | .adt false [], _, _, h => by simp [staticBlocks] at h
+    | .adt false (_ :: _ :: _), _, _, h => by simp [staticBlocks] at h
+    | .setter lc, j, e, h => by
+      rw [staticBlocks] at h; have := staticBlocks_lt lc j e h; simp only [Layout.size]; omega
+    | .back lb, j, e, h => by rw [staticBlocks] at h; simpa [Layout.size] using staticBlocks_lt lb j e h
+    | .word, _, _, h => by simp [staticBlocks] at h
+    | .limbs _, _, _, h => by simp [staticBlocks] at h
+    | .cf _ _, _, _, h => by simp [staticBlocks] at h
+    | .slice _, _, _, h => by simp [staticBlocks] at h
+    | .iter _, _, _, h => by simp [staticBlocks] at h
+  termination_by l => sizeOf l
+  theorem staticBlockss_lt : ∀ (ls : List Layout) (j e : Nat), (j, e) ∈ staticBlockss ls → j < Layout.sizes ls
+    | [], _, _, h => by simp [staticBlockss] at h
+    | l :: ls, j, e, h => by
+      rw [staticBlockss, List.mem_append, List.mem_map] at h
+      simp only [Layout.sizes]
+      rcases h with h | ⟨⟨j', e'⟩, h, he⟩
+      · have := staticBlocks_lt l j e h; omega
+      · simp only [Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        have := staticBlockss_lt ls j' e' h; omega
+  termination_by ls => sizeOf ls
+end
+
+mutual
+  /-- The static blocks of a layout are active block starts whatever the words -/
+  theorem staticBlocks_ownAt : ∀ (l : Layout) (j e : Nat), (j, e) ∈ staticBlocks l → ∀ ws, ownAt l ws j e
+    | .block le n, j, e, h, ws => by simp [staticBlocks] at h; rw [ownAt_block]; exact ⟨h.1, h.2⟩
+    | .tuple ls, j, e, h, ws => by
+      rw [staticBlocks] at h; rw [ownAt_tuple]; exact staticBlockss_ownAts ls j e h ws
+    | .adt false [fs], j, e, h, ws => by
+      rw [staticBlocks] at h; rw [ownAt_adt]
+      exact ⟨0, by simp, rfl, j, by simp [Layout.sizess], by simpa using staticBlockss_ownAts fs j e h ws⟩
+    | .adt true _, _, _, h, _ => by simp [staticBlocks] at h
+    | .adt false [], _, _, h, _ => by simp [staticBlocks] at h
+    | .adt false (_ :: _ :: _), _, _, h, _ => by simp [staticBlocks] at h
+    | .setter lc, j, e, h, ws => by rw [staticBlocks] at h; rw [ownAt_setter]; exact staticBlocks_ownAt lc j e h _
+    | .back lb, j, e, h, ws => by rw [staticBlocks] at h; rw [ownAt_back]; exact staticBlocks_ownAt lb j e h _
+    | .word, _, _, h, _ => by simp [staticBlocks] at h
+    | .limbs _, _, _, h, _ => by simp [staticBlocks] at h
+    | .cf _ _, _, _, h, _ => by simp [staticBlocks] at h
+    | .slice _, _, _, h, _ => by simp [staticBlocks] at h
+    | .iter _, _, _, h, _ => by simp [staticBlocks] at h
+  termination_by l => sizeOf l
+  theorem staticBlockss_ownAts : ∀ (ls : List Layout) (j e : Nat), (j, e) ∈ staticBlockss ls → ∀ ws,
+      ownAts ls ws j e
+    | [], _, _, h, _ => by simp [staticBlockss] at h
+    | l :: ls, j, e, h, ws => by
+      rw [staticBlockss, List.mem_append, List.mem_map] at h
+      rw [ownAts_cons]
+      rcases h with h | ⟨⟨j', e'⟩, h, he⟩
+      · exact Or.inl (staticBlocks_ownAt l j e h _)
+      · simp only [Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        exact Or.inr ⟨j', rfl, staticBlockss_ownAts ls j' e' h _⟩
+  termination_by ls => sizeOf ls
+end
+
+mutual
+  /-- The positions of the static blocks are distinct -/
+  theorem staticBlocks_nodup : ∀ (l : Layout), ((staticBlocks l).map Prod.fst).Nodup
+    | .block le n => by simp [staticBlocks]
+    | .tuple ls => by rw [staticBlocks]; exact staticBlockss_nodup ls
+    | .adt false [fs] => by rw [staticBlocks]; exact staticBlockss_nodup fs
+    | .adt true _ => by simp [staticBlocks]
+    | .adt false [] => by simp [staticBlocks]
+    | .adt false (_ :: _ :: _) => by simp [staticBlocks]
+    | .setter lc => by rw [staticBlocks]; exact staticBlocks_nodup lc
+    | .back lb => by rw [staticBlocks]; exact staticBlocks_nodup lb
+    | .word => by simp [staticBlocks]
+    | .limbs _ => by simp [staticBlocks]
+    | .cf _ _ => by simp [staticBlocks]
+    | .slice _ => by simp [staticBlocks]
+    | .iter _ => by simp [staticBlocks]
+  termination_by l => sizeOf l
+  theorem staticBlockss_nodup : ∀ (ls : List Layout), ((staticBlockss ls).map Prod.fst).Nodup
+    | [] => by simp [staticBlockss]
+    | l :: ls => by
+      rw [staticBlockss, List.map_append, List.nodup_append]
+      refine ⟨staticBlocks_nodup l, ?_, ?_⟩
+      · have h := (staticBlockss_nodup ls).map (f := (l.size + ·)) (fun a b hab => by simpa using hab)
+        rw [List.map_map] at h ⊢
+        exact h
+      · intro a ha b hb hab
+        simp only [List.map_map, List.mem_map, Function.comp] at ha hb
+        obtain ⟨⟨j, e⟩, hj, rfl⟩ := ha
+        obtain ⟨⟨j', e'⟩, hj', rfl⟩ := hb
+        have := staticBlocks_lt l j e hj
+        simp at hab; omega
+  termination_by ls => sizeOf ls
 end
 
 end Aeneas.Deep.CompileLCorrect

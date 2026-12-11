@@ -560,11 +560,16 @@ of a tuple, the fields of the variant of an ADT). The theorems hold for any fram
 words below the top of the arena which the footprints of the live variables avoid, chosen
 after the arena bound (so a proof may choose it at the state), and the footprint of every
 value they produce avoids it too (`RepF`): a value's blocks are those of the live variables
-or fresh ones. The compiler stores in place into the arrays of scalars it owns (fresh
-arrays: a copy, `Array.repeat`, a literal, any value whose variables have no blocks; and
-the results of the stores in place), several at once, when the rest of the function does
-not read the array stored into: `CompileLInPlace.lean` holds the statement theorem with
-owned blocks (`StmtResO`). The context relation (`CtxRel`) relates the live variables only, a set of
+or fresh ones. The compiler stores in place into the arrays it owns, of any element: blocks
+whose offsets *owned locals* hold (a copy; a value whose variables have no blocks, e.g.
+`Array.repeat` or a literal of scalars; the result of a store; a value moved out of
+variables, through tuples and `continue`/`break`; the value of a branch which owns it in
+every branch), several at once, when the rest of the function does not read the local
+stored into. The value of a statement comes with the positions of its words whose blocks it
+owns, which a binding passes to its variable; the other values must avoid the owned blocks
+by their *residual footprints* (`fpWO`: the footprint without the owned blocks, their
+elements kept). `CompileLInPlace.lean` holds the statement theorem with owned locals and
+owned positions (`StmtResO`, `OutOK`). The context relation (`CtxRel`) relates the live variables only, a set of
 indices containing the variables the term reads (`IRFree.lean`, `fvs`): the variable a
 store in place consumed, whose block changed, is not live after it. An alias analysis over
 the IR, `CompileLOwn.lean` (untrusted, reported by `#deep_l`), measures what passing the
