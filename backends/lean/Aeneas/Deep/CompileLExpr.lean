@@ -67,16 +67,16 @@ variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [Repr N] 
 variable (W₀ : WEnv N) (R : List (Ty N)) (C : List CArg) (prog : L.Prog)
 
 /-- The specification of a pure callee at a call site: the layouts of its inputs and
-output exist (it was compiled), and, for any frame `fr` (words below the top of the arena
-which the footprints of the arguments avoid, phase L.5d G2), the program's function
-computes, on words representing any arguments in any well-formed arena with enough room
-(`Nb` words, the arena bound of the callee for those arguments), the representation of the
-model's result, whose footprint avoids the frame too, extending the memory -/
+output exist (it was compiled), and the program's function computes, on words
+representing any arguments in any well-formed arena with enough room (`Nb` words, the
+arena bound of the callee for those arguments), the representation of the model's result,
+extending the memory; for any frame `fr` (words below the top of the arena which the
+footprints of the arguments avoid, phase L.5d), the footprint of the result avoids it too -/
 def CalleeOK {inputs : List (Ty N)} {output : Ty N} (name : String)
     (impl : Env N (W₀.instW R C).env inputs → output.denote (W₀.instW R C).env) : Prop :=
   ∃ ls l, layoutsAt (layoutF (maxDepth - 1)) (substs R C inputs) = .ok ls ∧
     layoutAt (layoutF (maxDepth - 1)) (subst R C output) = .ok l ∧
-    ∀ (fr : Nat → Prop) (xs : Env N (W₀.instW R C).env inputs), ∃ Nb, ∀ (mem : L.Mem) (ws : List L.Word),
+    ∀ (xs : Env N (W₀.instW R C).env inputs), ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word),
       ArenaOK mem → (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls inputs xs ws → Nb ≤ free mem →
       ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧ MemExt mem mem' ∧ top mem' ≤ top mem + Nb ∧
         RepF (W₀.instW R C) fr mem' l output (impl xs) ws'
@@ -86,8 +86,8 @@ def CalleeOKR {inputs : List (Ty N)} {τ : Ty N} (name : String)
     (impl : Env N (W₀.instW R C).env inputs → Result (τ.denote (W₀.instW R C).env)) : Prop :=
   ∃ ls l, layoutsAt (layoutF (maxDepth - 1)) (substs R C inputs) = .ok ls ∧
     layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l ∧
-    ∀ (fr : Nat → Prop) (xs : Env N (W₀.instW R C).env inputs) (v : τ.denote (W₀.instW R C).env),
-      Option.ofResult (impl xs) = some v → ∃ Nb, ∀ (mem : L.Mem) (ws : List L.Word), ArenaOK mem →
+    ∀ (xs : Env N (W₀.instW R C).env inputs) (v : τ.denote (W₀.instW R C).env),
+      Option.ofResult (impl xs) = some v → ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word), ArenaOK mem →
       (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls inputs xs ws → Nb ≤ free mem →
       ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧ MemExt mem mem' ∧ top mem' ≤ top mem + Nb ∧
         RepF (W₀.instW R C) fr mem' l τ v ws'
@@ -153,33 +153,34 @@ end
 variable (hW : W₀.mono)
 variable {lv fr : Nat → Prop}
 
-/-- A relation between the environment, a memory and words: what the values of a compiled
-expression satisfy -/
-abbrev WRel (Γ : List (Ty N)) : Type := Env N (W₀.instW R C).env Γ → L.Mem → List L.Word → Prop
+/-- A relation between a frame, the environment, a memory and words: what the values of a
+compiled expression satisfy, for any frame (phase L.5d G3.0) -/
+abbrev WRel (Γ : List (Ty N)) : Type :=
+  (Nat → Prop) → Env N (W₀.instW R C).env Γ → L.Mem → List L.Word → Prop
 
 /-- A relation stable under the extension of the memory -/
 def WRel.Mono {Γ : List (Ty N)} (P : WRel W₀ R C Γ) : Prop :=
-  ∀ env m m' ws, MemExt m m' → P env m ws → P env m' ws
+  ∀ fr env m m' ws, MemExt m m' → P fr env m ws → P fr env m' ws
 
 /-- The relation of the values of an expression: its value, represented at a layout, with
-its footprint avoiding the frame `fr` (phase L.5d) -/
-abbrev Rel (fr : Nat → Prop) {Γ : List (Ty N)} (l : Layout) (τ : Ty N)
+its footprint avoiding the frame (phase L.5d) -/
+abbrev Rel {Γ : List (Ty N)} (l : Layout) (τ : Ty N)
     (val : Env N (W₀.instW R C).env Γ → τ.denote (W₀.instW R C).env) : WRel W₀ R C Γ :=
-  fun env m ws => RepF (W₀.instW R C) fr m l τ (val env) ws
+  fun fr env m ws => RepF (W₀.instW R C) fr m l τ (val env) ws
 
-abbrev RelEnv (fr : Nat → Prop) {Γ : List (Ty N)} (ls : List Layout) (tys : List (Ty N))
+abbrev RelEnv {Γ : List (Ty N)} (ls : List Layout) (tys : List (Ty N))
     (val : Env N (W₀.instW R C).env Γ → Env N (W₀.instW R C).env tys) : WRel W₀ R C Γ :=
-  fun env m ws => RepEnvF (W₀.instW R C) fr m ls tys (val env) ws
+  fun fr env m ws => RepEnvF (W₀.instW R C) fr m ls tys (val env) ws
 
 include hW in
 theorem Rel.mono {Γ : List (Ty N)} (l : Layout) (τ : Ty N)
-    (val : Env N (W₀.instW R C).env Γ → τ.denote (W₀.instW R C).env) : (Rel W₀ R C fr l τ val).Mono :=
-  fun _ _ _ _ hm h => RepF.mono (instW_mono W₀ hW R C) h hm
+    (val : Env N (W₀.instW R C).env Γ → τ.denote (W₀.instW R C).env) : (Rel W₀ R C l τ val).Mono :=
+  fun _ _ _ _ _ hm h => RepF.mono (instW_mono W₀ hW R C) h hm
 
 include hW in
 theorem RelEnv.mono {Γ : List (Ty N)} (ls : List Layout) (tys : List (Ty N))
-    (val : Env N (W₀.instW R C).env Γ → Env N (W₀.instW R C).env tys) : (RelEnv W₀ R C fr ls tys val).Mono :=
-  fun _ _ _ _ hm h => RepEnvF.mono (instW_mono W₀ hW R C) hm h
+    (val : Env N (W₀.instW R C).env Γ → Env N (W₀.instW R C).env tys) : (RelEnv W₀ R C ls tys val).Mono :=
+  fun _ _ _ _ _ hm h => RepEnvF.mono (instW_mono W₀ hW R C) hm h
 
 include hW in
 /-- The context relation survives a frame below the context's locals -/
@@ -199,83 +200,84 @@ theorem CtxRel_frame {ctx : Ctx} {n Nb : Nat} (hctx : CtxBelow ctx n) {s₀ s₁
 
 /-- What the compilation of an expression establishes: the state grew, the values are
 pure and read the context or the fresh locals, and, for every environment, an arena
-bound `Nb` such that from any state related to the environment with `Nb` free words, the
+bound `Nb` such that, for any frame (phase L.5d G3.0: chosen after the bound, so it may
+depend on the state), from any state related to the environment with `Nb` free words, the
 hoisted statements run (the memory extended by at most `Nb` words, the locals below the
 state unchanged) to a state whose memory and the values satisfy `P` -/
-def ExprRes {Γ : List (Ty N)} (st : St N) (ctx : Ctx) (lv fr : Nat → Prop) (v : Val N) (P : WRel W₀ R C Γ) : Prop :=
+def ExprRes {Γ : List (Ty N)} (st : St N) (ctx : Ctx) (lv : Nat → Prop) (v : Val N) (P : WRel W₀ R C Γ) : Prop :=
   StOK st v.st ∧ v.vals.all pureE = true ∧ (∀ e' ∈ v.vals, readsIn ctx st.next v.st.next e') ∧
-    ∀ (env : Env N (W₀.instW R C).env Γ), ∃ Nb, ∀ (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ →
-      Nb ≤ free s₀.mem →
-      ∃ s₁, RunsTo prog v.stmts s₀ .normal s₁ ∧ Frame st.next Nb s₀ s₁ ∧ P env s₁.mem (v.vals.map (pval s₁.loc))
+    ∀ (env : Env N (W₀.instW R C).env Γ), ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St),
+      CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → Nb ≤ free s₀.mem →
+      ∃ s₁, RunsTo prog v.stmts s₀ .normal s₁ ∧ Frame st.next Nb s₀ s₁ ∧ P fr env s₁.mem (v.vals.map (pval s₁.loc))
 
 /-- The same for a condition: it evaluates to the boolean `b` of the environment -/
-def CondRes {Γ : List (Ty N)} (st : St N) (ctx : Ctx) (lv fr : Nat → Prop) (cnd : L.Cond) (st' : St N) (ss : List L.Stmt)
+def CondRes {Γ : List (Ty N)} (st : St N) (ctx : Ctx) (lv : Nat → Prop) (cnd : L.Cond) (st' : St N) (ss : List L.Stmt)
     (b : Env N (W₀.instW R C).env Γ → Bool) : Prop :=
   StOK st st' ∧ pureC cnd = true ∧ readsInC ctx st.next st'.next cnd ∧
-    ∀ (env : Env N (W₀.instW R C).env Γ), ∃ Nb, ∀ (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ →
-      Nb ≤ free s₀.mem →
+    ∀ (env : Env N (W₀.instW R C).env Γ), ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St),
+      CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → Nb ≤ free s₀.mem →
       ∃ s₁, RunsTo prog ss s₀ .normal s₁ ∧ Frame st.next Nb s₀ s₁ ∧ cval s₁.loc cnd = b env
 
 /-- A value without statements -/
 theorem ExprRes.pure {Γ : List (Ty N)} (st : St N) (ctx : Ctx) (vals : List L.Expr) {P : WRel W₀ R C Γ}
     (hp : vals.all pureE = true) (hr : ∀ e' ∈ vals, readsIn ctx st.next st.next e')
-    (hw : ∀ (env : Env N (W₀.instW R C).env Γ) (s : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s →
-      P env s.mem (vals.map (pval s.loc))) :
-    ExprRes W₀ R C prog st ctx lv fr { vals, st } P :=
-  ⟨StOK.refl st, hp, hr, fun env => ⟨0, fun s₀ hctx _ =>
-    ⟨s₀, RunsTo.nil prog s₀, Frame.refl _ _ hctx.1, hw env s₀ hctx⟩⟩⟩
+    (hw : ∀ (fr : Nat → Prop) (env : Env N (W₀.instW R C).env Γ) (s : L.St),
+      CtxRel (W₀.instW R C) st.resolve ctx lv fr env s → P fr env s.mem (vals.map (pval s.loc))) :
+    ExprRes W₀ R C prog st ctx lv { vals, st } P :=
+  ⟨StOK.refl st, hp, hr, fun env => ⟨0, fun fr s₀ hctx _ =>
+    ⟨s₀, RunsTo.nil prog s₀, Frame.refl _ _ hctx.1, hw fr env s₀ hctx⟩⟩⟩
 
 /-- The same value, another relation -/
 theorem ExprRes.congr {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {v : Val N} {P P' : WRel W₀ R C Γ}
-    (h : ExprRes W₀ R C prog st ctx lv fr v P)
-    (hw : ∀ env m loc, P env m (v.vals.map (pval loc)) → P' env m (v.vals.map (pval loc))) :
-    ExprRes W₀ R C prog st ctx lv fr v P' := by
+    (h : ExprRes W₀ R C prog st ctx lv v P)
+    (hw : ∀ fr env m loc, P fr env m (v.vals.map (pval loc)) → P' fr env m (v.vals.map (pval loc))) :
+    ExprRes W₀ R C prog st ctx lv v P' := by
   obtain ⟨hs, hp, hr, hrun⟩ := h
   refine ⟨hs, hp, hr, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun s₀ hc hfree
-  exact ⟨s₁, hrun₁, hfr, hw env s₁.mem s₁.loc hw₁⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun fr s₀ hc hfree
+  exact ⟨s₁, hrun₁, hfr, hw fr env s₁.mem s₁.loc hw₁⟩
 
 /-- The same value, another relation, in a well-formed arena -/
 theorem ExprRes.congrOK {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {v : Val N} {P P' : WRel W₀ R C Γ}
-    (h : ExprRes W₀ R C prog st ctx lv fr v P)
-    (hw : ∀ env m loc, ArenaOK m → P env m (v.vals.map (pval loc)) → P' env m (v.vals.map (pval loc))) :
-    ExprRes W₀ R C prog st ctx lv fr v P' := by
+    (h : ExprRes W₀ R C prog st ctx lv v P)
+    (hw : ∀ fr env m loc, ArenaOK m → P fr env m (v.vals.map (pval loc)) → P' fr env m (v.vals.map (pval loc))) :
+    ExprRes W₀ R C prog st ctx lv v P' := by
   obtain ⟨hs, hp, hr, hrun⟩ := h
   refine ⟨hs, hp, hr, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun s₀ hc hfree
-  exact ⟨s₁, hrun₁, hfr, hw env s₁.mem s₁.loc hfr.1.ok hw₁⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun fr s₀ hc hfree
+  exact ⟨s₁, hrun₁, hfr, hw fr env s₁.mem s₁.loc hfr.1.ok hw₁⟩
 
 /-- New values computed from the values of a result, the same statements -/
 theorem ExprRes.map {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {v : Val N} {P P' : WRel W₀ R C Γ}
-    (h : ExprRes W₀ R C prog st ctx lv fr v P)
+    (h : ExprRes W₀ R C prog st ctx lv v P)
     (vals' : List L.Expr) (hp : v.vals.all pureE = true → vals'.all pureE = true)
     (hr : (∀ e' ∈ v.vals, readsIn ctx st.next v.st.next e') → ∀ e' ∈ vals', readsIn ctx st.next v.st.next e')
-    (hw : ∀ env m loc, P env m (v.vals.map (pval loc)) → P' env m (vals'.map (pval loc))) :
-    ExprRes W₀ R C prog st ctx lv fr ⟨v.stmts, vals', v.st⟩ P' := by
+    (hw : ∀ fr env m loc, P fr env m (v.vals.map (pval loc)) → P' fr env m (vals'.map (pval loc))) :
+    ExprRes W₀ R C prog st ctx lv ⟨v.stmts, vals', v.st⟩ P' := by
   obtain ⟨hs, hp₀, hr₀, hrun⟩ := h
   refine ⟨hs, hp hp₀, hr hr₀, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun s₀ hc hfree
-  exact ⟨s₁, hrun₁, hfr, hw env s₁.mem s₁.loc hw₁⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun fr s₀ hc hfree
+  exact ⟨s₁, hrun₁, hfr, hw fr env s₁.mem s₁.loc hw₁⟩
 
 /-- New values computed from the values of a result, in a well-formed arena -/
 theorem ExprRes.mapOK {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {v : Val N} {P P' : WRel W₀ R C Γ}
-    (h : ExprRes W₀ R C prog st ctx lv fr v P)
+    (h : ExprRes W₀ R C prog st ctx lv v P)
     (vals' : List L.Expr) (hp : v.vals.all pureE = true → vals'.all pureE = true)
     (hr : (∀ e' ∈ v.vals, readsIn ctx st.next v.st.next e') → ∀ e' ∈ vals', readsIn ctx st.next v.st.next e')
-    (hw : ∀ env m loc, ArenaOK m → P env m (v.vals.map (pval loc)) → P' env m (vals'.map (pval loc))) :
-    ExprRes W₀ R C prog st ctx lv fr ⟨v.stmts, vals', v.st⟩ P' := by
+    (hw : ∀ fr env m loc, ArenaOK m → P fr env m (v.vals.map (pval loc)) → P' fr env m (vals'.map (pval loc))) :
+    ExprRes W₀ R C prog st ctx lv ⟨v.stmts, vals', v.st⟩ P' := by
   obtain ⟨hs, hp₀, hr₀, hrun⟩ := h
   refine ⟨hs, hp hp₀, hr hr₀, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun s₀ hc hfree
-  exact ⟨s₁, hrun₁, hfr, hw env s₁.mem s₁.loc hfr.1.ok hw₁⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun fr s₀ hc hfree
+  exact ⟨s₁, hrun₁, hfr, hw fr env s₁.mem s₁.loc hfr.1.ok hw₁⟩
 
 include hW in
 /-- Two expressions in sequence: the statements of both, the values of the first still
@@ -283,13 +285,13 @@ valid after the statements of the second (the first relation stable under the ex
 of the memory) -/
 theorem ExprRes.seq {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBelow ctx st.next)
     {va vb : Val N} {P Q : WRel W₀ R C Γ} (hP : P.Mono)
-    (ha : ExprRes W₀ R C prog st ctx lv fr va P) (hb : ExprRes W₀ R C prog va.st ctx lv fr vb Q) :
+    (ha : ExprRes W₀ R C prog st ctx lv va P) (hb : ExprRes W₀ R C prog va.st ctx lv vb Q) :
     StOK st vb.st ∧ (∀ e' ∈ va.vals, readsIn ctx st.next vb.st.next e') ∧
     (∀ e' ∈ vb.vals, readsIn ctx st.next vb.st.next e') ∧
-    ∀ (env : Env N (W₀.instW R C).env Γ), ∃ Nb, ∀ (s₀ : L.St), CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ →
-      Nb ≤ free s₀.mem →
+    ∀ (env : Env N (W₀.instW R C).env Γ), ∃ Nb, ∀ (fr : Nat → Prop) (s₀ : L.St),
+      CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → Nb ≤ free s₀.mem →
       ∃ s₂, RunsTo prog (va.stmts ++ vb.stmts) s₀ .normal s₂ ∧ Frame st.next Nb s₀ s₂ ∧
-        P env s₂.mem (va.vals.map (pval s₂.loc)) ∧ Q env s₂.mem (vb.vals.map (pval s₂.loc)) := by
+        P fr env s₂.mem (va.vals.map (pval s₂.loc)) ∧ Q fr env s₂.mem (vb.vals.map (pval s₂.loc)) := by
   obtain ⟨hsa, hpa, hra, hruna⟩ := ha
   obtain ⟨hsb, hpb, hrb, hrunb⟩ := hb
   have hst := StOK.trans hsa hsb
@@ -297,81 +299,82 @@ theorem ExprRes.seq {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBelow 
     fun e' he' => readsIn_mono hsa.1 (Nat.le_refl _) e' (hrb e' he'), fun env => ?_⟩
   obtain ⟨Na, hruna⟩ := hruna env
   obtain ⟨Nb, hrunb⟩ := hrunb env
-  refine ⟨Na + Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hruna s₀ hc (by omega)
+  refine ⟨Na + Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hruna fr s₀ hc (by omega)
   have hc₁ : CtxRel (W₀.instW R C) va.st.resolve ctx lv fr env s₁ := by
     rw [hsa.2.1]; exact CtxRel_frame W₀ R C hW hctx hfr₁ hc
-  obtain ⟨s₂, hrun₂, hfr₂, hw₂⟩ := hrunb s₁ hc₁ (by have := hfr₁.free_le; omega)
+  obtain ⟨s₂, hrun₂, hfr₂, hw₂⟩ := hrunb fr s₁ hc₁ (by have := hfr₁.free_le; omega)
   refine ⟨s₂, RunsTo.append hrun₁ hrun₂, Frame.trans hfr₁ hfr₂ hsa.1, ?_, hw₂⟩
   have : va.vals.map (pval s₂.loc) = va.vals.map (pval s₁.loc) := by
     apply List.map_congr_left
     intro e' he'
     exact pval_of_frame (hctx.mono hsa.1) (Nat.le_refl _) hfr₂.2.2 e' (hra e' he')
   rw [this]
-  exact hP env _ _ _ hfr₂.1 hw₁
+  exact hP fr env _ _ _ hfr₂.1 hw₁
 
 include hW in
 /-- New values computed from the values of two results in sequence -/
 theorem ExprRes.seq2 {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBelow ctx st.next)
     {va vb : Val N} {P Q P' : WRel W₀ R C Γ} (hP : P.Mono)
-    (ha : ExprRes W₀ R C prog st ctx lv fr va P) (hb : ExprRes W₀ R C prog va.st ctx lv fr vb Q)
+    (ha : ExprRes W₀ R C prog st ctx lv va P) (hb : ExprRes W₀ R C prog va.st ctx lv vb Q)
     (vals' : List L.Expr) (hp : va.vals.all pureE = true → vb.vals.all pureE = true → vals'.all pureE = true)
     (hr : (∀ e' ∈ va.vals, readsIn ctx st.next vb.st.next e') → (∀ e' ∈ vb.vals, readsIn ctx st.next vb.st.next e') →
       ∀ e' ∈ vals', readsIn ctx st.next vb.st.next e')
-    (hw : ∀ env m loc, P env m (va.vals.map (pval loc)) → Q env m (vb.vals.map (pval loc)) →
-      P' env m (vals'.map (pval loc))) :
-    ExprRes W₀ R C prog st ctx lv fr ⟨va.stmts ++ vb.stmts, vals', vb.st⟩ P' := by
+    (hw : ∀ fr env m loc, P fr env m (va.vals.map (pval loc)) → Q fr env m (vb.vals.map (pval loc)) →
+      P' fr env m (vals'.map (pval loc))) :
+    ExprRes W₀ R C prog st ctx lv ⟨va.stmts ++ vb.stmts, vals', vb.st⟩ P' := by
   obtain ⟨hst, hra, hrb, hrun⟩ := ExprRes.seq W₀ R C prog hW hctx hP ha hb
   refine ⟨hst, hp ha.2.1 hb.2.1, hr hra hrb, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₂, hrun₂, hfr, hwa, hwb⟩ := hrun s₀ hc hfree
-  exact ⟨s₂, hrun₂, hfr, hw env s₂.mem s₂.loc hwa hwb⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₂, hrun₂, hfr, hwa, hwb⟩ := hrun fr s₀ hc hfree
+  exact ⟨s₂, hrun₂, hfr, hw fr env s₂.mem s₂.loc hwa hwb⟩
 
 /-- A condition computed from the values of a result -/
 theorem CondRes.of1 {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {va : Val N} {P : WRel W₀ R C Γ}
-    (h : ExprRes W₀ R C prog st ctx lv fr va P) (cnd : L.Cond)
+    (h : ExprRes W₀ R C prog st ctx lv va P) (cnd : L.Cond)
     {b : Env N (W₀.instW R C).env Γ → Bool} (hp : va.vals.all pureE = true → pureC cnd = true)
     (hr : (∀ e' ∈ va.vals, readsIn ctx st.next va.st.next e') → readsInC ctx st.next va.st.next cnd)
-    (hw : ∀ env m loc, P env m (va.vals.map (pval loc)) → cval loc cnd = b env) :
-    CondRes W₀ R C prog st ctx lv fr cnd va.st va.stmts b := by
+    (hw : ∀ fr env m loc, P fr env m (va.vals.map (pval loc)) → cval loc cnd = b env) :
+    CondRes W₀ R C prog st ctx lv cnd va.st va.stmts b := by
   obtain ⟨hs, hp₀, hr₀, hrun⟩ := h
   refine ⟨hs, hp hp₀, hr hr₀, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun s₀ hc hfree
-  exact ⟨s₁, hrun₁, hfr, hw env s₁.mem s₁.loc hw₁⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun fr s₀ hc hfree
+  exact ⟨s₁, hrun₁, hfr, hw fr env s₁.mem s₁.loc hw₁⟩
 
 include hW in
 /-- A condition computed from the values of two results in sequence -/
 theorem CondRes.of2 {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBelow ctx st.next)
     {va vb : Val N} {P Q : WRel W₀ R C Γ} (hP : P.Mono)
-    (ha : ExprRes W₀ R C prog st ctx lv fr va P) (hb : ExprRes W₀ R C prog va.st ctx lv fr vb Q) (cnd : L.Cond)
+    (ha : ExprRes W₀ R C prog st ctx lv va P) (hb : ExprRes W₀ R C prog va.st ctx lv vb Q) (cnd : L.Cond)
     {b : Env N (W₀.instW R C).env Γ → Bool}
     (hp : va.vals.all pureE = true → vb.vals.all pureE = true → pureC cnd = true)
     (hr : (∀ e' ∈ va.vals, readsIn ctx st.next vb.st.next e') → (∀ e' ∈ vb.vals, readsIn ctx st.next vb.st.next e') →
       readsInC ctx st.next vb.st.next cnd)
-    (hw : ∀ env m loc, P env m (va.vals.map (pval loc)) → Q env m (vb.vals.map (pval loc)) → cval loc cnd = b env) :
-    CondRes W₀ R C prog st ctx lv fr cnd vb.st (va.stmts ++ vb.stmts) b := by
+    (hw : ∀ fr env m loc, P fr env m (va.vals.map (pval loc)) → Q fr env m (vb.vals.map (pval loc)) →
+      cval loc cnd = b env) :
+    CondRes W₀ R C prog st ctx lv cnd vb.st (va.stmts ++ vb.stmts) b := by
   obtain ⟨hst, hra, hrb, hrun⟩ := ExprRes.seq W₀ R C prog hW hctx hP ha hb
   refine ⟨hst, hp ha.2.1 hb.2.1, hr hra hrb, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₂, hrun₂, hfr, hwa, hwb⟩ := hrun s₀ hc hfree
-  exact ⟨s₂, hrun₂, hfr, hw env s₂.mem s₂.loc hwa hwb⟩
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₂, hrun₂, hfr, hwa, hwb⟩ := hrun fr s₀ hc hfree
+  exact ⟨s₂, hrun₂, hfr, hw fr env s₂.mem s₂.loc hwa hwb⟩
 
 /-- A condition computed from a condition -/
 theorem CondRes.map {Γ : List (Ty N)} {st : St N} {ctx : Ctx} {cnd : L.Cond} {st' : St N} {ss : List L.Stmt}
-    {b b' : Env N (W₀.instW R C).env Γ → Bool} (h : CondRes W₀ R C prog st ctx lv fr cnd st' ss b) (cnd' : L.Cond)
+    {b b' : Env N (W₀.instW R C).env Γ → Bool} (h : CondRes W₀ R C prog st ctx lv cnd st' ss b) (cnd' : L.Cond)
     (hp : pureC cnd = true → pureC cnd' = true)
     (hr : readsInC ctx st.next st'.next cnd → readsInC ctx st.next st'.next cnd')
     (hw : ∀ env loc, cval loc cnd = b env → cval loc cnd' = b' env) :
-    CondRes W₀ R C prog st ctx lv fr cnd' st' ss b' := by
+    CondRes W₀ R C prog st ctx lv cnd' st' ss b' := by
   obtain ⟨hs, hp₀, hr₀, hrun⟩ := h
   refine ⟨hs, hp hp₀, hr hr₀, fun env => ?_⟩
   obtain ⟨Nb, hrun⟩ := hrun env
-  refine ⟨Nb, fun s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun s₀ hc hfree
+  refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr, hw₁⟩ := hrun fr s₀ hc hfree
   exact ⟨s₁, hrun₁, hfr, hw env s₁.loc hw₁⟩
 
 /-! ### Small facts -/
@@ -704,13 +707,13 @@ include hW in
 locals (the relations of the branches give the length of their words) -/
 theorem ExprRes.ite {Γ : List (Ty N)} {st st₁ st₂ : St N} {ctx : Ctx} (hctx : CtxBelow ctx st.next)
     {cnd : L.Cond} {ss : List L.Stmt} {b : Env N (W₀.instW R C).env Γ → Bool}
-    (hC : CondRes W₀ R C prog st ctx lv fr cnd st₁ ss b) {l : Layout} {ls : List Nat}
+    (hC : CondRes W₀ R C prog st ctx lv cnd st₁ ss b) {l : Layout} {ls : List Nat}
     (hf : fresh st₁ l.size = (ls, st₂)) {Pt Pe : WRel W₀ R C Γ}
-    (hlen : ∀ env m ws, (Pt env m ws → ws.length = l.size) ∧ (Pe env m ws → ws.length = l.size))
-    {vt ve : Val N} (hT : ExprRes W₀ R C prog st₂ ctx lv fr vt Pt) (hE : ExprRes W₀ R C prog vt.st ctx lv fr ve Pe) :
-    ExprRes W₀ R C prog st ctx lv fr
+    (hlen : ∀ fr env m ws, (Pt fr env m ws → ws.length = l.size) ∧ (Pe fr env m ws → ws.length = l.size))
+    {vt ve : Val N} (hT : ExprRes W₀ R C prog st₂ ctx lv vt Pt) (hE : ExprRes W₀ R C prog vt.st ctx lv ve Pe) :
+    ExprRes W₀ R C prog st ctx lv
       ⟨ss ++ [.ite cnd (seqOf (vt.stmts ++ sets ls vt.vals)) (seqOf (ve.stmts ++ sets ls ve.vals))], vars ls, ve.st⟩
-      (fun env m ws => if b env then Pt env m ws else Pe env m ws) := by
+      (fun fr env m ws => if b env then Pt fr env m ws else Pe fr env m ws) := by
   have hf' := fresh_spec st₁ l.size
   rw [hf] at hf'; simp only at hf'
   obtain ⟨hnd, hlsl, hrange, hn₂, hr₂, hrC₂⟩ := hf'
@@ -731,20 +734,20 @@ theorem ExprRes.ite {Γ : List (Ty N)} {st st₁ st₂ : St N} {ctx : Ctx} (hctx
     obtain ⟨NC, hrunC⟩ := hrunC env
     obtain ⟨NT, hrunT⟩ := hrunT env
     obtain ⟨NE, hrunE⟩ := hrunE env
-    refine ⟨NC + (NT + NE), fun s₀ hc hfree => ?_⟩
-    obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC s₀ hc (by omega)
+    refine ⟨NC + (NT + NE), fun fr s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hcv⟩ := hrunC fr s₀ hc (by omega)
     have hc₁ : CtxRel (W₀.instW R C) st₂.resolve ctx lv fr env s₁ := by
       rw [hst₂.2.1, hsC.2.1]; exact CtxRel_frame W₀ R C hW hctx hfr₁ hc
     have hfree₁ := hfr₁.free_le
     -- the branch taken: the statements of its value from `s₁`, then the stores
     have branch : ∀ (st' : St N) (v : Val N) (P : WRel W₀ R C Γ) (Nv : Nat), StOK st₂ st' →
-        (∀ m ws, P env m ws → ws.length = l.size) →
+        (∀ m ws, P fr env m ws → ws.length = l.size) →
         (∀ (s : L.St), CtxRel (W₀.instW R C) st'.resolve ctx lv fr env s → Nv ≤ free s.mem →
-          ∃ s', RunsTo prog v.stmts s .normal s' ∧ Frame st'.next Nv s s' ∧ P env s'.mem (v.vals.map (pval s'.loc))) →
+          ∃ s', RunsTo prog v.stmts s .normal s' ∧ Frame st'.next Nv s s' ∧ P fr env s'.mem (v.vals.map (pval s'.loc))) →
         v.vals.all pureE = true → (∀ e' ∈ v.vals, readsIn ctx st'.next v.st.next e') → StOK st' v.st →
         Nv ≤ free s₁.mem → CtxRel (W₀.instW R C) st'.resolve ctx lv fr env s₁ →
         ∃ s₃, RunsTo prog (v.stmts ++ sets ls v.vals) s₁ .normal s₃ ∧ Frame st.next (NC + Nv) s₀ s₃ ∧
-          P env s₃.mem ((vars ls).map (pval s₃.loc)) := by
+          P fr env s₃.mem ((vars ls).map (pval s₃.loc)) := by
       intro st' v P Nv hst' hlen' hrunV hpV hrV hsV hfreeV hc'
       obtain ⟨s₂, hrun₂, hfr₂, hw₂⟩ := hrunV s₁ hc' hfreeV
       have hlenv : ls.length = v.vals.length := by rw [hlsl, ← hlen' _ _ hw₂, List.length_map]
@@ -761,12 +764,12 @@ theorem ExprRes.ite {Γ : List (Ty N)} {st st₁ st₂ : St N} {ctx : Ctx} (hctx
       · rw [vars_map_pval, hmap₃, hm₃]; exact hw₂
     beta_reduce
     cases hb : b env
-    · obtain ⟨s₃, hrun₃, hfr₃, hw₃⟩ := branch vt.st ve Pe NE hsT (fun m ws => (hlen env m ws).2) hrunE hpE hrE hsE
+    · obtain ⟨s₃, hrun₃, hfr₃, hw₃⟩ := branch vt.st ve Pe NE hsT (fun m ws => (hlen fr env m ws).2) (hrunE fr) hpE hrE hsE
         (by omega) (by rw [hsT.2.1]; exact hc₁)
       refine ⟨s₃, RunsTo.append hrun₁ (RunsTo.cons (RunsTo.ite_false hpC (by rw [hcv, hb]) hrun₃)
         (RunsTo.nil _ _)), hfr₃.mono_N (by omega), ?_⟩
       simp only [Bool.false_eq_true, ↓reduceIte]; exact hw₃
-    · obtain ⟨s₃, hrun₃, hfr₃, hw₃⟩ := branch st₂ vt Pt NT (StOK.refl _) (fun m ws => (hlen env m ws).1) hrunT hpT hrT hsT
+    · obtain ⟨s₃, hrun₃, hfr₃, hw₃⟩ := branch st₂ vt Pt NT (StOK.refl _) (fun m ws => (hlen fr env m ws).1) (hrunT fr) hpT hrT hsT
         (by omega) hc₁
       refine ⟨s₃, RunsTo.append hrun₁ (RunsTo.cons (RunsTo.ite_true hpC (by rw [hcv, hb]) hrun₃)
         (RunsTo.nil _ _)), hfr₃.mono_N (by omega), ?_⟩
@@ -777,17 +780,17 @@ include hW in
 the fresh locals -/
 theorem ExprRes.call {Γ inputs : List (Ty N)} {output : Ty N} {st : St N} {ctx : Ctx}
     {as : Val N} {ls₀ : List Layout} {args : Env N (W₀.instW R C).env Γ → Env N (W₀.instW R C).env inputs}
-    (hA : ExprRes W₀ R C prog st ctx lv fr as (RelEnv W₀ R C fr ls₀ inputs args))
+    (hA : ExprRes W₀ R C prog st ctx lv as (RelEnv W₀ R C ls₀ inputs args))
     (name : String) (impl : Env N (W₀.instW R C).env inputs → output.denote (W₀.instW R C).env) (l : Layout)
     (hpl : output.plain) (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C output) = .ok l)
-    (hrun : ∀ xs, ∃ Nb, ∀ (mem : L.Mem) (ws : List L.Word), ArenaOK mem → (∀ a, fr a → a < top mem) →
+    (hrun : ∀ xs, ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word), ArenaOK mem → (∀ a, fr a → a < top mem) →
       RepEnvF (W₀.instW R C) fr mem ls₀ inputs xs ws → Nb ≤ free mem →
       ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧ MemExt mem mem' ∧ top mem' ≤ top mem + Nb ∧
         RepF (W₀.instW R C) fr mem' l output (impl xs) ws')
     {st₁ st₂ : St N} (hst₁ : StOK as.st st₁) (hn₁ : st₁.next = as.st.next) {ls : List Nat}
     (hf : fresh st₁ l.size = (ls, st₂)) :
-    ExprRes W₀ R C prog st ctx lv fr ⟨as.stmts ++ [.call ls name as.vals], vars ls, st₂⟩
-      (Rel W₀ R C fr l output (fun env => impl (args env))) := by
+    ExprRes W₀ R C prog st ctx lv ⟨as.stmts ++ [.call ls name as.vals], vars ls, st₂⟩
+      (Rel W₀ R C l output (fun env => impl (args env))) := by
   have hf' := fresh_spec st₁ l.size
   rw [hf] at hf'; simp only at hf'
   obtain ⟨hnd, hlsl, hrange, hn₂, hr₂, hrC₂⟩ := hf'
@@ -801,10 +804,10 @@ theorem ExprRes.call {Γ inputs : List (Ty N)} {output : Ty N} {st : St N} {ctx 
   · intro env
     obtain ⟨NA, hrunA⟩ := hrunA env
     obtain ⟨NF, hrunF⟩ := hrun (args env)
-    refine ⟨NA + NF, fun s₀ hc hfree => ?_⟩
-    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc (by omega)
+    refine ⟨NA + NF, fun fr s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc (by omega)
     have hfree₁ := hfr₁.free_le
-    obtain ⟨n, mem', ws', hn, hext, htop, hrep⟩ := hrunF s₁.mem _ hfr₁.1.ok
+    obtain ⟨n, mem', ws', hn, hext, htop, hrep⟩ := hrunF fr s₁.mem _ hfr₁.1.ok
       (fun a ha => Nat.lt_of_lt_of_le (hc.below a ha) hfr₁.1.le_top) hw₁ (by omega)
     have hinv := invoke_of_run prog n name _ s₁ _ _ hn
     have hexec := exec_call prog n ls name as.vals hpA s₁ _ _ hinv
@@ -1118,18 +1121,18 @@ include hW hal in
 then the stores; the block holds the chunks of the words of the result (`chunkW`, which
 the chunks of the expressions compute, `chunk`) -/
 theorem ExprRes.allocBlock {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBelow ctx st.next)
-    {as : Val N} {P : WRel W₀ R C Γ} (hP : P.Mono) (hA : ExprRes W₀ R C prog st ctx lv fr as P)
+    {as : Val N} {P : WRel W₀ R C Γ} (hP : P.Mono) (hA : ExprRes W₀ R C prog st ctx lv as P)
     (cnt k : Nat) (hfit : cnt * k < 2 ^ 64) (hcnt : cnt < 2 ^ 64)
     (chunk : List L.Expr → Nat → List L.Expr) (chunkW : List L.Word → Nat → List L.Word)
     (hchunk : ∀ (vals : List L.Expr) (loc : L.Locals) (i : Nat),
       (chunk vals i).map (pval loc) = chunkW (vals.map (pval loc)) i)
     (hsub : ∀ (vals : List L.Expr) (i : Nat), ∀ e ∈ chunk vals i, e ∈ vals)
-    (hlenc : ∀ env m ws, P env m ws → ∀ i, i < cnt → (chunkW ws i).length = k)
+    (hlenc : ∀ fr env m ws, P fr env m ws → ∀ i, i < cnt → (chunkW ws i).length = k)
     {sa : List L.Stmt} {o : Nat} {st₂ : St N} (halloc : allocTo as.st (word (cnt * k)) = (sa, o, st₂)) :
-    ExprRes W₀ R C prog st ctx lv fr
+    ExprRes W₀ R C prog st ctx lv
       ⟨as.stmts ++ sa ++ (List.range cnt).flatMap (fun i => storeWords (.var o) (word i) k (chunk as.vals i)),
         [.var o], st₂⟩
-      (fun env m ws => ∃ off wsA, ws = [UInt64.ofNat off] ∧ off + cnt * k ≤ top m ∧ P env m wsA ∧
+      (fun fr env m ws => ∃ off wsA, ws = [UInt64.ofNat off] ∧ off + cnt * k ≤ top m ∧ P fr env m wsA ∧
         (∀ i, i < cnt → heapWords m (off + i * k) k = chunkW wsA i) ∧ ∀ a, fr a → a < off) := by
   obtain ⟨rfl, rfl, hn₂, hr₂, hrC₂⟩ := allocTo_eq halloc
   obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
@@ -1140,8 +1143,8 @@ theorem ExprRes.allocBlock {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : Ct
     exact Or.inr ⟨hsA.1, hn₂ ▸ Nat.lt_succ_self _⟩
   · intro env
     obtain ⟨NA, hrunA⟩ := hrunA env
-    refine ⟨NA + cnt * k, fun s₀ hc hfree => ?_⟩
-    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc (by omega)
+    refine ⟨NA + cnt * k, fun fr s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc (by omega)
     have hok₁ := hfr₁.1.ok
     have hfree₁ := hfr₁.free_le
     have hn : (pval s₁.loc (word (cnt * k))).toNat ≤ free s₁.mem := by
@@ -1166,7 +1169,7 @@ theorem ExprRes.allocBlock {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : Ct
       (fun hpos => Nat.lt_of_le_of_lt (Nat.le_mul_of_pos_left k hpos) hfit) s₂ (top s₁.mem) hcnt
       (fun i hi => ⟨List.all_eq_true.mpr fun e he => List.all_eq_true.mp hpA e (hsub _ i e he),
         by rw [← List.length_map (pval s₂.loc), List.map_congr_left (fun e he => hvals e (hsub _ i e he)), hchunk]
-           exact hlenc env s₁.mem _ hwA i hi⟩)
+           exact hlenc fr env s₁.mem _ hwA i hi⟩)
       (by simp only [hs₂, ↓reduceIte]; exact (ofNat_top _).symm)
       (by rw [hsz₂]; have := hok₁.1; unfold free at hfree₁ hfree; omega) (by rw [hsz₂]; exact hok₁.2)
     refine ⟨{ mem := m₃, loc := s₂.loc }, ?_, ?_, ?_⟩
@@ -1186,7 +1189,7 @@ theorem ExprRes.allocBlock {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : Ct
         rw [e, ofNat_top]
       · show top s₁.mem + cnt * k ≤ top m₃
         rw [hw₃.top_eq, htop₂]
-      · exact hP env _ _ _ (MemExt.of_writeAbove hext₂ hw₃) hwA
+      · exact hP fr env _ _ _ (MemExt.of_writeAbove hext₂ hw₃) hwA
       · rw [hwords₃ i hi, List.map_congr_left (fun e he => hvals e (hsub _ i e he)), hchunk]
 
 include hW hal in
@@ -1196,24 +1199,24 @@ local `li`) replaced by the values of a result: the allocation, the copy, the st
 (`copyBlock`, `storeWords`). The values are the offset of the fresh block, then the
 `extra` values of the context (the length of a slice). -/
 theorem ExprRes.copyStore {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBelow ctx st.next)
-    {va : Val N} {P : WRel W₀ R C Γ} (hP : P.Mono) (hA : ExprRes W₀ R C prog st ctx lv fr va P)
-    (k : Nat) (hlenP : ∀ env m ws, P env m ws → ws.length = k)
+    {va : Val N} {P : WRel W₀ R C Γ} (hP : P.Mono) (hA : ExprRes W₀ R C prog st ctx lv va P)
+    (k : Nat) (hlenP : ∀ fr env m ws, P fr env m ws → ws.length = k)
     (la li : Nat) (hla : readsIn ctx st.next st.next (.var la)) (hli : readsIn ctx st.next st.next (.var li))
     (ce : L.Expr) (hce : pureE ce = true) (hcer : readsIn ctx st.next st.next ce)
     (extra : List L.Expr) (hpx : extra.all pureE = true) (hrx : ∀ e ∈ extra, readsIn ctx st.next st.next e)
     (cnt : Env N (W₀.instW R C).env Γ → Nat)
-    (Rc : Env N (W₀.instW R C).env Γ → L.Mem → Nat → Nat → List L.Word → Prop)
-    (hRc : ∀ env m m' idx offv we, MemExt m m' → Rc env m idx offv we → Rc env m' idx offv we)
-    (hcont : ∀ env s, CtxRel (W₀.instW R C) st.resolve ctx lv fr env s → ∃ idx offv,
+    (Rc : (Nat → Prop) → Env N (W₀.instW R C).env Γ → L.Mem → Nat → Nat → List L.Word → Prop)
+    (hRc : ∀ fr env m m' idx offv we, MemExt m m' → Rc fr env m idx offv we → Rc fr env m' idx offv we)
+    (hcont : ∀ fr env s, CtxRel (W₀.instW R C) st.resolve ctx lv fr env s → ∃ idx offv,
       pval s.loc ce = UInt64.ofNat (cnt env * k) ∧ s.loc la = UInt64.ofNat offv ∧ s.loc li = UInt64.ofNat idx ∧
       idx < cnt env ∧ idx < 2 ^ 64 ∧ cnt env * k < 2 ^ 64 ∧ offv + cnt env * k ≤ top s.mem ∧
-      Rc env s.mem idx offv (extra.map (pval s.loc)))
+      Rc fr env s.mem idx offv (extra.map (pval s.loc)))
     {sa : List L.Stmt} {o : Nat} {st₂ : St N} (halloc : allocTo va.st ce = (sa, o, st₂)) :
-    ExprRes W₀ R C prog st ctx lv fr
+    ExprRes W₀ R C prog st ctx lv
       ⟨va.stmts ++ sa ++ [copyBlock (.var o) (.var la) ce] ++ storeWords (.var o) (.var li) k va.vals,
         .var o :: extra, st₂⟩
-      (fun env m ws => ∃ off idx offv wsA we, ws = UInt64.ofNat off :: we ∧ off + cnt env * k ≤ top m ∧
-        Rc env m idx offv we ∧ idx < cnt env ∧ P env m wsA ∧ heapWords m (off + idx * k) k = wsA ∧
+      (fun fr env m ws => ∃ off idx offv wsA we, ws = UInt64.ofNat off :: we ∧ off + cnt env * k ≤ top m ∧
+        Rc fr env m idx offv we ∧ idx < cnt env ∧ P fr env m wsA ∧ heapWords m (off + idx * k) k = wsA ∧
         (∀ j, j < cnt env → j ≠ idx → heapWords m (off + j * k) k = heapWords m (offv + j * k) k) ∧
         ∀ a, fr a → a < off) := by
   obtain ⟨rfl, rfl, hn₂, hr₂, hrC₂⟩ := allocTo_eq halloc
@@ -1226,12 +1229,12 @@ theorem ExprRes.copyStore {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : Ctx
     · exact readsIn_mono (Nat.le_refl _) (by rw [hn₂]; exact Nat.le_succ_of_le hsA.1) e' (hrx e' he')
   · intro env
     obtain ⟨NA, hrunA⟩ := hrunA env
-    refine ⟨NA + cnt env * k, fun s₀ hc hfree => ?_⟩
-    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc (by omega)
+    refine ⟨NA + cnt env * k, fun fr s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc (by omega)
     have hok₁ := hfr₁.1.ok
     have hfree₁ := hfr₁.free_le
     have hc₁ : CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₁ := CtxRel_frame W₀ R C hW hctx hfr₁ hc
-    obtain ⟨idx, offv, hcev, hla₁, hli₁, hidx, hidx', hfit, hsrc, hRc₁⟩ := hcont env s₁ hc₁
+    obtain ⟨idx, offv, hcev, hla₁, hli₁, hidx, hidx', hfit, hsrc, hRc₁⟩ := hcont fr env s₁ hc₁
     have hn : (pval s₁.loc ce).toNat ≤ free s₁.mem := by
       rw [hcev, UInt64.toNat_ofNat_of_lt' hfit]; omega
     have hex := exec_alloc prog hal 0 va.st.next ce hce s₁ hok₁ hn
@@ -1251,7 +1254,7 @@ theorem ExprRes.copyStore {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : Ctx
     have hla₂ : s₂.loc la = UInt64.ofNat offv := by rw [← hla₁]; exact hpre (.var la) hla
     have hli₂ : s₂.loc li = UInt64.ofNat idx := by rw [← hli₁]; exact hpre (.var li) hli
     have hce₂ : pval s₂.loc ce = UInt64.ofNat (cnt env * k) := by rw [← hcev]; exact hpre ce hcer
-    have hlenv : va.vals.length = k := by have := hlenP env s₁.mem _ hw₁; simpa using this
+    have hlenv : va.vals.length = k := by have := hlenP fr env s₁.mem _ hw₁; simpa using this
     have hoff₂ : s₂.loc va.st.next = UInt64.ofNat (top s₁.mem) := by
       show (if va.st.next = va.st.next then s₁.mem.glob TOP else s₁.loc va.st.next) = _
       rw [if_pos rfl]; exact (ofNat_top _).symm
@@ -1265,8 +1268,8 @@ theorem ExprRes.copyStore {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : Ctx
     · refine Frame.trans hfr₁ ⟨hext₃, ?_, fun x hx => hloc₂ x (by have := hsA.1; omega)⟩ (Nat.le_refl _)
       show top m₃ ≤ top s₁.mem + cnt env * k
       rw [hw₃.top_eq, htop₂]
-    · refine ⟨top s₁.mem, idx, offv, va.vals.map (pval s₁.loc), extra.map (pval s₁.loc), ?_, ?_, hRc _ _ _ _ _ _ hext₃ hRc₁,
-        hidx, hP env _ _ _ hext₃ hw₁, ?_, fun j hj hne => ?_, fun a ha => Nat.lt_of_lt_of_le (hc.below a ha) hfr₁.1.le_top⟩
+    · refine ⟨top s₁.mem, idx, offv, va.vals.map (pval s₁.loc), extra.map (pval s₁.loc), ?_, ?_, hRc _ _ _ _ _ _ _ hext₃ hRc₁,
+        hidx, hP fr env _ _ _ hext₃ hw₁, ?_, fun j hj hne => ?_, fun a ha => Nat.lt_of_lt_of_le (hc.below a ha) hfr₁.1.le_top⟩
       · show s₂.loc va.st.next :: extra.map (pval s₂.loc) = _
         rw [hoff₂, List.map_congr_left (fun e he => hpre e (hrx e he))]
       · show top s₁.mem + cnt env * k ≤ top m₃
@@ -1341,44 +1344,44 @@ theorem rep_len {st : St N} (hres : st.resolve = subst R C) {τ : Ty N} (hpl : �
 /-- The statement of the expression theorem, for the expressions of size at most `n` -/
 def ExprP (n : Nat) : Prop :=
   ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
-    ∀ (lv fr : Nat → Prop) {Γ : List (Ty N)} {τ : Ty N} (e : IExpr N F G (W₀.instW R C).env Γ τ), (∀ i ∈ e.fvs, lv i) → sizeOf e ≤ n →
+    ∀ (lv : Nat → Prop) {Γ : List (Ty N)} {τ : Ty N} (e : IExpr N F G (W₀.instW R C).env Γ τ), (∀ i ∈ e.fvs, lv i) → sizeOf e ≤ n →
     e.std → e.callees W₀ R C prog → ∀ (v : Val N), expr st ctx e = .ok v →
     ∀ (l : Layout), layout st.resolve τ = .ok l →
-    ExprRes W₀ R C prog st ctx lv fr v (Rel W₀ R C fr l τ (fun env => e.denote env))
+    ExprRes W₀ R C prog st ctx lv v (Rel W₀ R C l τ (fun env => e.denote env))
 
 def ExprsP (n : Nat) : Prop :=
   ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
-    ∀ (lv fr : Nat → Prop) {Γ : List (Ty N)} {tys : List (Ty N)} (es : IExprs N F G (W₀.instW R C).env Γ tys), (∀ i ∈ es.fvs, lv i) → sizeOf es ≤ n →
+    ∀ (lv : Nat → Prop) {Γ : List (Ty N)} {tys : List (Ty N)} (es : IExprs N F G (W₀.instW R C).env Γ tys), (∀ i ∈ es.fvs, lv i) → sizeOf es ≤ n →
     es.std → es.callees W₀ R C prog → ∀ (v : Val N), exprs st ctx es = .ok v →
     ∀ (ls : List Layout), layoutsAt (layoutF (maxDepth - 1)) (substs R C tys) = .ok ls →
-    ExprRes W₀ R C prog st ctx lv fr v (RelEnv W₀ R C fr ls tys (fun env => es.denote env))
+    ExprRes W₀ R C prog st ctx lv v (RelEnv W₀ R C ls tys (fun env => es.denote env))
 
 def CondP (n : Nat) : Prop :=
   ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
-    ∀ (lv fr : Nat → Prop) {Γ : List (Ty N)} (c : ICond N F G (W₀.instW R C).env Γ), (∀ i ∈ c.fvs, lv i) → sizeOf c ≤ n →
+    ∀ (lv : Nat → Prop) {Γ : List (Ty N)} (c : ICond N F G (W₀.instW R C).env Γ), (∀ i ∈ c.fvs, lv i) → sizeOf c ≤ n →
     c.std → c.callees W₀ R C prog → ∀ (cnd : L.Cond) (st' : St N) (ss : List L.Stmt),
     cond st ctx c = .ok (cnd, st', ss) →
-    CondRes W₀ R C prog st ctx lv fr cnd st' ss (fun env => @decide (c.denote env).prop (c.denote env).dec)
+    CondRes W₀ R C prog st ctx lv cnd st' ss (fun env => @decide (c.denote env).prop (c.denote env).dec)
 
 def CondWP (n : Nat) : Prop :=
   ∀ (st : St N), st.resolve = subst R C → st.resolveC = substCArg C → ∀ (ctx : Ctx), CtxBelow ctx st.next →
-    ∀ (lv fr : Nat → Prop) {Γ : List (Ty N)} (c : ICond N F G (W₀.instW R C).env Γ), (∀ i ∈ c.fvs, lv i) → sizeOf c ≤ n →
+    ∀ (lv : Nat → Prop) {Γ : List (Ty N)} (c : ICond N F G (W₀.instW R C).env Γ), (∀ i ∈ c.fvs, lv i) → sizeOf c ≤ n →
     c.std → c.callees W₀ R C prog → ∀ (e : L.Expr) (st' : St N) (ss : List L.Stmt),
     condW st ctx c = .ok (e, st', ss) →
-    ExprRes W₀ R C prog st ctx lv fr ⟨ss, [e], st'⟩
-      (fun env _ ws => ws = [boolWord (@decide (c.denote env).prop (c.denote env).dec)])
+    ExprRes W₀ R C prog st ctx lv ⟨ss, [e], st'⟩
+      (fun _ env _ ws => ws = [boolWord (@decide (c.denote env).prop (c.denote env).dec)])
 
 /-- A word relation on a scalar, from the clause of the representation -/
 theorem rel_scalar {Γ : List (Ty N)} (ty : ScalarTy) (val : Env N (W₀.instW R C).env Γ → ty.denote)
     (env : Env N (W₀.instW R C).env Γ) (m : L.Mem) (w : L.Word) :
-    Rel W₀ R C fr .word (.scalar ty) val env m [w] ↔ w = scalarWord ty (val env) := by
+    Rel W₀ R C .word (.scalar ty) val fr env m [w] ↔ w = scalarWord ty (val env) := by
   simp only [Rel]
   rw [RepF_iff_of_noread (fun m' a => fpW_word_not m' _ a) (fun m m' h => by rw [Rep_scalar] at h ⊢; exact h)]
   simp only [Rep_scalar, List.cons.injEq, and_true]
 
 theorem rel_limbs {Γ : List (Ty N)} (ty : ScalarTy) (val : Env N (W₀.instW R C).env Γ → ty.denote)
     (env : Env N (W₀.instW R C).env Γ) (m : L.Mem) (ws : List L.Word) :
-    Rel W₀ R C fr (.limbs 2) (.scalar ty) val env m ws ↔ ws = limbsOf 2 (scalarNat ty (val env)) := by
+    Rel W₀ R C (.limbs 2) (.scalar ty) val fr env m ws ↔ ws = limbsOf 2 (scalarNat ty (val env)) := by
   simp only [Rel]
   rw [RepF_iff_of_noread (fun m' a => fpW_limbs_not m' 2 _ a) (fun m m' h => by rw [Rep_limbs] at h ⊢; exact h)]
   simp only [Rep_limbs]
@@ -1389,7 +1392,7 @@ theorem layout_wide (st : St N) (hres : st.resolve = subst R C) (ty : ScalarTy) 
 
 theorem rel_bool {Γ : List (Ty N)} (val : Env N (W₀.instW R C).env Γ → Bool)
     (env : Env N (W₀.instW R C).env Γ) (m : L.Mem) (w : L.Word) :
-    Rel W₀ R C fr .word .bool val env m [w] ↔ w = boolWord (val env) := by
+    Rel W₀ R C .word .bool val fr env m [w] ↔ w = boolWord (val env) := by
   simp only [Rel]
   rw [RepF_iff_of_noread (fun m' a => fpW_word_not m' _ a) (fun m m' h => by rw [Rep_bool] at h ⊢; exact h)]
   simp only [Rep_bool, List.cons.injEq, and_true]
@@ -1397,7 +1400,7 @@ theorem rel_bool {Γ : List (Ty N)} (val : Env N (W₀.instW R C).env Γ → Boo
 include hW in
 /-- The relations of the theorem are stable under the extension of the memory -/
 theorem relMono {Γ : List (Ty N)} (l : Layout) (τ : Ty N)
-    (val : Env N (W₀.instW R C).env Γ → τ.denote (W₀.instW R C).env) : (Rel W₀ R C fr l τ val).Mono :=
+    (val : Env N (W₀.instW R C).env Γ → τ.denote (W₀.instW R C).env) : (Rel W₀ R C l τ val).Mono :=
   Rel.mono W₀ R C hW l τ val
 
 set_option maxHeartbeats 1000000 in
@@ -1407,14 +1410,14 @@ theorem expr_correct_aux : ∀ (n : Nat),
       CondP (F := F) (G := G) W₀ R C prog n ∧ CondWP (F := F) (G := G) W₀ R C prog n
   | 0 => by
     refine ⟨?_, ?_, ?_, ?_⟩
-    · intro st _ _ ctx _ lv fr Γ τ e _ hn; cases e <;> simp at hn
-    · intro st _ _ ctx _ lv fr Γ tys es _ hn; cases es <;> simp at hn
-    · intro st _ _ ctx _ lv fr Γ c _ hn; cases c <;> simp at hn
-    · intro st _ _ ctx _ lv fr Γ c _ hn; cases c <;> simp at hn
+    · intro st _ _ ctx _ lv Γ τ e _ hn; cases e <;> simp at hn
+    · intro st _ _ ctx _ lv Γ tys es _ hn; cases es <;> simp at hn
+    · intro st _ _ ctx _ lv Γ c _ hn; cases c <;> simp at hn
+    · intro st _ _ ctx _ lv Γ c _ hn; cases c <;> simp at hn
   | n + 1 => by
     obtain ⟨ihe, ihes, ihc, ihcw⟩ := expr_correct_aux n
     refine ⟨?_, ?_, ?_, ?_⟩
-    · intro st hres hresC ctx hctxb lv fr Γ τ e hlv hsz hstd hcal v h l hl
+    · intro st hres hresC ctx hctxb lv Γ τ e hlv hsz hstd hcal v h l hl
       cases e with
       | var x =>
           cases hls : ctx[x.toNat]? with
@@ -1424,7 +1427,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             cases h
             refine ExprRes.pure W₀ R C prog st ctx _ (by simp [vars, List.all_map, pureE])
               (readsIn_vars ls (List.mem_of_getElem? hls)) ?_
-            intro env s hctx
+            intro fr env s hctx
             obtain ⟨ls', hls', hw⟩ := hctx.repF x (hlv _ (by simp [IExpr.fvs])) hl
             rw [hls] at hls'
             cases hls'
@@ -1441,7 +1444,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             cases hl
             refine ExprRes.pure W₀ R C prog st ctx _ (List.all_eq_true.mpr (litL_closed closed_pure 2 n))
               (litL_closed (closed_reads _ _ _) 2 n) ?_
-            intro env s _
+            intro fr env s _
             rw [rel_limbs, pval_litL]
             simp only [IExpr.denote]
             exact (limbs_uLit ty hw n hn).symm
@@ -1454,7 +1457,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
               rw [layout_eq R C st hres] at hl
               obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb
               refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
-              intro env s _
+              intro fr env s _
               simp only [List.map]
               rw [rel_scalar]
               simp only [pval_word, IExpr.denote, scalarWord_uscalarLit hplat ty hb n hn]
@@ -1468,7 +1471,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             cases hl
             refine ExprRes.pure W₀ R C prog st ctx _ (List.all_eq_true.mpr (litL_closed closed_pure 2 _))
               (litL_closed (closed_reads _ _ _) 2 _) ?_
-            intro env s _
+            intro fr env s _
             rw [rel_limbs, pval_litL]
             simp only [IExpr.denote]
             exact (limbs_iLit ty hw n hn).symm
@@ -1481,7 +1484,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
               rw [layout_eq R C st hres] at hl
               obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hb
               refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
-              intro env s _
+              intro fr env s _
               simp only [List.map]
               rw [rel_scalar]
               simp only [pval_word, IExpr.denote, scalarWord_iscalarLit hplat ty hb n hn]
@@ -1491,7 +1494,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
           rw [layout_eq R C st hres] at hl
           obtain rfl := layoutAt_bool _ _ hl
           refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
-          intro env s _
+          intro fr env s _
           simp only [List.map]
           rw [rel_bool]
           cases b <;> simp [IExpr.denote, pval, word, boolWord]
@@ -1501,7 +1504,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
           rw [layout_eq R C st hres] at hl
           obtain rfl := layoutAt_unit _ _ hl
           refine ExprRes.pure W₀ R C prog st ctx _ rfl (readsIn_word_mem _ _ _ _) ?_
-          intro env s _
+          intro fr env s _
           refine RepF.noread (fun m' a => fpW_word_not m' _ a) (fun m' => ?_)
           simp only [List.map, Rep_unit]; rfl
       | scalarBitop op ty a b =>
@@ -1513,12 +1516,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · cases h
             · rename_i va hva
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
               split at h
               · cases h
               · rename_i vb hvb
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstd.2 hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
                 simp only [Pure.pure, Except.pure] at h
                 cases h
@@ -1529,7 +1532,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   exact List.all_eq_true.mpr (bitL_closed closed_pure _ _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb))
                 · intro hra hrb
                   exact bitL_closed (closed_reads _ _ _) _ _ _ hra hrb
-                · intro env m loc hwa hwb
+                · intro fr env m loc hwa hwb
                   rw [rel_limbs] at hwa hwb ⊢
                   rw [pval_bitL, hwa, hwb, limbs_bitop]
                   simp only [IExpr.denote]
@@ -1540,12 +1543,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
               split at h
               · cases h
               · rename_i va hva
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 va hva .word
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 va hva .word
                   (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
                 split at h
                 · cases h
                 · rename_i vb hvb
-                  have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                  have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                     (by simp at hsz; omega) hstd.2 hcal.2 vb hvb .word
                     (by rw [layout_eq R C va.st (hA.1.res hres)]; exact layoutAt_scalar_ok _ _ hb)
                   split at h
@@ -1563,7 +1566,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                       simp [pureE, hpa, hpb]
                     · rw [ha', hb']; intro hra hrb
                       exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                    · rw [ha', hb']; intro env m loc hwa hwb
+                    · rw [ha', hb']; intro fr env m loc hwa hwb
                       simp only [List.map] at hwa hwb ⊢
                       rw [rel_scalar] at hwa hwb; rw [rel_scalar]
                       simp only [pval, hwa, hwb, IExpr.denote, scalarWord_bitop hplat op ty hb]
@@ -1576,7 +1579,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · cases h
             · rename_i va hva
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
               simp only [Pure.pure, Except.pure] at h
               cases h
@@ -1585,7 +1588,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
               refine ExprRes.map W₀ R C prog hA _ ?_ ?_ ?_
               · intro hpa; exact List.all_eq_true.mpr (notL_closed closed_pure _ (List.all_eq_true.mp hpa))
               · intro hra; exact notL_closed (closed_reads _ _ _) _ hra
-              · intro env m loc hwa
+              · intro fr env m loc hwa
                 rw [rel_limbs] at hwa ⊢
                 rw [pval_notL, hwa, limbs_bitNot ty hw]
                 simp only [IExpr.denote]
@@ -1596,7 +1599,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
               split at h
               · cases h
               · rename_i va hva
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
                   (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hb)
                 split at h
                 · cases h
@@ -1613,7 +1616,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureE, hpa, pureE_word]
                   · rw [ha']; intro hra
                     exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (readsIn_word ..))
-                  · rw [ha']; intro env m loc hwa
+                  · rw [ha']; intro fr env m loc hwa
                     simp only [List.map] at hwa ⊢
                     rw [rel_scalar] at hwa; rw [rel_scalar]
                     simp only [pval, hwa, pval_word, IExpr.denote, scalarWord_bitNot hplat ty hb]
@@ -1627,7 +1630,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · cases h
             · rename_i va hva
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva (.limbs 2)
                 (layout_wide R C st hres src hws)
               split at h
               · rename_i hwt
@@ -1636,7 +1639,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 rw [layout_wide R C st hres tgt hwt] at hl
                 cases hl
                 refine ExprRes.congr W₀ R C prog hA ?_
-                intro env m loc hwa
+                intro fr env m loc hwa
                 rw [rel_limbs] at hwa ⊢
                 simp only [IExpr.denote]
                 rw [hwa, limbs_cast_ww src tgt hws hwt]
@@ -1657,7 +1660,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                       simp [pureE_norm _ _ hpa.1]
                     · rw [hvals]; intro hra
                       exact mem_single (readsIn_norm _ _ (hra _ List.mem_cons_self))
-                    · rw [hvals]; intro env m loc hwa
+                    · rw [hvals]; intro fr env m loc hwa
                       rw [rel_limbs] at hwa
                       simp only [List.map] at hwa ⊢
                       rw [rel_scalar, pval_norm]
@@ -1684,7 +1687,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     obtain ⟨ha', rfl, rfl⟩ := one_ok va a' st' ss hr
                     simp only [Pure.pure, Except.pure] at h
                     cases h
-                    have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
+                    have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
                       (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hbs)
                     rw [layout_wide R C st hres tgt hwt] at hl
                     cases hl
@@ -1694,7 +1697,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                       exact List.all_eq_true.mpr (extL_closed closed_pure _ _ hpa)
                     · rw [ha']; intro hra
                       exact extL_closed (closed_reads _ _ _) _ _ (hra _ (List.mem_singleton_self _))
-                    · rw [ha']; intro env m loc hwa
+                    · rw [ha']; intro fr env m loc hwa
                       simp only [List.map] at hwa
                       rw [rel_scalar] at hwa
                       rw [rel_limbs, pval_extL, hwa]
@@ -1711,7 +1714,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   split at h
                   · cases h
                   · rename_i va hva
-                    have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
+                    have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
                       (by rw [layout_eq R C st hres]; exact layoutAt_scalar_ok _ _ hbs)
                     split at h
                     · cases h
@@ -1728,7 +1731,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                         simp [pureE_norm _ _ hpa]
                       · rw [ha']; intro hra
                         exact mem_single (readsIn_norm _ _ (hra _ (List.mem_singleton_self _)))
-                      · rw [ha']; intro env m loc hwa
+                      · rw [ha']; intro fr env m loc hwa
                         simp only [List.map] at hwa ⊢
                         rw [rel_scalar] at hwa; rw [rel_scalar]
                         simp only [pval_norm, hwa, IExpr.denote, scalarWord_cast hplat src tgt hbs hbt]
@@ -1748,7 +1751,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 obtain ⟨hb', rfl, rfl⟩ := one_ok va b' st' ss hr
                 simp only [Pure.pure, Except.pure] at h
                 cases h
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
                   (by rw [layout_eq R C st hres]; rfl)
                 rw [layout_wide R C st hres tgt hwt] at hl
                 cases hl
@@ -1758,7 +1761,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   exact List.all_eq_true.mpr (extL_closed closed_pure _ _ hpa)
                 · rw [hb']; intro hra
                   exact extL_closed (closed_reads _ _ _) _ _ (hra _ (List.mem_singleton_self _))
-                · rw [hb']; intro env m loc hwa
+                · rw [hb']; intro fr env m loc hwa
                   simp only [List.map] at hwa
                   rw [rel_bool] at hwa
                   rw [rel_limbs, pval_extL, hwa]
@@ -1769,12 +1772,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
             · cases h
             · rename_i hct
               have hbt := check64_ok _ hct
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal v h .word
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal v h .word
                 (by rw [layout_eq R C st hres]; rfl)
               rw [layout_eq R C st hres] at hl
               obtain ⟨rfl, _⟩ := layoutAt_scalar _ _ _ hl hbt
               refine ExprRes.congr W₀ R C prog hA ?_
-              intro env m loc hwa
+              intro fr env m loc hwa
               have hlen := rep_len W₀ R C (hA.1.res hres) rfl (by rw [hA.1.2.1, layout_eq R C st hres]; rfl) hwa.1
               obtain ⟨w, hw⟩ := List.length_eq_one_iff.mp hlen
               rw [hw] at hwa ⊢
@@ -1787,12 +1790,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
           split at h
           · cases h
           · rename_i va hva
-            have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 va hva .word
+            have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 va hva .word
               (by rw [layout_eq R C st hres]; rfl)
             split at h
             · cases h
             · rename_i vb hvb
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstd.2 hcal.2 vb hvb .word
                 (by rw [layout_eq R C va.st (hA.1.res hres)]; rfl)
               split at h
@@ -1810,7 +1813,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   simp [pureE, hpa, hpb]
                 · rw [ha', hb']; intro hra hrb
                   exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                · rw [ha', hb']; intro env m loc hwa hwb
+                · rw [ha', hb']; intro fr env m loc hwa hwb
                   simp only [List.map] at hwa hwb ⊢
                   rw [rel_bool] at hwa hwb; rw [rel_bool]
                   simp only [pval, hwa, hwb, IExpr.denote]
@@ -1823,7 +1826,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
           split at h
           · cases h
           · rename_i va hva
-            have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
+            have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva .word
               (by rw [layout_eq R C st hres]; rfl)
             split at h
             · cases h
@@ -1840,7 +1843,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 simp [pureE, hpa, pureE_word]
               · rw [ha']; intro hra
                 exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (readsIn_word ..))
-              · rw [ha']; intro env m loc hwa
+              · rw [ha']; intro fr env m loc hwa
                 simp only [List.map] at hwa ⊢
                 rw [rel_bool] at hwa; rw [rel_bool]
                 simp only [pval, hwa, pval_word, IExpr.denote, L.BinOp.eval, decide_not, boolWord_not]
@@ -1856,12 +1859,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · cases h
             · rename_i va hva
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
               split at h
               · cases h
               · rename_i vb hvb
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
                 simp only [Pure.pure, Except.pure] at h
                 cases h
@@ -1873,7 +1876,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   exact cmpWideW_closed closed_pure _ _ _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb)
                 · intro hra hrb
                   exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
-                · intro env m loc hwa hwb
+                · intro fr env m loc hwa hwb
                   rw [rel_limbs] at hwa hwb
                   simp only [List.map]
                   rw [rel_bool, cmpWideW_ne]
@@ -1894,11 +1897,11 @@ theorem expr_correct_aux : ∀ (n : Nat),
               split at h
               · cases h
               · rename_i va hva
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
                 split at h
                 · cases h
                 · rename_i vb hvb
-                  have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                  have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                     (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                   split at h
                   · cases h
@@ -1915,7 +1918,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                       simp [pureE, hpa, hpb]
                     · rw [ha', hb']; intro hra hrb
                       exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                    · rw [ha', hb']; intro env m loc hwa hwb
+                    · rw [ha', hb']; intro fr env m loc hwa hwb
                       simp only [List.map] at hwa hwb ⊢
                       rw [rel_bool]
                       simp only [pval, IExpr.denote]
@@ -1929,13 +1932,13 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · cases h
           · rename_i r hr
             obtain ⟨e', st', ss⟩ := r
-            have hC := ihcw st hres hresC ctx hctxb lv fr c (by fvs_sub) (by simp at hsz; omega) hstd hcal e' st' ss hr
+            have hC := ihcw st hres hresC ctx hctxb lv c (by fvs_sub) (by simp at hsz; omega) hstd hcal e' st' ss hr
             simp only [Pure.pure, Except.pure] at h
             cases h
             rw [layout_eq R C st hres] at hl
             obtain rfl := layoutAt_bool _ _ hl
             refine ExprRes.congr W₀ R C prog hC ?_
-            intro env m loc hw
+            intro fr env m loc hw
             simp only [List.map] at hw ⊢
             rw [hw, rel_bool]
             simp only [IExpr.denote]
@@ -1949,7 +1952,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
           · cases h
           · rename_i r hr
             obtain ⟨cnd, st₁, ss⟩ := r
-            have hC := ihc st hres hresC ctx hctxb lv fr c (by fvs_sub) (by simp at hsz; omega) hstdc hcalc cnd st₁ ss hr
+            have hC := ihc st hres hresC ctx hctxb lv c (by fvs_sub) (by simp at hsz; omega) hstdc hcalc cnd st₁ ss hr
             split at h
             · cases h
             rename_i hpl'
@@ -1965,19 +1968,19 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · cases h
             · rename_i vt hvt
-              have hT := ihe st₂ (hst₂'.res hres) (hst₂'.resC hresC) ctx (hctxb.mono hst₂'.1) lv fr t (by fvs_sub)
+              have hT := ihe st₂ (hst₂'.res hres) (hst₂'.resC hresC) ctx (hctxb.mono hst₂'.1) lv t (by fvs_sub)
                 (by simp at hsz; omega) hstdt hcalt vt hvt l (by rw [hst₂'.2.1]; exact hl)
               split at h
               · cases h
               · rename_i ve hve
                 have hst₃ := hst₂'.trans hT.1
-                have hE := ihe vt.st (hst₃.res hres) (hst₃.resC hresC) ctx (hctxb.mono hst₃.1) lv fr e (by fvs_sub)
+                have hE := ihe vt.st (hst₃.res hres) (hst₃.resC hresC) ctx (hctxb.mono hst₃.1) lv e (by fvs_sub)
                   (by simp at hsz; omega) hstde hcale ve hve l (by rw [hst₃.2.1]; exact hl)
                 cases h
                 refine ExprRes.congr W₀ R C prog (ExprRes.ite W₀ R C prog hW hctxb hC hf
-                  (fun env m ws => ⟨fun hw => rep_len W₀ R C hres hpl hl hw.1, fun hw => rep_len W₀ R C hres hpl hl hw.1⟩)
+                  (fun _ env m ws => ⟨fun hw => rep_len W₀ R C hres hpl hl hw.1, fun hw => rep_len W₀ R C hres hpl hl hw.1⟩)
                   hT hE) ?_
-                intro env m loc hw
+                intro fr env m loc hw
                 simp only [Rel, IExpr.denote] at hw ⊢
                 by_cases hp : (c.denote env).prop
                 · rw [@decide_eq_true _ (c.denote env).dec hp] at hw
@@ -1994,9 +1997,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
           rw [layout_eq R C st hres] at hl
           simp only [subst] at hl
           obtain ⟨ls, rfl, hls⟩ := layoutAt_tuple _ _ _ hl
-          have hA := ihes st hres hresC ctx hctxb lv fr es (by fvs_sub) (by simp at hsz; omega) hstd hcal v (by simpa [expr] using h) ls hls
+          have hA := ihes st hres hresC ctx hctxb lv es (by fvs_sub) (by simp at hsz; omega) hstd hcal v (by simpa [expr] using h) ls hls
           refine ExprRes.congrOK W₀ R C prog hA ?_
-          intro env m loc hok hw
+          intro fr env m loc hok hw
           simp only [Rel, RelEnv, IExpr.denote] at hw ⊢
           refine RepF.of_rep W₀ R C hres hl₀ hok ?_ fun hpl a ha => ?_
           · rw [Rep_tuple]
@@ -2055,13 +2058,13 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     exact mapE_ok_getElem _ _ _ hvs vi hvi' hvi''
                   have hpΔ : Tys.plainB (T.variants.getD vi []) = true :=
                     List.all_eq_true.mp hpf _ (getD_mem_of_lt _ _ vi hvi')
-                  have hA := ihes st hres hresC ctx hctxb lv fr args (by fvs_sub) (by simp at hsz; omega) hstd hcal as has vs[vi]
+                  have hA := ihes st hres hresC ctx hctxb lv args (by fvs_sub) (by simp at hsz; omega) hstd hcal as has vs[vi]
                     (layoutsAt_of_checked R C hres targs cargs fields _ _ hlen (fun k h1 h2 => (hk' k h1 h2).2) hvsk)
                   have hlsk := layoutsAt_of_checked R C hres targs cargs fields _ _ hlen (fun k h1 h2 => (hk' k h1 h2).2) hvsk
                   have hplf : Tys.plainB fields = true :=
                     plainB_of_getElem _ fun j hj => (hk' j hj (by rw [← hlen]; exact hj)).1
                   refine ExprRes.mapOK W₀ R C prog hA _ (ctorVals_pure _ _ _ _) (readsIn_ctorVals _ _ _ _) ?_
-                  intro env m loc hok hwa
+                  intro fr env m loc hok hwa
                   rw [ctorVals_map]
                   simp only [Rel, RelEnv, IExpr.denote] at hwa ⊢
                   refine RepF.of_rep W₀ R C hres hl₀ hok ?_ fun hpl a ha hf => ?_
@@ -2150,7 +2153,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     subst hl'
                     have hpΔ : Tys.plainB (T.variants.getD 0 []) = true :=
                       List.all_eq_true.mp hpf _ (getD_mem_of_lt _ _ 0 (by omega))
-                    have hE := ihe st hres hresC ctx hctxb lv fr e (by fvs_sub) (by simp at hsz; omega) hstd hcal ve hve _ hlay
+                    have hE := ihe st hres hresC ctx hctxb lv e (by fvs_sub) (by simp at hsz; omega) hstd hcal ve hve _ hlay
                     have htag : decide (T.variants.length > 1) = false := by simp [h1]
                     refine ExprRes.mapOK W₀ R C prog hE _ ?_ ?_ ?_
                     · intro hpe
@@ -2158,7 +2161,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                         (List.mem_of_mem_drop (List.mem_of_mem_take he')))
                     · intro hre e' he'
                       exact hre e' (List.mem_of_mem_drop (List.mem_of_mem_take he'))
-                    intro env m loc hok hwe
+                    intro fr env m loc hok hwe
                     rw [List.map_take, List.map_drop]
                     simp only [Rel, IExpr.denote] at hwe ⊢
                     refine RepF.of_rep W₀ R C hres hl₀ hok ?_ fun hpl a ha hf => ?_
@@ -2232,11 +2235,11 @@ theorem expr_correct_aux : ∀ (n : Nat),
             refine ExprRes.congr W₀ R C prog (ExprRes.call W₀ R C prog hW (as := { vals := [], st := st })
               (args := fun _ => Env.nil)
               (ExprRes.pure W₀ R C prog st ctx [] rfl (fun _ h => (List.not_mem_nil h).elim)
-                (fun _ _ _ => by simp only [RelEnv, List.map, RepEnvF]))
+                (fun _ _ _ _ => by simp only [RelEnv, List.map, RepEnvF]))
               (instName R C (ctorName g) targs cargs)
               (fun (_ : Env N (W₀.instW R C).env []) => (IExpr.global (N := N) (F := F) (G := G) (Γ := []) g targs cargs τ hg).denote .nil)
-              l hpl hl₀ (hrun fr) hst₁ hn₁ hf) ?_
-            intro env m loc hw
+              l hpl hl₀ hrun hst₁ hn₁ hf) ?_
+            intro fr env m loc hw
             simp only [Rel, IExpr.denote] at hw ⊢
             exact hw
       | call f targs cargs inputs output h₁ h₂ args =>
@@ -2257,7 +2260,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             rename_i as has
             rw [resolveArgs_eq st R C hres hresC] at hins hout
             rw [hres] at hins hls₀
-            have hA := ihes st hres hresC ctx hctxb lv fr args (by fvs_sub) (by simp at hsz; omega) hstd hcal as has ls₀
+            have hA := ihes st hres hresC ctx hctxb lv args (by fvs_sub) (by simp at hsz; omega) hstd hcal as has ls₀
               (by rw [substs_eq_map]; exact hls₀)
             have hl' := hl
             rw [layout, hout] at hl'
@@ -2300,7 +2303,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 rcases he' with rfl | rfl
                 · exact hr _ (by simp [hva])
                 · exact readsIn_word ctx _ _ n₀
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 rw [hva] at hw
                 simp only [IExprs.denote, RepEnvF, List.map_cons, List.map_nil] at hw
                 obtain ⟨w₁, w₂, hr₁, hr₂, hws⟩ := hw
@@ -2359,7 +2362,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   exact hp.2) (fun hr e' he' => ?_) ?_
               · simp only [List.mem_cons, List.mem_nil_iff, or_false] at he'
                 subst he'; exact hr _ (by simp [hva])
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 rw [hva] at hw
                 simp only [IExprs.denote, RepEnvF, List.map_cons, List.map_nil] at hw
                 obtain ⟨w₁, w₂, hr₁, hr₂, hws⟩ := hw
@@ -2417,7 +2420,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   exact hp.2) (fun hr e' he' => ?_) ?_
               · simp only [List.mem_cons, List.mem_nil_iff, or_false] at he'
                 subst he'; exact hr _ (by simp [hva])
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 rw [hva] at hw
                 simp only [IExprs.denote, RepEnvF, List.map_cons, List.map_nil] at hw
                 obtain ⟨w₁, w₂, hr₁, hr₂, hws⟩ := hw
@@ -2460,7 +2463,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
               refine ExprRes.mapOK W₀ R C prog hA [word 0, word 0] (fun _ => rfl) (fun _ e' he' => ?_) ?_
               · simp only [List.mem_cons, List.mem_nil_iff, or_false] at he'
                 rcases he' with rfl | rfl <;> exact readsIn_word ctx _ _ 0
-              · intro env m loc hok _
+              · intro fr env m loc hok _
                 simp only [Rel, List.map_cons, List.map_nil, pval_word]
                 rw [IExpr.denote_call]
                 refine RepF.of_rep W₀ R C hres hl hok ?_ fun hpl a ha hf => ?_
@@ -2510,13 +2513,13 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 (RelEnv.mono W₀ R C hW _ _ _) hA n₀ le.size hfit'
                 (by have h32 : UScalar.cMax .Usize = 4294967295 := (by decide); omega)
                 (fun vals _ => vals) (fun ws _ => ws) (fun _ _ _ => rfl) (fun _ _ _ he => he) ?_ halloc) ?_
-              · intro env m ws hw i _
+              · intro fr env m ws hw i _
                 simp only [IExprs.denote, RepEnvF] at hw
                 obtain ⟨w₁, w₂, hr₁, hr₂, rfl⟩ := hw
                 subst hr₂
                 rw [List.append_nil]
                 exact rep_len W₀ R C hres (hpins 0 (by simp)) hlay₀ hr₁.1
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 obtain ⟨off, wsA, hws, hoff, hP, hchunks, hfresh⟩ := hw
                 simp only [IExprs.denote, RepEnvF] at hP
                 obtain ⟨w₁, w₂, hr₁, hr₂, rfl⟩ := hP
@@ -2581,7 +2584,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 subst he'
                 exact readsIn_bin _ _ _ (readsIn_cmpw _ _ _ (hr _ (by simp [hva])) (hr _ (by simp [hva])))
                   (readsIn_cmpw _ _ _ (hr _ (by simp [hva])) (hr _ (by simp [hva])))
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 rw [hva] at hw
                 simp only [IExprs.denote, RepEnvF, List.map_cons, List.map_nil] at hw
                 obtain ⟨w₁, w₂, hr₁, ⟨w₃, w₄, hr₃, hr₄, rfl⟩, hws⟩ := hw
@@ -2628,7 +2631,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
               split at h
               · cases h
               · rename_i as has
-                have hA := ihes st hres hresC ctx hctxb lv fr args (by fvs_sub) (by simp at hsz; omega) hstd hcala as has ls₀ hls₀
+                have hA := ihes st hres hresC ctx hctxb lv args (by fvs_sub) (by simp at hsz; omega) hstd hcala as has ls₀ hls₀
                 simp only [CompileL.call, slots, hA.1.2.1, hl, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
                 generalize hci : crateInst as.st (ctorName fn) targs cargs = p at h
                 obtain ⟨name, st₁⟩ := p
@@ -2640,8 +2643,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 obtain ⟨rfl, hst₁, hn₁⟩ := crateInst_ok R C (hA.1.res hres) (hA.1.resC hresC) _ _ _ hci
                 refine ExprRes.congr W₀ R C prog (ExprRes.call W₀ R C prog hW hA
                   (instName R C (ctorName fn) targs cargs) (callImpl (.crate fn) targs cargs inputs τ h₁ h₂)
-                  l hpl hl₀ (hrun fr) hst₁ hn₁ hf) ?_
-                intro env m loc hw
+                  l hpl hl₀ hrun hst₁ hn₁ hf) ?_
+                intro fr env m loc hw
                 simp only [Rel] at hw ⊢
                 rw [IExpr.denote_call]; exact hw
       | continue_ α β e =>
@@ -2655,13 +2658,13 @@ theorem expr_correct_aux : ∀ (n : Nat),
           split at h
           · cases h
           · rename_i ve hve
-            have hE := ihe st hres hresC ctx hctxb lv fr e (by fvs_sub) (by simp at hsz; omega) hstd hcal ve hve la
+            have hE := ihe st hres hresC ctx hctxb lv e (by fvs_sub) (by simp at hsz; omega) hstd hcal ve hve la
               (by rw [layout_eq R C st hres]; exact ha)
             simp only [slots, layout_eq R C st hres, hb, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
             cases h
             refine ExprRes.mapOK W₀ R C prog hE _ (fun hp => by simp [hp, List.all_replicate, pureE_word])
               (readsIn_cont _ _ _) ?_
-            intro env m loc hok hw
+            intro fr env m loc hok hw
             simp only [Rel, IExpr.denote, List.map_cons, List.map_append, List.map_replicate, pval_word] at hw ⊢
             refine RepF.of_rep W₀ R C hres hl₀ hok ?_ fun hpl a ha' hf => ?_
             swap
@@ -2682,13 +2685,13 @@ theorem expr_correct_aux : ∀ (n : Nat),
           split at h
           · cases h
           · rename_i ve hve
-            have hE := ihe st hres hresC ctx hctxb lv fr e (by fvs_sub) (by simp at hsz; omega) hstd hcal ve hve lb
+            have hE := ihe st hres hresC ctx hctxb lv e (by fvs_sub) (by simp at hsz; omega) hstd hcal ve hve lb
               (by rw [layout_eq R C st hres]; exact hb)
             simp only [slots, layout_eq R C st hres, ha, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
             cases h
             refine ExprRes.mapOK W₀ R C prog hE _ (fun hp => by simp [hp, List.all_replicate, pureE_word])
               (readsIn_brk _ _ _) ?_
-            intro env m loc hok hw
+            intro fr env m loc hok hw
             simp only [Rel, IExpr.denote, List.map_cons, List.map_append, List.map_replicate, pval_word] at hw ⊢
             refine RepF.of_rep W₀ R C hres hl₀ hok ?_ fun hpl a ha' hf => ?_
             swap
@@ -2736,7 +2739,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             obtain ⟨rfl, hk₀⟩ := hβ'
             have hατ : subst R C α = subst R C τ₀ := Ty.eq_of_beq hbeq
             have hlα : layout st.resolve α = .ok le := by rw [layout_eq R C st hres, hατ]; exact hle
-            have hE := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva le hlα
+            have hE := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva le hlα
             have hl2 := hl
             rw [layout_eq R C st hres] at hl2
             simp only [subst] at hl2
@@ -2755,24 +2758,24 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 have h32 : UScalar.cMax .Usize = 4294967295 := (by decide); omega
               have hA := denote_eq_of_subst W₀ R C hατ
               refine ExprRes.congrOK W₀ R C prog (ExprRes.copyStore W₀ R C prog hW hal hctxb (relMono W₀ R C hW _ _ _) hE
-                le.size (fun env m ws hw => rep_len W₀ R C hres hpα hlα hw.1)
+                le.size (fun _ env m ws hw => rep_len W₀ R C hres hpα hlα hw.1)
                 la li (Or.inl ⟨_, hlfmem, by simp⟩) (Or.inl ⟨_, hlfmem, by simp⟩)
                 (word (n' * le.size)) rfl trivial [] rfl (fun _ h => (List.not_mem_nil h).elim)
                 (fun _ => n')
-                (fun env m idx offv we => we = [] ∧
+                (fun fr env m idx offv we => we = [] ∧
                   ∃ (vv : Std.Array (τ₀.denote (W₀.instW R C).env) (k₀.denote (W₀.instW R C).consts)) (i : Usize),
                     HEq (f.get env) (Std.Array.set vv i) ∧ i.val = idx ∧ (Std.Array.val vv).length = n' ∧
                     offv + n' * le.size ≤ top m ∧
                     ∀ (j : Nat) (hj : j < (Std.Array.val vv).length),
                       RepF (W₀.instW R C) fr m le τ₀ (Std.Array.val vv)[j] (heapWords m (offv + j * le.size) le.size))
                 ?_ ?_ halloc) ?_
-              · rintro env m m' idx offv we hm ⟨hwe, vv, i, hf, hi, hlen, htop, hel⟩
+              · rintro fr env m m' idx offv we hm ⟨hwe, vv, i, hf, hi, hlen, htop, hel⟩
                 refine ⟨hwe, vv, i, hf, hi, hlen, Nat.le_trans htop hm.le_top, fun j hj => ?_⟩
                 have : (j + 1) * le.size ≤ n' * le.size := Nat.mul_le_mul_right _ (by omega)
                 rw [Nat.succ_mul] at this
                 rw [heapWords_ext hm (by omega)]
                 exact RepF.mono (instW_mono W₀ hW R C) (hel j hj) hm
-              · intro env s hc
+              · intro fr env s hc
                 obtain ⟨ls, hls', hrepF⟩ := hc.repF f (hlv _ (by simp [IExpr.fvs])) hlfun
                 rw [hls] at hls'; cases hls'
                 have hrep := hrepF.1
@@ -2793,7 +2796,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                       exact Or.inr ⟨j, by omega, hf'⟩)
                 exact ⟨i.val, offv, rfl, hws.1, hws.2, by omega, by omega, hfit', htop, rfl, vv, i, hf, rfl, hlen,
                   htop, helF⟩
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 obtain ⟨off, idx, offv, wsA, we, hws, hoff, ⟨rfl, vv, i, hf, rfl, hlen, -, hel⟩, hidx, hP, hwA,
                   hothers, hfresh⟩ := hw
                 simp only [Rel] at hP ⊢
@@ -2822,7 +2825,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             have hαs : subst R C α = subst R C (.slice τ₀) := Ty.eq_of_beq hbeq'
             have hlα : layout st.resolve α = .ok (.slice le) := by
               rw [layout_eq R C st hres, hαs]; exact layoutAt_slice_ok _ _ _ hle
-            have hE := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva _ hlα
+            have hE := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva _ hlα
             have hl2 := hl
             rw [layout_eq R C st hres] at hl2
             simp only [subst] at hl2
@@ -2846,8 +2849,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp only [fresh1, List.mem_cons, List.mem_nil_iff, or_false] at he'
                     subst he'; exact Or.inr ⟨hsA.1, Nat.lt_succ_self _⟩, fun env => ?_⟩
                 obtain ⟨NA, hrunA⟩ := hrunA env
-                refine ⟨NA, fun s₀ hc hfree => ?_⟩
-                obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA s₀ hc hfree
+                refine ⟨NA, fun fr s₀ hc hfree => ?_⟩
+                obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc hfree
                 have hc₁ := CtxRel_frame W₀ R C hW hctxb hfr₁ hc
                 obtain ⟨ls, hls', hrepF⟩ := hc₁.repF f (hlv _ (by simp [IExpr.fvs])) hlfun
                 rw [hls] at hls'; cases hls'
@@ -2918,7 +2921,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             subst hβ'
             have hατ : subst R C α = subst R C τ₀ := Ty.eq_of_beq hbeq
             have hlα : layout st.resolve α = .ok le := by rw [layout_eq R C st hres, hατ]; exact hle
-            have hE := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva le hlα
+            have hE := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva le hlα
             have hl2 := hl
             rw [layout_eq R C st hres] at hl2
             simp only [subst] at hl2
@@ -2937,7 +2940,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 intro env vv i hf
                 rw [apply_heq_fn hA (f.get env) (Slice.set vv i) hf (a.denote env), Slice.set_val_eq, List.length_set]
               refine ExprRes.congrOK W₀ R C prog (ExprRes.copyStore W₀ R C prog hW hal hctxb (relMono W₀ R C hW _ _ _) hE
-                le.size (fun env m ws hw => rep_len W₀ R C hres hpα hlα hw.1)
+                le.size (fun _ env m ws hw => rep_len W₀ R C hres hpα hlα hw.1)
                 la li (Or.inl ⟨_, hlfmem, by simp⟩) (Or.inl ⟨_, hlfmem, by simp⟩)
                 (.bin .mul (.var llen) (word le.size)) (by simp [pureE, pureE_word])
                 ⟨Or.inl ⟨_, hlfmem, by simp⟩, trivial⟩
@@ -2945,20 +2948,20 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
                   subst he; exact Or.inl ⟨_, hlfmem, by simp⟩)
                 (fun env => (Slice.val ((f.get env) (a.denote env))).length)
-                (fun env m idx offv we =>
+                (fun fr env m idx offv we =>
                   ∃ (vv : Slice (τ₀.denote (W₀.instW R C).env)) (i : Usize),
                     HEq (f.get env) (Slice.set vv i) ∧ i.val = idx ∧ we = [UInt64.ofNat (Slice.val vv).length] ∧
                     offv + (Slice.val vv).length * le.size ≤ top m ∧
                     ∀ (j : Nat) (hj : j < (Slice.val vv).length),
                       RepF (W₀.instW R C) fr m le τ₀ (Slice.val vv)[j] (heapWords m (offv + j * le.size) le.size))
                 ?_ ?_ halloc) ?_
-              · rintro env m m' idx offv we hm ⟨vv, i, hf, hi, hwe, htop, hel⟩
+              · rintro fr env m m' idx offv we hm ⟨vv, i, hf, hi, hwe, htop, hel⟩
                 refine ⟨vv, i, hf, hi, hwe, Nat.le_trans htop hm.le_top, fun j hj => ?_⟩
                 have : (j + 1) * le.size ≤ (Slice.val vv).length * le.size := Nat.mul_le_mul_right _ hj
                 rw [Nat.succ_mul] at this
                 rw [heapWords_ext hm (by omega)]
                 exact RepF.mono (instW_mono W₀ hW R C) (hel j hj) hm
-              · intro env s hc
+              · intro fr env s hc
                 obtain ⟨ls, hls', hrepF⟩ := hc.repF f (hlv _ (by simp [IExpr.fvs])) hlfun
                 rw [hls] at hls'; cases hls'
                 have hrep := hrepF.1
@@ -2983,7 +2986,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                       exact Or.inr ⟨j, hj, hf'⟩)⟩
                 · simp only [pval, hws.2.1, hcnt, L.BinOp.eval, pval_word, UInt64.ofNat_mul]
                 · simp only [List.map_cons, List.map_nil, pval, hws.2.1]
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 obtain ⟨off, idx, offv, wsA, we, hws, hoff, ⟨vv, i, hf, rfl, rfl, -, hel⟩, hidx, hP, hwA,
                   hothers, hfresh⟩ := hw
                 have hcnt := hlen_of env vv i hf
@@ -3012,7 +3015,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             subst hβ'
             have hατ : subst R C α = subst R C τ₀ := Ty.eq_of_beq hbeq
             have hlα : layout st.resolve α = .ok le := by rw [layout_eq R C st hres, hατ]; exact hle
-            have hE := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva le hlα
+            have hE := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstd hcal va hva le hlα
             have hl2 := hl
             rw [layout_eq R C st hres] at hl2
             simp only [subst] at hl2
@@ -3037,7 +3040,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 intro env vv i hf
                 rw [apply_heq_fn hA (f.get env) (alloc.vec.Vec.set vv i) hf (a.denote env), alloc.vec.Vec.set_val_eq, List.length_set]
               refine ExprRes.congrOK W₀ R C prog (ExprRes.copyStore W₀ R C prog hW hal hctxb (relMono W₀ R C hW _ _ _) hE
-                le.size (fun env m ws hw => rep_len W₀ R C hres hpα hlα hw.1)
+                le.size (fun _ env m ws hw => rep_len W₀ R C hres hpα hlα hw.1)
                 la li (Or.inl ⟨_, hlfmem, by simp⟩) (Or.inl ⟨_, hlfmem, by simp⟩)
                 (.bin .mul (.var llen) (word le.size)) (by simp [pureE, pureE_word])
                 ⟨Or.inl ⟨_, hlfmem, by simp⟩, trivial⟩
@@ -3045,20 +3048,20 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
                   subst he; exact Or.inl ⟨_, hlfmem, by simp⟩)
                 (fun env => (alloc.vec.Vec.val ((f.get env) (a.denote env))).length)
-                (fun env m idx offv we =>
+                (fun fr env m idx offv we =>
                   ∃ (vv : alloc.vec.Vec (τ₀.denote (W₀.instW R C).env)) (i : Usize),
                     HEq (f.get env) (alloc.vec.Vec.set vv i) ∧ i.val = idx ∧ we = [UInt64.ofNat (alloc.vec.Vec.val vv).length] ∧
                     offv + (alloc.vec.Vec.val vv).length * le.size ≤ top m ∧
                     ∀ (j : Nat) (hj : j < (alloc.vec.Vec.val vv).length),
                       RepF (W₀.instW R C) fr m le τ₀ (alloc.vec.Vec.val vv)[j] (heapWords m (offv + j * le.size) le.size))
                 ?_ ?_ halloc) ?_
-              · rintro env m m' idx offv we hm ⟨vv, i, hf, hi, hwe, htop, hel⟩
+              · rintro fr env m m' idx offv we hm ⟨vv, i, hf, hi, hwe, htop, hel⟩
                 refine ⟨vv, i, hf, hi, hwe, Nat.le_trans htop hm.le_top, fun j hj => ?_⟩
                 have : (j + 1) * le.size ≤ (alloc.vec.Vec.val vv).length * le.size := Nat.mul_le_mul_right _ hj
                 rw [Nat.succ_mul] at this
                 rw [heapWords_ext hm (by omega)]
                 exact RepF.mono (instW_mono W₀ hW R C) (hel j hj) hm
-              · intro env s hc
+              · intro fr env s hc
                 obtain ⟨ls, hls', hrepF⟩ := hc.repF f (hlv _ (by simp [IExpr.fvs])) hlfun
                 rw [hls] at hls'; cases hls'
                 have hrep := hrepF.1
@@ -3083,7 +3086,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                       exact Or.inr ⟨j, hj, hf'⟩)⟩
                 · simp only [pval, hws.2.1, hcnt, L.BinOp.eval, pval_word, UInt64.ofNat_mul]
                 · simp only [List.map_cons, List.map_nil, pval, hws.2.1]
-              · intro env m loc hok hw
+              · intro fr env m loc hok hw
                 obtain ⟨off, idx, offv, wsA, we, hws, hoff, ⟨vv, i, hf, rfl, rfl, -, hel⟩, hidx, hP, hwA,
                   hothers, hfresh⟩ := hw
                 have hcnt := hlen_of env vv i hf
@@ -3137,7 +3140,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 subst hkk'
                 have hlsR : layoutsAt (layoutF (maxDepth - 1)) (substs R C (List.replicate n τ)) = .ok (List.replicate n le) := by
                   rw [substs_eq_map, List.map_replicate]; exact layoutsAt_replicate _ _ _ hle n
-                have hA := ihes st hres hresC ctx hctxb lv fr es (by fvs_sub) (by simp at hsz; omega) hstd hcal as has
+                have hA := ihes st hres hresC ctx hctxb lv es (by fvs_sub) (by simp at hsz; omega) hstd hcal as has
                   (List.replicate n le) hlsR
                 have hfit'' : n * le.size < 2 ^ 64 := by simpa [blockFits] using hfit'
                 refine ExprRes.congrOK W₀ R C prog (ExprRes.allocBlock W₀ R C prog hW hal hctxb (RelEnv.mono W₀ R C hW _ _ _)
@@ -3146,14 +3149,14 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   (fun ws i => (ws.drop (i * le.size)).take le.size)
                   (fun vals loc i => by simp [List.map_take, List.map_drop])
                   (fun vals i e he => List.mem_of_mem_drop (List.mem_of_mem_take he)) ?_ halloc) ?_
-                · intro env m ws hw i hi
+                · intro fr env m ws hw i hi
                   obtain ⟨hlen, -⟩ := RepEnv_replicate (W₀.instW R C) m le τ
                     (fun x w hx => rep_len W₀ R C hres hplτ (by rw [layout_eq R C st hres]; exact hle) hx) n _ ws (RepEnvF.toRepEnv hw)
                   simp only [List.length_take, List.length_drop, hlen]
                   have : (i + 1) * le.size ≤ n * le.size := Nat.mul_le_mul_right _ hi
                   rw [Nat.succ_mul] at this
                   omega
-                · intro env m loc hok hw
+                · intro fr env m loc hok hw
                   obtain ⟨off, wsA, hws, hoff, hP, hchunks, hfresh⟩ := hw
                   simp only [Rel, IExpr.denote]
                   refine RepF.of_rep W₀ R C hres hl₀ hok ?_ fun hpl a ha hf => ?_
@@ -3176,14 +3179,14 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   have := helems i (by rw [hval] at hi; exact hi)
                   simp only [hval]
                   exact this
-    · intro st hres hresC ctx hctxb lv fr Γ tys es hlv hsz hstd hcal v h ls hls
+    · intro st hres hresC ctx hctxb lv Γ tys es hlv hsz hstd hcal v h ls hls
       cases es with
       | nil =>
         simp only [exprs, Pure.pure, Except.pure] at h
         cases h
         obtain rfl := layoutsAt_nil _ _ hls
         exact ExprRes.pure W₀ R C prog st ctx [] rfl (fun _ h => (List.not_mem_nil h).elim)
-          (fun _ _ _ => by simp only [RelEnv, List.map, IExprs.denote, RepEnvF])
+          (fun _ _ _ _ => by simp only [RelEnv, List.map, IExprs.denote, RepEnvF])
       | cons e es =>
         simp only [IExprs.std] at hstd
         simp only [IExprs.callees] at hcal
@@ -3193,12 +3196,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
         split at h
         · cases h
         · rename_i ve hve
-          have hE := ihe st hres hresC ctx hctxb lv fr e (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 ve hve l
+          have hE := ihe st hres hresC ctx hctxb lv e (by fvs_sub) (by simp at hsz; omega) hstd.1 hcal.1 ve hve l
             (by rw [layout_eq R C st hres]; exact hl)
           split at h
           · cases h
           · rename_i ves hves
-            have hES := ihes ve.st (hE.1.res hres) (hE.1.resC hresC) ctx (hctxb.mono hE.1.1) lv fr es (by fvs_sub)
+            have hES := ihes ve.st (hE.1.res hres) (hE.1.resC hresC) ctx (hctxb.mono hE.1.1) lv es (by fvs_sub)
               (by simp at hsz; omega) hstd.2 hcal.2 ves hves ls' hls'
             simp only [Pure.pure, Except.pure] at h
             cases h
@@ -3208,10 +3211,10 @@ theorem expr_correct_aux : ∀ (n : Nat),
               rcases List.mem_append.mp he' with h' | h'
               · exact hre e' h'
               · exact hrs e' h'
-            · intro env m loc hwe hwes
+            · intro fr env m loc hwe hwes
               simp only [Rel, RelEnv, List.map_append, IExprs.denote, RepEnv] at hwe hwes ⊢
               exact ⟨_, _, hwe, hwes, rfl⟩
-    · intro st hres hresC ctx hctxb lv fr Γ c hlv hsz hstd hcal cnd st' ss h
+    · intro st hres hresC ctx hctxb lv Γ c hlv hsz hstd hcal cnd st' ss h
       cases c with
       | bool b =>
         simp only [ICond.std] at hstd
@@ -3220,7 +3223,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
         split at h
         · cases h
         · rename_i vb hvb
-          have hB := ihe st hres hresC ctx hctxb lv fr b (by fvs_sub) (by simp at hsz; omega) hstd hcal vb hvb .word
+          have hB := ihe st hres hresC ctx hctxb lv b (by fvs_sub) (by simp at hsz; omega) hstd hcal vb hvb .word
             (by rw [layout_eq R C st hres]; rfl)
           split at h
           · cases h
@@ -3235,7 +3238,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
               simp [pureC, hpb, pureE_word]
             · rw [hb']; intro hrb
               exact readsInC_cmp _ _ _ (hrb _ (List.mem_singleton_self _)) (readsIn_word ..)
-            · rw [hb']; intro env m loc hwb
+            · rw [hb']; intro fr env m loc hwb
               simp only [List.map] at hwb
               rw [rel_bool] at hwb
               simp only [cval, L.Cmp.eval, hwb, pval_word, ICond.denote]
@@ -3248,7 +3251,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
         · cases h
         · rename_i r hr
           obtain ⟨c', st₁, ss₁⟩ := r
-          have hC := ihc st hres hresC ctx hctxb lv fr c (by fvs_sub) (by simp at hsz; omega) hstd hcal c' st₁ ss₁ hr
+          have hC := ihc st hres hresC ctx hctxb lv c (by fvs_sub) (by simp at hsz; omega) hstd hcal c' st₁ ss₁ hr
           simp only [Pure.pure, Except.pure] at h
           cases h
           refine CondRes.map W₀ R C prog hC _ (fun hp => by simp [pureC, hp]) (readsInC_not _) ?_
@@ -3272,9 +3275,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3289,7 +3292,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 simp only [ICond.denote]
                 rw [cmpWideC_eq, cval_eqC, hwa, hwb]
@@ -3298,8 +3301,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3314,7 +3317,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureC, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb
                     simp only [cval, ICond.denote]
                     exact cmp_eq_words hplat W₀ R C st hres α hcmp sg hsg _ _ _ _ _ m hwa.1 hwb.1
@@ -3333,9 +3336,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3350,7 +3353,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 simp only [ICond.denote]
                 rw [hsgn, cmpWideC_lt, cval_ltC, hwa, hwb]
@@ -3359,8 +3362,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3375,7 +3378,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureC, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb
                     simp only [cval, ICond.denote]
                     exact cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa.1 hwb.1
@@ -3394,9 +3397,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3411,7 +3414,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 simp only [ICond.denote]
                 rw [hsgn, cmpWideC_le]
@@ -3422,8 +3425,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3438,7 +3441,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureC, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact readsInC_cmp _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb
                     simp only [cval, ICond.denote]
                     exact cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa.1 hwb.1
@@ -3457,9 +3460,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3474,7 +3477,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 simp only [ICond.denote]
                 rw [hsgn, cmpWideC_lt, cval_ltC, hwa, hwb]
@@ -3483,8 +3486,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3499,7 +3502,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureC, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact readsInC_cmp _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb
                     simp only [cval, ICond.denote, GT.gt]
                     exact cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb.1 hwa.1
@@ -3518,9 +3521,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3535,7 +3538,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact condP_reads _ _ _ _ (cmpWideC_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 simp only [ICond.denote]
                 rw [hsgn, cmpWideC_le]
@@ -3546,8 +3549,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3562,11 +3565,11 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureC, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact readsInC_cmp _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb
                     simp only [cval, ICond.denote, GE.ge]
                     exact cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb.1 hwa.1
-    · intro st hres hresC ctx hctxb lv fr Γ c hlv hsz hstd hcal e st' ss h
+    · intro st hres hresC ctx hctxb lv Γ c hlv hsz hstd hcal e st' ss h
       cases c with
       | bool b =>
         simp only [ICond.std] at hstd
@@ -3575,13 +3578,13 @@ theorem expr_correct_aux : ∀ (n : Nat),
         split at h
         · cases h
         · rename_i vb hvb
-          have hB := ihe st hres hresC ctx hctxb lv fr b (by fvs_sub) (by simp at hsz; omega) hstd hcal vb hvb .word
+          have hB := ihe st hres hresC ctx hctxb lv b (by fvs_sub) (by simp at hsz; omega) hstd hcal vb hvb .word
             (by rw [layout_eq R C st hres]; rfl)
           obtain ⟨hb', rfl, rfl⟩ := one_ok vb e st' ss h
           refine ExprRes.map W₀ R C prog hB _ ?_ ?_ ?_
           · rw [hb']; exact id
           · rw [hb']; exact id
-          · rw [hb']; intro env m loc hwb
+          · rw [hb']; intro fr env m loc hwb
             simp only [List.map] at hwb ⊢
             rw [rel_bool] at hwb
             simp only [hwb, ICond.denote]
@@ -3594,7 +3597,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
         · cases h
         · rename_i r hr
           obtain ⟨c', st₁, ss₁⟩ := r
-          have hC := ihcw st hres hresC ctx hctxb lv fr c (by fvs_sub) (by simp at hsz; omega) hstd hcal c' st₁ ss₁ hr
+          have hC := ihcw st hres hresC ctx hctxb lv c (by fvs_sub) (by simp at hsz; omega) hstd hcal c' st₁ ss₁ hr
           simp only [Pure.pure, Except.pure] at h
           cases h
           refine ExprRes.map W₀ R C prog hC _ ?_ ?_ ?_
@@ -3603,7 +3606,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
             simp [pureE, hp, pureE_word]
           · intro hr
             exact mem_single (readsIn_bin _ _ _ (hr _ (List.mem_singleton_self _)) (readsIn_word ..))
-          · intro env m loc hw
+          · intro fr env m loc hw
             simp only [List.map, List.cons.injEq, and_true] at hw ⊢
             simp only [pval, hw, pval_word, L.BinOp.eval]
             rw [show (ICond.not c).denote env = ⟨¬ (c.denote env).prop, @instDecidableNot _ (c.denote env).dec⟩
@@ -3628,9 +3631,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3646,7 +3649,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 have hlen : va.vals.length = vb.vals.length := by
                   have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
@@ -3657,8 +3660,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3673,7 +3676,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureE, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb ⊢
                     simp only [pval, ICond.denote, evalW_eq_boolWord]
                     rw [cmp_eq_words hplat W₀ R C st hres α hcmp sg hsg _ _ _ _ _ m hwa.1 hwb.1]
@@ -3692,9 +3695,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3710,7 +3713,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 have hlen : va.vals.length = vb.vals.length := by
                   have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
@@ -3721,8 +3724,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3737,7 +3740,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureE, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb ⊢
                     simp only [pval, ICond.denote, evalW_eq_boolWord]
                     rw [cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa.1 hwb.1]
@@ -3756,9 +3759,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3774,7 +3777,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 have hlen : va.vals.length = vb.vals.length := by
                   have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
@@ -3788,8 +3791,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3804,7 +3807,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureE, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact mem_single (readsIn_cmpw _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb ⊢
                     simp only [pval, ICond.denote, evalW_eq_boolWord]
                     rw [cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwa.1 hwb.1]
@@ -3823,9 +3826,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3841,7 +3844,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 have hlen : va.vals.length = vb.vals.length := by
                   have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
@@ -3852,8 +3855,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3868,7 +3871,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureE, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact mem_single (readsIn_cmpw _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _)))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb ⊢
                     simp only [pval, ICond.denote, GT.gt, evalW_eq_boolWord]
                     rw [cmp_lt_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb.1 hwa.1]
@@ -3887,9 +3890,9 @@ theorem expr_correct_aux : ∀ (n : Nat),
             split at h
             · rename_i hwd
               obtain ⟨ty, rfl, hw, hsgn⟩ := cmpWide_ty R C st hres α hcmp hwd
-              have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
+              have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva (.limbs 2)
                 (layout_wide R C st hres ty hw)
-              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+              have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                 (by simp at hsz; omega) hstdb hcal.2 vb hvb (.limbs 2) (layout_wide R C va.st (hA.1.res hres) ty hw)
               simp only [Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at h
               cases h
@@ -3905,7 +3908,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 first
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hra hrb)
                   | exact mem_single (cmpWideW_closed (closed_reads _ _ _) _ _ _ _ hrb hra)
-              · intro env m loc hwa hwb
+              · intro fr env m loc hwa hwb
                 rw [rel_limbs] at hwa hwb
                 have hlen : va.vals.length = vb.vals.length := by
                   have h1 := congrArg List.length hwa; have h2 := congrArg List.length hwb
@@ -3919,8 +3922,8 @@ theorem expr_correct_aux : ∀ (n : Nat),
               · cases h
               · rename_i sg hsg
                 have hlα : layout st.resolve α = .ok .word := cmpTy_layout R C st hres α hcmp sg hsg
-                have hA := ihe st hres hresC ctx hctxb lv fr a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
-                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv fr b (by fvs_sub)
+                have hA := ihe st hres hresC ctx hctxb lv a (by fvs_sub) (by simp at hsz; omega) hstda hcal.1 va hva .word hlα
+                have hB := ihe va.st (hA.1.res hres) (hA.1.resC hresC) ctx (hctxb.mono hA.1.1) lv b (by fvs_sub)
                   (by simp at hsz; omega) hstdb hcal.2 vb hvb .word (by rw [hA.1.2.1]; exact hlα)
                 split at h
                 · cases h
@@ -3935,7 +3938,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     simp [pureE, hpa, hpb]
                   · rw [ha', hb']; intro hra hrb
                     exact mem_single (readsIn_cmpw _ _ _ (hrb _ (List.mem_singleton_self _)) (hra _ (List.mem_singleton_self _)))
-                  · rw [ha', hb']; intro env m loc hwa hwb
+                  · rw [ha', hb']; intro fr env m loc hwa hwb
                     simp only [List.map] at hwa hwb ⊢
                     simp only [pval, ICond.denote, GE.ge, evalW_eq_boolWord]
                     rw [cmp_le_words hplat W₀ R C st hres α hcmp ord hord sg hsg _ _ _ _ _ m hwb.1 hwa.1]
@@ -3951,8 +3954,8 @@ theorem expr_correct {Γ : List (Ty N)} {τ : Ty N} (st : St N) (hres : st.resol
     (hresC : st.resolveC = substCArg C) (ctx : Ctx) (hctx : CtxBelow ctx st.next)
     (e : IExpr N F G (W₀.instW R C).env Γ τ) (hlv : ∀ i ∈ e.fvs, lv i) (hstd : e.std) (hcal : e.callees W₀ R C prog)
     (v : Val N) (h : expr st ctx e = .ok v) (l : Layout) (hl : layout st.resolve τ = .ok l) :
-    ExprRes W₀ R C prog st ctx lv fr v (Rel W₀ R C fr l τ (fun env => e.denote env)) :=
-  (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf e)).1 st hres hresC ctx hctx lv fr e hlv (Nat.le_refl _) hstd hcal v h l hl
+    ExprRes W₀ R C prog st ctx lv v (Rel W₀ R C l τ (fun env => e.denote env)) :=
+  (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf e)).1 st hres hresC ctx hctx lv e hlv (Nat.le_refl _) hstd hcal v h l hl
 
 end
 

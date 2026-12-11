@@ -556,13 +556,15 @@ set `D` (`MemExt` is the empty one), and a footprint `Fp … S` of a representat
 `S` such that every extension that writes outside `S` keeps it. Every representation also
 has a computed footprint (`CompileLFoot.lean`, `fpW`): the words of the arena it reads,
 from its layout (a container's block and the footprints of its elements, the components
-of a tuple, the fields of the variant of an ADT). The theorems take a frame `fr`, words
-below the top of the arena which the footprints of the live variables avoid, and the
-footprint of every value they produce avoids it too (`RepF`): a value's blocks are those
-of the live variables or fresh ones. The compiler stores in
-place into an array of scalars it owns (the result of a store) when the rest of the function
-does not read it: `CompileLInPlace.lean` holds the statement theorem with an owned block
-(`StmtResO`). The context relation (`CtxRel`) relates the live variables only, a set of
+of a tuple, the fields of the variant of an ADT). The theorems hold for any frame `fr`,
+words below the top of the arena which the footprints of the live variables avoid, chosen
+after the arena bound (so a proof may choose it at the state), and the footprint of every
+value they produce avoids it too (`RepF`): a value's blocks are those of the live variables
+or fresh ones. The compiler stores in place into the arrays of scalars it owns (fresh
+arrays: a copy, `Array.repeat`, a literal, any value whose variables have no blocks; and
+the results of the stores in place), several at once, when the rest of the function does
+not read the array stored into: `CompileLInPlace.lean` holds the statement theorem with
+owned blocks (`StmtResO`). The context relation (`CtxRel`) relates the live variables only, a set of
 indices containing the variables the term reads (`IRFree.lean`, `fvs`): the variable a
 store in place consumed, whose block changed, is not live after it. An alias analysis over
 the IR, `CompileLOwn.lean` (untrusted, reported by `#deep_l`), measures what passing the

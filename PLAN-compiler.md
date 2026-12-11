@@ -2306,3 +2306,89 @@ hl` inside the proof of a `have` leaves the outer `hl` intact (the cases reuse i
 
 **Next.** G3: owned locals (arrays of any element, projections and tuples, setters,
 branches), the residual footprint of the live variables avoiding the owned blocks.
+
+### L.5d G3 Owned blocks: the plan (2026-12-11)
+
+**What pays within functions.** The analysis, with its general rules within a function
+(217 stores in place on dalek) against the compiler's (199), differs on 18 stores in 9
+functions (`build/dalek-trial/OwnDiff.lean`): the first store into an array literal or an
+`Array.repeat` (`to_bytes`, `mul_internal`, `square_inner`, …: 8), and the stores of
+`FieldElement2625::from_bytes` (10), where binding a slice of the parameter demotes the
+owned `repeat` array. Nested elements, projections, setters and branches add nothing within
+functions on dalek: their stores are into parameters, call results or loop states, which G4
+and G5 own. Hence the order:
+- *G3.0, the frame after the bound.* The value of a store or a binding must avoid the owned
+  blocks of the variables it does not read: a frame which depends on the state (the owned
+  blocks are read off the locals). The theorems fix the frame before the arena bound and
+  the state (`∃ Nb, ∀ s₀` under a fixed `fr`); they hold for every frame with the same
+  bound, so the frame moves inside: `ExprRes`, `CondRes`, `StmtRes`, `StmtResO` and the
+  callee contracts become `∃ Nb, ∀ fr s₀, CtxRel … fr … → … RepF fr …`, the relations of
+  the values frame-indexed (`Rel W₀ R C l τ val : (Nat → Prop) → WRel`). No compiler change.
+- *G3.1, owned arrays.* `Own` is the set of the owner variables, each an array of any
+  element (one local, its block), the blocks pairwise disjoint; the footprint of every
+  other live variable avoids them all, and so do the footprints of the elements of every
+  owned array. A store in place needs the owner dead after and not read by the index and
+  the value; the value avoids the blocks of the owners it does not read (the frame of G3.0
+  at the state), those it reads are demoted. Fresh owned blocks: a copy, an array literal,
+  `Array.repeat` (their run lemmas expose the block above the old top). A binding keeps the
+  owners it does not read, moves an owner bound by a variable pattern to a variable dead
+  after it, and demotes the others. Target: 217 on dalek.
+- *G3.2, owned components* (with G4/G5, where they pay): owned locals inside tuples and
+  structures (projections), the setter of a borrow, the result of a branch.
+
+### L.5d G3.0 and G3.1 The frame after the bound; owned arrays (2026-12-11)
+
+**G3.0, the frame after the bound.** The relations of the values are frame-indexed
+(`WRel W₀ R C Γ := (Nat → Prop) → Env → Mem → Words → Prop`, `Rel W₀ R C l τ val`,
+`RelEnv`), and `ExprRes`, `CondRes`, `StmtRes`, `StmtResO`, `copyStoreV_run`, `loop_run`,
+`borrow_finish` give their bound before the frame: `∃ Nb, ∀ fr s₀, CtxRel … fr … → …`; the
+induction statements (`ExprP`, …, `StmtPO`) no longer quantify the frame. The callee
+contracts are uniform (`∀ xs, ∃ Nb, ∀ fr mem ws`), so `fn_correct` proves them from the
+statement theorem directly. A mechanical refactoring of ≈ 300 sites: the producers bind the
+frame (`fun fr s₀ hc hfree`), the consumers pass it on, the callbacks of `congr`/`map`/`seq2`
+take it first (scripts, then the errors one by one).
+
+**G3.1, owned arrays.** The compiler (`CompileL.lean`): `Own` is the set of the owner
+variables, each an array of scalars; `inPlaceArgs` stores in place into any of them
+(`own.contains a`), `ownBound` gives the bound statement the one block it stores into
+(`storeVar`), and the continuation gets `ownCont`: after a store in place the result owns the
+block (`0 :: Own.shift (own.erase a) 1`, the other owners kept); otherwise `ownBind`: a fresh
+array of scalars bound to a variable owns its block (a store by copy, or a value whose
+variables are all of descriptors without blocks: `flatVars`, e.g. `Array.repeat`, an array
+literal, a call on scalars), a value without blocks keeps every owner, any other value keeps
+the owners it does not read (by the frame of G3.0). The aliases of L.5c are gone.
+
+The theorem (`CompileLInPlace.lean`): `OwnInv` holds the owners' blocks (`BlockOf`, below
+the top of the arena), pairwise disjoint, and, for every other live variable, its
+footprint (`Fp`, and its computed one when plain) avoiding all of them; `OwnBlock` is their
+union. A binding runs its value at the frame of `bindFrame` — the arena below the old top
+for a fresh array (`CtxRel.flat`: variables without blocks read nothing), or the frame and
+the blocks of the owners it does not read (`CtxRel.keep`, by `owner_fp`: an owner's
+footprint is its block) — chosen at the state, which G3.0 allows; `bind_cont` gives the
+continuation its context relation and owned blocks (`OwnInv_fresh`, `OwnInv.restrict`,
+`OwnInv_append`) for `letVal_case`, `letStmt_case` and the two non-in-place branches of
+`bindStmt_case`. `inplace_post` keeps the other owners (their blocks disjoint from the one
+written). The statement theorem with owned blocks no longer needs its dead aliases unread.
+
+**Dalek.** The compiler stores in place at 218 of the 331 store sites (199 before): the L
+program copies a block at 113 sites instead of 132 and allocates at 266 instead of 285, in
+the 9 functions the analysis predicted (`FieldElement2625::from_bytes`, 10 copies down to 0;
+the `to_bytes` functions, `square_inner`, `mul_internal`, `mul`, `Scalar::from`); the
+analysis's general rules within functions give 217. `Tests/L.lean`: `[x; 4]` is fresh, so
+`fresh_update2` and `fill3` now store into it without any copy (their guards updated).
+
+**Validation.** `Aeneas` builds, no `sorry`, the axioms unchanged; `Tests/L.lean` builds;
+`tests/lean` builds (4,068 jobs). `CompileLInPlace.lean` grows from 2,178 to 2,503 lines;
+≈ 19,300 proof lines in all.
+
+**Lessons.** A frame that a proof chooses at the state needs the bound quantified before
+it: with `∃ Nb, ∀ fr s₀`, a frame is a run-time argument of every result, and provenance
+is free. A value whose variables have no blocks is fresh: its footprint avoids the arena
+below the old top, the strongest frame of all (no special lemma for `repeat` or literals).
+Factoring the three ownership outcomes of a binding (`bindFrame`, `bind_cont`) kept the
+three binding cases short. `subst h` with `h : τa = α` eliminates `α`: `subst τa` names the
+variable to drop.
+
+**Next.** G3.2 (owned components: tuples, structures and projections, the setter of a
+borrow, the result of a branch) pays with the calls and the loops: G4, then G5, bringing it
+in where they need it.

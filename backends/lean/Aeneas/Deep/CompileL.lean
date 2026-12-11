@@ -1020,9 +1020,8 @@ def fieldLocals (ls : List Nat) (off : Nat) : List Nat → List (List Nat)
   | [] => []
   | n :: sizes => (ls.drop off).take n :: fieldLocals ls (off + n) sizes
 
-/-- The owned block of a context (phase L.5c): variables by index, the first of which holds
-an array of scalars in a block which no other representation reads, the others its dead
-aliases (the variables the stores in place consumed); none when empty -/
+/-- The owned blocks of a context (phases L.5c, L.5d G3): variables by index, each holding
+an array of scalars in a block which no representation of another live variable reads -/
 abbrev Own := List Nat
 
 /-! ### The stores in place (phase L.5c) -/
@@ -1047,22 +1046,33 @@ def scalarArray : Ty N → Bool
 /-- The owned block in a context extended by `n` variables -/
 def Own.shift (own : Own) (n : Nat) : Own := own.map (· + n)
 
-/-- A call storing in place: `Array.update` on the variable holding the owned block, of an
+/-- A call storing in place: `Array.update` on a variable holding an owned block, of an
 array of scalars, the variable read nowhere else in the call -/
 def inPlaceArgs {Γ : List (Ty N)} (own : Own) (f : FunRef F) {inputs : List (Ty N)} (τ : Ty N)
     (args : IExprs N F G σ Γ inputs) : Bool :=
-  match own, f, args with
-  | h :: _, .prim .arrayUpdate, .cons (τ := τ₁) (.var a) rest =>
-    a.toNat == h && !rest.fvs.contains h && Ty.beq τ₁ τ && scalarArray τ
-  | _, _, _ => false
+  match f, args with
+  | .prim .arrayUpdate, .cons (τ := τ₁) (.var a) rest =>
+    own.contains a.toNat && !rest.fvs.contains a.toNat && Ty.beq τ₁ τ && scalarArray τ
+  | _, _ => false
 
 theorem inPlaceArgs_nil {Γ : List (Ty N)} (f : FunRef F) {inputs : List (Ty N)} (τ : Ty N)
-    (args : IExprs N F G σ Γ inputs) : inPlaceArgs [] f τ args = false := rfl
+    (args : IExprs N F G σ Γ inputs) : inPlaceArgs [] f τ args = false := by
+  unfold inPlaceArgs; split <;> simp
 
 /-- A statement storing in place -/
 def inPlaceS {Γ : List (Ty N)} {τ : Ty N} (own : Own) : Stmt N F G σ Γ τ → Bool
   | .call f _ _ _ τ _ _ args => inPlaceArgs own f τ args
   | _ => false
+
+/-- The variable a statement stores into (`Array.update` on a variable) -/
+def storeVar {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Option Nat
+  | .call (.prim .arrayUpdate) _ _ _ _ _ _ (.cons (.var a) _) => some a.toNat
+  | _ => none
+
+/-- The variables of a list read by a term, of descriptors without blocks: its value is in
+blocks the run allocates (phase L.5d G3) -/
+def flatVars (Γ : List (Ty N)) (xs : List Nat) : Bool :=
+  xs.all fun i => (Γ[i]?.map Ty.flatB).getD false
 
 /-- A statement storing into an array of scalars (`Array.update` on a variable) -/
 def storeS {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Bool
@@ -1081,30 +1091,31 @@ def primInPlace (as : Val N) (targs : List (Ty N)) (cargs : List CArg) : E (Val 
   | a :: i :: x => pure { stmts := as.stmts ++ storeWords a i k x, vals := [a], st := as.st }
   | _ => throw "the arguments of the update"
 
-/-- The owned block of the bound statement of `let p ← s; k` (with `own`, its owned block,
-of which `n` variables bound by `p`): `own` when `s` stores in place into it and its
-variable is not read by `k`, otherwise none -/
+/-- The owned block of the bound statement of `let p ← s; k`: the block `s` stores in place
+into, when its variable is not read by `k`; otherwise none -/
 def ownBound {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)} (own : Own) (s : Stmt N F G σ Γ α) (p : Pat N α' Δ)
     (k : Stmt N F G σ (Δ ++ Γ) τ) : Own :=
-  match own with
-  | h :: _ => if inPlaceS own s && p.isVar && !(down Δ.length k.fvs).contains h then own else []
-  | [] => []
+  match storeVar s with
+  | some a => if inPlaceS own s && p.isVar && !(down Δ.length k.fvs).contains a then [a] else []
+  | none => []
 
-/-- The owned block of the continuation: the result of a store in place, whose block the
-variable of the store and its dead aliases share; the result of a store by copy (a fresh
-block); the owned block before if the bound value has no block; otherwise none -/
+/-- The owned blocks after binding a value of descriptor `α` to the `n` variables of `p`:
+a fresh array of scalars bound to a variable owns its block (`fresh`), the others keep
+theirs; a value without blocks keeps them all; any other value keeps the owned blocks of
+the variables it does not read (`fvs`, by the footprints of phase L.5d G2) -/
+def ownBind (own : Own) {α : Ty N} {Δ : List (Ty N)} (p : Pat N α Δ) (fresh : Bool) (fvs : List Nat) : Own :=
+  if fresh && p.isVar && scalarArray α then 0 :: own.shift 1
+  else if α.flatB then own.shift Δ.length
+  else Own.shift (own.filter (!fvs.contains ·)) Δ.length
+
+/-- The owned blocks of the continuation of `let p ← s; k`: the result of a store in place
+owns the block of the variable of the store; a store by copy, or a statement reading
+variables without blocks only, gives a fresh block -/
 def ownCont {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)} (own : Own) (s : Stmt N F G σ Γ α) (p : Pat N α' Δ)
     (k : Stmt N F G σ (Δ ++ Γ) τ) : Own :=
-  if !(ownBound own s p k).isEmpty then 0 :: own.shift 1
-  else if storeS s && p.isVar then [0]
-  else if α'.flatB then own.shift Δ.length
-  else []
-
-/-- The owned block after `let p := e`: the one before if the bound value has no block -/
-def ownLet (own : Own) (α : Ty N) (n : Nat) : Own :=
-  match own with
-  | [] => []
-  | _ => if α.flatB then own.shift n else []
+  match ownBound own s p k with
+  | [a] => 0 :: Own.shift (own.erase a) 1
+  | _ => ownBind own p (storeS s || flatVars Γ s.fvs) s.fvs
 
 mutual
   /-- The statements of a statement of the IR, its value going to `d`; `own`, the owned
@@ -1128,7 +1139,7 @@ mutual
       let v ← expr st ctx e
       let (ss, ls, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p ls
-      let (sk, st) ← stmt st (vs ++ ctx) (ownLet own α vs.length) d k
+      let (sk, st) ← stmt st (vs ++ ctx) (ownBind own p (flatVars Γ e.fvs) e.fvs) d k
       pure (v.stmts ++ ss ++ sk, st)
     | .letStmt (α := α) s p k | .bindStmt (α := α) s p k => do
       if !α.plainB then throw s!"the bound type {reprStr α} is not plain"

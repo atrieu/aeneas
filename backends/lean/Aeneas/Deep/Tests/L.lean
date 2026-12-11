@@ -333,8 +333,8 @@ def alias_update.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
 #guard storesOf { params := true, calls := true } arr_incr.deep == some (["setter:in-place"], [0])
 -- the borrow of an array as a slice: its backward function references the block
 #guard storesOf { params := true, calls := true } arr_slice_set.deep == some (["sliceUpdate:copy(aliased)"], [])
--- the compiler stores in place into the block of an array it owns (the result of a store),
--- read nowhere after (phase L.5c); the terms run as their models
+-- the compiler stores in place into the block of an array it owns (a fresh array, or the
+-- result of a store), read nowhere after (phases L.5c, L.5d G3); the terms run as their models
 def fnsO : List (Option (String Ã— _root_.L.FunDecl)) := [
   compileTo "fresh_set" fresh_set.deep,
   compileTo "fresh_update2" fresh_update2.deep,
@@ -352,10 +352,11 @@ def runO (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word Ã
   | .error _ => none
 
 #guard runO "fresh_set" [5] == some ([4], [5, 5, 5, 5, 5, 5, 5, 5])
--- the first update copies the block of `[x; 4]`, the second stores into the copy
-#guard runO "fresh_update2" [5] == some ([4], [5, 5, 5, 5, 5, 5, 5, 5])
--- one copy, then two stores in place: `[1, 2, 3, 5]` in the copy
-#guard runO "fill3" [5] == some ([4], [5, 5, 5, 5, 1, 2, 3, 5])
+-- the block of `[x; 4]` is fresh (its element has no block, phase L.5d G3): both updates
+-- store into it, no copy
+#guard runO "fresh_update2" [5] == some ([0], [5, 5, 5, 5])
+-- the three stores into the block of `[x; 4]`: `[1, 2, 3, 5]`
+#guard runO "fill3" [5] == some ([0], [1, 2, 3, 5])
 -- the array before the update is read after it: a copy
 #guard runO "update_keep" [5] == some ([0, 4], [5, 5, 5, 5, 5, 5, 5, 5])
 #guard runO "alias_update" [5] == some ([4, 0], [5, 5, 5, 5, 5, 5, 5, 5])
