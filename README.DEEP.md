@@ -108,8 +108,10 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   driver reads their signatures off by reduction.)
   The stores in place within a function are done and proved (phases L.5c, L.5d G3):
   `Array.update` on an array (of any element) the function owns (a fresh array, a copy, the
-  result of a store, a value moved out of variables or owned by every branch) and does not
-  read after. On dalek, 218 of the 331 stores (485 allocations down to 266). The analysis of
+  result of a store, a value moved out of variables, through tuple patterns, or owned by
+  every branch) and does not read after, and the setter of a borrow of an owned array of
+  elements without blocks (`let (x, back) ← index_mut a i; let a' := back v`). On dalek,
+  218 of the 331 stores (485 allocations down to 266). The analysis of
   `#deep_l` (`CompileLOwn.lean`) reports what the next steps would add: 306 stores with
   consumed parameters and loop states owned across iterations.
 

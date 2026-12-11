@@ -1965,4 +1965,59 @@ mutual
   termination_by ls => sizeOf ls
 end
 
+/-- A layout at an offset of another, whatever the words (a component of a tuple, through
+tuples): its residual footprints and active block starts are within the other's -/
+def PosSub (ly lα : Layout) (o : Nat) : Prop :=
+  o + ly.size ≤ lα.size ∧ ∀ (ws : List L.Word), ws.length = lα.size →
+    (∀ (m : L.Mem) (Q : Nat → Nat → Prop) (a : Nat),
+      fpWO m ly ((ws.drop o).take ly.size) (fun i => Q (o + i)) a → fpWO m lα ws Q a) ∧
+    (∀ i e, ownAt ly ((ws.drop o).take ly.size) i e → ownAt lα ws (o + i) e)
+
+theorem PosSub.refl (l : Layout) : PosSub l l 0 := by
+  refine ⟨by omega, fun ws hws => ⟨fun m Q a h => ?_, fun i e h => ?_⟩⟩
+  · rw [List.drop_zero, List.take_of_length_le (by omega)] at h; simpa using h
+  · rw [List.drop_zero, List.take_of_length_le (by omega)] at h; simpa using h
+
+theorem drop_take_drop_take (ws : List L.Word) {o₁ o₂ n k : Nat} (h : o₁ + k ≤ n) :
+    (((ws.drop o₂).take n).drop o₁).take k = (ws.drop (o₂ + o₁)).take k := by
+  rw [List.drop_take, List.drop_drop, List.take_take]
+  congr 1; omega
+
+theorem PosSub.trans {ly lβ lα : Layout} {o₁ o₂ : Nat} (h₁ : PosSub ly lβ o₁) (h₂ : PosSub lβ lα o₂) :
+    PosSub ly lα (o₂ + o₁) := by
+  refine ⟨by have := h₁.1; have := h₂.1; omega, fun ws hws => ⟨fun m Q a h => ?_, fun i e h => ?_⟩⟩
+  · have hwsβ : ((ws.drop o₂).take lβ.size).length = lβ.size := by
+      simp only [List.length_take, List.length_drop]; have := h₂.1; omega
+    rw [← drop_take_drop_take ws (n := lβ.size) h₁.1] at h
+    have h' : fpWO m ly ((((ws.drop o₂).take lβ.size).drop o₁).take ly.size)
+        (fun i => (fun j => Q (o₂ + j)) (o₁ + i)) a := by simpa [Nat.add_assoc] using h
+    exact (h₂.2 ws hws).1 m Q a ((h₁.2 _ hwsβ).1 m _ a h')
+  · have hwsβ : ((ws.drop o₂).take lβ.size).length = lβ.size := by
+      simp only [List.length_take, List.length_drop]; have := h₂.1; omega
+    rw [← drop_take_drop_take ws (n := lβ.size) h₁.1] at h
+    have := (h₂.2 ws hws).2 _ e ((h₁.2 _ hwsβ).2 i e h)
+    rwa [← Nat.add_assoc] at this
+
+/-- The first component of a tuple -/
+theorem PosSub.head (l : Layout) (ls : List Layout) : PosSub l (.tuple (l :: ls)) 0 := by
+  refine ⟨by simp [Layout.size, Layout.sizes], fun ws hws => ⟨fun m Q a h => ?_, fun i e h => ?_⟩⟩
+  · rw [fpWO_tuple, fpWOs_cons]
+    rw [List.drop_zero] at h
+    exact Or.inl (by simpa using h)
+  · rw [ownAt_tuple, ownAts_cons]
+    rw [List.drop_zero] at h
+    exact Or.inl (by simpa using h)
+
+/-- The other components of a tuple -/
+theorem PosSub.tail (l : Layout) (ls : List Layout) : PosSub (.tuple ls) (.tuple (l :: ls)) l.size := by
+  refine ⟨by simp [Layout.size, Layout.sizes], fun ws hws => ⟨fun m Q a h => ?_, fun i e h => ?_⟩⟩
+  · simp only [Layout.size, Layout.sizes] at hws
+    rw [fpWO_tuple, List.take_of_length_le (by simp only [List.length_drop, Layout.size]; omega)] at h
+    rw [fpWO_tuple, fpWOs_cons]
+    exact Or.inr h
+  · simp only [Layout.size, Layout.sizes] at hws
+    rw [ownAt_tuple, List.take_of_length_le (by simp only [List.length_drop, Layout.size]; omega)] at h
+    rw [ownAt_tuple, ownAts_cons]
+    exact Or.inr ⟨i, rfl, h⟩
+
 end Aeneas.Deep.CompileLCorrect

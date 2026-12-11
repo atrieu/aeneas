@@ -3826,68 +3826,67 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
 
 /-! ### The borrows -/
 
-include hW in
-/-- A borrow: the arguments, the statements reading the element and keeping the container
-(their words representing the borrowed pair), then the continuation on the bound pattern -/
-theorem borrow_finish {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {st : St N}
-    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
-    {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)}
-    (hdp : ∀ ls, d = .locals ls → τ.plain) (p : Pat N α Δ)
-    (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result τ)) (hsz : sizeOf k ≤ n) (hlv : ∀ i ∈ down Δ.length k.fvs, lv i) (hstd : k.std)
-    (hcal : k.callees W₀ R C prog) (hpα : α.plain) {lα : Layout} (hlα : layout st.resolve α = .ok lα)
-    {as : Val N} {P : WRel W₀ R C Γ} (hA : ExprRes W₀ R C prog st ctx lv as P)
-    (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (hst₃ : StOK as.st st₃)
+/-- The pair a borrow binds (phase L.5d G3.2): the statements of the arguments `as` then of
+the borrow `sl` run to words representing it in the fresh locals `ls`, the last ones the
+words of the arguments -/
+def BorrowVal (st : St N) (ctx : Ctx) (lv : Nat → Prop) {Γ : List (Ty N)} {α : Ty N} (as : Val N)
+    (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (lα : Layout)
+    (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env)) : Prop :=
+  StOK st st₃ ∧ ls.Nodup ∧ (∀ x ∈ ls, st.next ≤ x ∧ x < st₃.next) ∧
+  ∀ env xr, model env = some xr → ∃ NA, ∀ (fr : Nat → Prop) (s₀ : L.St),
+    CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → NA ≤ free s₀.mem →
+    ∃ s₂, RunsTo prog (as.stmts ++ sl) s₀ .normal s₂ ∧ Frame st.next NA s₀ s₂ ∧
+      (ls.drop (ls.length - as.vals.length)).map s₂.loc = as.vals.map (pval s₂.loc) ∧
+      RepF (W₀.instW R C) fr s₂.mem lα α xr (ls.map s₂.loc)
+
+/-- The pair a borrow binds, from the arguments and the statements reading the element and
+keeping the container (their words representing the pair) -/
+theorem borrow_pack {st : St N} {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {Γ : List (Ty N)} {α : Ty N}
+    {lα : Layout} {as : Val N} {P : WRel W₀ R C Γ} (hA : ExprRes W₀ R C prog st ctx lv as P)
+    (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (hst₃ : StOK as.st st₃) (hnd : ls.Nodup)
     (hls : ∀ x ∈ ls, as.st.next ≤ x ∧ x < st₃.next)
-    {vs : List (List Nat)} (hvs : bindPat st₃.resolve p ls = .ok vs)
-    {sk : List L.Stmt} {st' : St N} {outk : Out} (hk : stmt st₃ (vs ++ ctx) [] d k = .ok (sk, st', outk))
-    (hl : layout st.resolve (Ty.result τ).value = .ok l)
     (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env))
     (hwords : ∀ env xr, model env = some xr → ∀ (fr : Nat → Prop) (s₁ : L.St), ArenaOK s₁.mem →
       P fr env s₁.mem (as.vals.map (pval s₁.loc)) →
       ∃ s₂, RunsTo prog sl s₁ .normal s₂ ∧ s₂.mem = s₁.mem ∧ (∀ y, y ∉ ls → s₂.loc y = s₁.loc y) ∧
+        (ls.drop (ls.length - as.vals.length)).map s₂.loc = as.vals.map (pval s₁.loc) ∧
         RepF (W₀.instW R C) fr s₂.mem lα α xr (ls.map s₂.loc)) :
-    StmtRes W₀ R C prog st ctx lv d (as.stmts ++ sl ++ sk) st' l
-      (fun env => (model env).bind (fun x => k.execU ((p.bindEnv x).append env))) := by
-  obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
-  have hst₃' := hsA.trans hst₃
-  have hvsl := (bindPat_length st₃.resolve).1 p ls vs hvs
-  have hvs_below : ∀ ls' ∈ vs, ∀ x ∈ ls', st.next ≤ x ∧ x < st₃.next := fun ls' hls' x hx => by
-    have hm := (bindPat_mem st₃.resolve).1 p ls vs hvs ls' hls' x hx
-    exact ⟨Nat.le_trans hsA.1 (hls x hm).1, (hls x hm).2⟩
-  have hK := ihs st₃ (hst₃'.res hres) (hst₃'.resC hresC) (vs ++ ctx)
-    (CtxBelow.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).2) (hctxb.mono hst₃'.1))
-    d l ((hd.append (fun ls' hls' x hx => (hvs_below ls' hls' x hx).1)).mono hst₃'.1) (liveExt Δ.length lv) k
-    (liveExt_of_down hlv) hsz hdp hstd hcal sk st' _ hk
-    (by rw [hst₃'.2.1]; exact hl)
-  refine ⟨hst₃'.trans hK.1, fun env v hv => ?_⟩
-  obtain ⟨xr, hxr, hkx⟩ := Option.bind_eq_some_iff.mp hv
-  obtain ⟨NK, hK'⟩ := hK.2 _ v hkx
+    BorrowVal W₀ R C prog st ctx lv as sl ls st₃ lα model := by
+  obtain ⟨hsA, -, hrA, hrunA⟩ := hA
+  refine ⟨hsA.trans hst₃, hnd, fun x hx => ⟨Nat.le_trans hsA.1 (hls x hx).1, (hls x hx).2⟩, fun env xr hxr => ?_⟩
   obtain ⟨NA, hrunA⟩ := hrunA env
-  refine ⟨NA + NK, fun fr s₀ hc hfree => ?_⟩
-  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc (by omega)
-  obtain ⟨s₂, hrun₂, hm₂, hout₂, hrep₂⟩ := hwords env xr hxr fr s₁ hfr₁.1.ok hw₁
+  refine ⟨NA, fun fr s₀ hc hfree => ?_⟩
+  obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc hfree
+  obtain ⟨s₂, hrun₂, hm₂, hout₂, hws₂, hrep₂⟩ := hwords env xr hxr fr s₁ hfr₁.1.ok hw₁
   have hfr₂ : Frame st.next NA s₀ s₂ := ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun y hy =>
     (hout₂ y (fun hyl => by have := (hls y hyl).1; have := hsA.1; omega)).trans (hfr₁.2.2 y hy)⟩
-  have hc₂ : CtxRel (W₀.instW R C) st₃.resolve (vs ++ ctx) (liveExt Δ.length lv) fr ((p.bindEnv xr).append env) s₂ := by
-    refine CtxRel_append vs ctx _ _ hvsl ?_ ?_
-    · exact (bindPat_ctx W₀ R C (hst₃'.res hres)).1 p ls vs hvs hpα lα (by rw [hst₃'.2.1]; exact hlα) xr s₂
-        hfr₂.1.ok (fun a ha => Nat.lt_of_lt_of_le (hc.below a ha) hfr₂.1.le_top) hrep₂
-    · rw [hst₃'.2.1]; exact CtxRel_frame W₀ R C hW hctxb hfr₂ hc
-  exact DestResW.after prog (RunsTo.append hrun₁ hrun₂) hfr₂
-    (DestResW.mono prog hst₃'.1 (hK' fr s₂ hc₂ (by have := hfr₂.free_le; omega)))
+  refine ⟨s₂, RunsTo.append hrun₁ hrun₂, hfr₂, ?_, hrep₂⟩
+  rw [hws₂]
+  exact List.map_congr_left fun e he => (pval_frame ctx st.next as.st.next s₁.loc s₂.loc
+    (fun ls' hls' x hx => hout₂ x (fun hxl => by
+      have := hctxb ls' hls' x hx; have := (hls x hxl).1; have := hsA.1; omega))
+    (fun x _ hx2 => hout₂ x (fun hxl => by have := (hls x hxl).1; omega)) e (hrA e he)).symm
 
 include hplat hW hal in
-theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {st : St N}
-    (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
-    {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)}
-    (hdp : ∀ ls, d = .locals ls → τ.plain) (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg)
+/-- The pair a borrow binds (phase L.5d G3.2): its statements, its continuation compiled with
+the owned blocks the borrow passes on (`borrowOwn`), the pair at its layout -/
+theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx}
+    (hctxb : CtxBelow ctx st.next) {own : Own} {d : Dest} {Γ : List (Ty N)} {α τ : Ty N} {Δ : List (Ty N)}
+    (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg)
     (inputs : List (Ty N)) (h₁ : _) (h₂ : _) (args : IExprs N F G (W₀.instW R C).env Γ inputs) (p : Pat N α Δ)
-    (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result τ)) (hsz : sizeOf k ≤ n)
-    (hlv : ∀ i ∈ args.fvs ++ down Δ.length k.fvs, lv i) (hstd : args.std ∧ k.std) (hcal : args.callees W₀ R C prog ∧ k.callees W₀ R C prog)
-    (ss : List L.Stmt) (st' : St N)
-    {out : Out} (h : stmt st ctx [] d (.borrow m targs cargs inputs h₁ h₂ args p k) = .ok (ss, st', out))
-    (hl : layout st.resolve (Ty.result τ).value = .ok l) :
-    StmtRes W₀ R C prog st ctx lv d ss st' l (Stmt.borrow m targs cargs inputs h₁ h₂ args p k).execU := by
+    (k : Stmt N F G (W₀.instW R C).env (Δ ++ Γ) (.result τ))
+    (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std) (hcal : args.callees W₀ R C prog)
+    {ss : List L.Stmt} {st' : St N} {out : Out}
+    (h : stmt st ctx own d (.borrow m targs cargs inputs h₁ h₂ args p k) = .ok (ss, st', out)) :
+    ∃ (as : Val N) (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (vs : List (List Nat)) (sk : List L.Stmt)
+      (lα : Layout) (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env)),
+      ss = as.stmts ++ sl ++ sk ∧ exprs st ctx args = .ok as ∧ bindPat st₃.resolve p ls = .ok vs ∧
+      stmt st₃ (vs ++ ctx) (borrowOwn st₃.resolve own ctx (down Δ.length k.fvs) m α args vs ls) d k =
+        .ok (sk, st', out) ∧
+      α.plain ∧ layout st.resolve α = .ok lα ∧ (m = .array → as.vals.length = 2) ∧
+      (∀ env, (Stmt.borrow m targs cargs inputs h₁ h₂ args p k).execU env =
+        (model env).bind fun x => k.execU ((p.bindEnv x).append env)) ∧
+      BorrowVal W₀ R C prog st ctx lv as sl ls st₃ lα model := by
   simp only [stmt, Bind.bind, Except.bind] at h
   split at h
   · cases h
@@ -3921,8 +3920,8 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
   have hplin : Tys.plainB inputs = true := plainB_of_getElem _ (fun j hj => hpins j hj)
   have hplsub : Tys.plainB (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim m.prim)).inputs) = true :=
     plains_subst targs cargs hpt _ (prim_inputs_plain m.prim)
-  have hA₀ := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf args)).2.1 st hres hresC ctx hctxb lv args (fun i hi => hlv i (by simp [hi]))
-    (Nat.le_refl _) hstd.1 hcal.1 as has ls₀ (by rw [substs_eq_map]; exact hls₀)
+  have hA₀ := (expr_correct_aux W₀ R C prog hW hal hplat (sizeOf args)).2.1 st hres hresC ctx hctxb lv args hlv
+    (Nat.le_refl _) hstd hcal as has ls₀ (by rw [substs_eq_map]; exact hls₀)
   have hA := ExprRes.congr W₀ R C prog hA₀ (fun fr env m loc hw =>
     (RepEnvF_transport W₀ R C _ _ ls₀ _ _ hplin hplsub hins' (hxs' env) m _).mp hw)
   have hls₀' : layoutsAt (layoutF (maxDepth - 1))
@@ -3988,13 +3987,16 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
       simp only [layoutAt, layoutsAt, Bind.bind, Except.bind, hle, hfit, Ty.beq_refl', Bool.not_true,
         Bool.false_eq_true, ↓reduceIte]
       rfl
-    refine borrow_finish W₀ R C prog hW ihs hres hresC hctxb hd hdp p k hsz (fun i hi => hlv i (by simp [hi])) hstd.2 hcal.2 hpα hlα hA _ _ _
+    refine ⟨as, _, _, _, vs, sk, _, _, rfl, has, hvs, hk, hpα, hlα, (fun _ => by rw [hvals]; rfl), fun env => rfl,
+      borrow_pack W₀ R C prog hctxb hA _ _ _
       (StOK.trans ⟨by omega, hr₄, hrC₄⟩ ⟨by omega, hr₃, hrC₃⟩)
+      (List.nodup_append.mpr ⟨hnde, hndc, fun a ha b hb hab => by
+        have := (hrange₁ a ha).2; have := (hrange₂ b hb).1; omega⟩)
       (fun x hx => by
         rcases List.mem_append.mp hx with hx | hx
         · exact ⟨(hrange₁ x hx).1, by have := (hrange₁ x hx).2; omega⟩
         · exact ⟨by have := (hrange₂ x hx).1; omega, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      hvs hk hl _ (fun env xr hxr fr s₁ hok hw => ?_)
+      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true ∧ pureE i' = true := by simpa using hpA
@@ -4061,8 +4063,10 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
       rw [hvals]
       simp only [List.map_cons, List.map_nil]
       rw [hfr' s'.loc hloc' a' (hrA a' (by simp)), hfr' s'.loc hloc' i' (hrA i' (by simp)), hwa, hwi]
-    refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_⟩
+    refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_, ?_⟩
     · rw [hout₂ y (fun h => hy (List.mem_append_right _ h)), hloc' y (fun h => hy (List.mem_append_left _ h))]
+    · rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
+      exact List.map_congr_left fun e he => hfr' s'.loc hloc' e (hrA e (by rw [← hvals]; exact he))
     rw [List.map_append, hmap₂, hvs₁, hm₂, hm']
     have hel₂ : (fresh as.st le₀.size).1.map s₂.loc = (fresh as.st le₀.size).1.map s'.loc :=
       List.map_congr_left (fun y hy => hout₂ y (fun h => by
@@ -4135,13 +4139,16 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
       simp only [layoutAt, layoutsAt, layoutVec, Bind.bind, Except.bind, hle, Ty.beq_refl', Bool.not_true,
         Bool.false_eq_true, ↓reduceIte]
       rfl
-    refine borrow_finish W₀ R C prog hW ihs hres hresC hctxb hd hdp p k hsz (fun i hi => hlv i (by simp [hi])) hstd.2 hcal.2 hpα hlα hA _ _ _
+    refine ⟨as, _, _, _, vs, sk, _, _, rfl, has, hvs, hk, hpα, hlα, (fun h => by cases h), fun env => rfl,
+      borrow_pack W₀ R C prog hctxb hA _ _ _
       (StOK.trans ⟨by omega, hr₄, hrC₄⟩ ⟨by omega, hr₃, hrC₃⟩)
+      (List.nodup_append.mpr ⟨hnde, hndc, fun a ha b hb hab => by
+        have := (hrange₁ a ha).2; have := (hrange₂ b hb).1; omega⟩)
       (fun x hx => by
         rcases List.mem_append.mp hx with hx | hx
         · exact ⟨(hrange₁ x hx).1, by have := (hrange₁ x hx).2; omega⟩
         · exact ⟨by have := (hrange₂ x hx).1; omega, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      hvs hk hl _ (fun env xr hxr fr s₁ hok hw => ?_)
+      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true ∧ pureE len' = true ∧ pureE i' = true := by simpa using hpA
@@ -4208,8 +4215,10 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
       rw [hfr' s'.loc hloc' a' (hrA a' (by simp)), hfr' s'.loc hloc' len' (hrA len' (by simp)),
         hfr' s'.loc hloc' i' (hrA i' (by simp)), hwa, hwl, hwi]
       rfl
-    refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_⟩
+    refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_, ?_⟩
     · rw [hout₂ y (fun h => hy (List.mem_append_right _ h)), hloc' y (fun h => hy (List.mem_append_left _ h))]
+    · rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
+      exact List.map_congr_left fun e he => hfr' s'.loc hloc' e (hrA e (by rw [← hvals]; exact he))
     rw [List.map_append, hmap₂, hvs₁, hm₂, hm']
     have hel₂ : (fresh as.st le₀.size).1.map s₂.loc = (fresh as.st le₀.size).1.map s'.loc :=
       List.map_congr_left (fun y hy => hout₂ y (fun h => by
@@ -4289,13 +4298,16 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
       simp only [layoutAt, layoutsAt, layoutVec, Bind.bind, Except.bind, hle, Ty.beq_refl', Bool.not_true,
         Bool.false_eq_true, ↓reduceIte, List.map_nil]
       rfl
-    refine borrow_finish W₀ R C prog hW ihs hres hresC hctxb hd hdp p k hsz (fun i hi => hlv i (by simp [hi])) hstd.2 hcal.2 hpα hlα hA _ _ _
+    refine ⟨as, _, _, _, vs, sk, _, _, rfl, has, hvs, hk, hpα, hlα, (fun h => by cases h), fun env => rfl,
+      borrow_pack W₀ R C prog hctxb hA _ _ _
       (StOK.trans ⟨by omega, hr₄, hrC₄⟩ ⟨by omega, hr₃, hrC₃⟩)
+      (List.nodup_append.mpr ⟨hnde, hndc, fun a ha b hb hab => by
+        have := (hrange₁ a ha).2; have := (hrange₂ b hb).1; omega⟩)
       (fun x hx => by
         rcases List.mem_append.mp hx with hx | hx
         · exact ⟨(hrange₁ x hx).1, by have := (hrange₁ x hx).2; omega⟩
         · exact ⟨by have := (hrange₂ x hx).1; omega, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      hvs hk hl _ (fun env xr hxr fr s₁ hok hw => ?_)
+      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true ∧ pureE len' = true ∧ pureE i' = true := by simpa using hpA
@@ -4362,8 +4374,10 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
       rw [hfr' s'.loc hloc' a' (hrA a' (by simp)), hfr' s'.loc hloc' len' (hrA len' (by simp)),
         hfr' s'.loc hloc' i' (hrA i' (by simp)), hwa, hwl, hwi]
       rfl
-    refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_⟩
+    refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_, ?_⟩
     · rw [hout₂ y (fun h => hy (List.mem_append_right _ h)), hloc' y (fun h => hy (List.mem_append_left _ h))]
+    · rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
+      exact List.map_congr_left fun e he => hfr' s'.loc hloc' e (hrA e (by rw [← hvals]; exact he))
     rw [List.map_append, hmap₂, hvs₁, hm₂, hm']
     have hel₂ : (fresh as.st le₀.size).1.map s₂.loc = (fresh as.st le₀.size).1.map s'.loc :=
       List.map_congr_left (fun y hy => hout₂ y (fun h => by
@@ -4434,10 +4448,11 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
       simp only [layoutAt, layoutsAt, Bind.bind, Except.bind, hle, hfit, Ty.beq_refl', Ty.beq_slice_self,
         Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       rfl
-    refine borrow_finish W₀ R C prog hW ihs hres hresC hctxb hd hdp p k hsz (fun i hi => hlv i (by simp [hi])) hstd.2 hcal.2 hpα hlα hA _ _ _
-      ⟨by omega, hr₃, hrC₃⟩
+    refine ⟨as, _, _, _, vs, sk, _, _, rfl, has, hvs, hk, hpα, hlα, (fun h => by cases h), fun env => rfl,
+      borrow_pack W₀ R C prog hctxb hA _ _ _
+      ⟨by omega, hr₃, hrC₃⟩ hndc
       (fun x hx => ⟨(hrange₂ x hx).1, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      hvs hk hl _ (fun env xr hxr fr s₁ hok hw => ?_)
+      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true := by simpa using hpA
@@ -4479,7 +4494,8 @@ theorem borrow_case {n : Nat} (ihs : StmtP (F := F) (G := G) W₀ R C prog n) {s
         · exact h1 _ (hrA _ (by simp))
         · rfl
         · exact h1 _ (hrA _ (by simp)))
-    refine ⟨s₂, hrun₂, hm₂, hout₂, ?_⟩
+    refine ⟨s₂, hrun₂, hm₂, hout₂, ?_, ?_⟩
+    · rw [hlenc, hvals, List.map_drop, hmap₂]; simp
     rw [hmap₂, hm₂]
     simp only [List.map_cons, List.map_nil, pval_word, hws]
     -- the slice and the backward function read what the array reads

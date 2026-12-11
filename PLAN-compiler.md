@@ -2498,3 +2498,59 @@ locals). On dalek the 12 setter stores are all in loop bodies.
 
 **Next.** Ownership through tuple patterns and stage 4, then G4 (calls) and G5 (loops),
 where the owned positions pay.
+
+### L.5d G3.2 Tuple patterns and the setters of borrows (2026-12-12)
+
+**Tuple patterns** (`CompileL.lean`, `CompileLFoot.lean`, `CompileLInPlace.lean`). A
+binding gives the owned positions of its value to the variables of any pattern, no longer a
+variable pattern only: `Own.bound vs lα ls out` keeps a static block of the value's layout
+when its local is one of a pattern variable's (`vs`, the locals `bindPat` gives the
+variables). `PosSub ly lα o` (a layout at an offset of another, through tuples: its residual
+footprints and active block starts are within the other's, `refl`, `trans`, `head`, `tail`)
+and `bindPat_pos` (each variable's locals are the component of the value at an offset
+`o`, its layout `PosSub` of the value's) give `bind_cont` the residual footprint of every
+bound variable: within the value's (the positions shifted by `o`), or an owned block start
+of the value, which the variable owns or whose block is disjoint from the variable's.
+
+**Borrows** (`borrowOut`, `borrowOwn`). `(x, back) ← index_mut a i` on an array of
+elements without blocks, `a` a variable whose local holds an owned block covering it, the
+local read nowhere else in the borrow nor after it: the pair owns the position of the
+setter's array (`[(le.size, n * le.size)]`); the continuation is compiled with the owned
+blocks the borrow passes on (`bindOwn`, as for any binding), and the borrow returns its
+continuation's owned positions. `CompileLStmt.lean`: the four kinds of borrows now give the
+pair (`BorrowVal`: the statements of the arguments and of the borrow run to its words in
+fresh locals, the last ones the words of the arguments; `borrow_pack`, `borrow_val`), the
+old `borrow_case`/`borrow_finish` removed. `CompileLInPlace.lean`: `borrow_caseO` runs the
+pair at the frame of the owned blocks the arguments do not read (`bound_frame`) and binds it
+with `bindS_run`; `OutOK_borrow` (the setter's word is the array's local, its block owned,
+the residual footprint empty), `borrowOut_cases`.
+
+**Setters in place** (`setterInPlace`, `letValue`). `let a' := back v` with `back`'s local
+`c0` holding an owned block covering its array (elements without blocks), `c0` read nowhere
+else in `v` nor after: `v`, then its words stored at the index (`back`'s second local) into
+the block, the value the block's offset, owning it. `setter_run`: the setter's
+representation gives the array and the index, `exec_storeIn` the store, `Rep_set_array_in`
+the updated array (the elements unchanged, the memory written within the block only), the
+value's footprint the block; `letVal_case` splits on `letValue`, the binding through
+`bindS_run` (the blocks passed on avoid the block: disjoint owned locals).
+
+**Validation.** `Aeneas` builds, no `sorry`, the axioms unchanged. The L program of dalek
+is byte-identical (218 of the 331 stores in place, 113 copies): its 12 setter stores are in
+loop bodies (owned nowhere before G5), and the tuple patterns bring no other store an owned
+block.
+`Tests/L.lean`: `tuple_update` (a tuple pattern binds the owned block of a component, the
+update after it in place), `borrow_set` and `borrow_set2` (stores through borrows into the
+block of `[x; 4]`, no copy), `borrow_set_live` (the array read after: a copy).
+`tests/lean` builds (4,068 jobs). `CompileLInPlace.lean` grows from 3,352 to 3,876 lines, `CompileLFoot.lean`
+from 1,968 to 2,023, `CompileLStmt.lean` from 4,502 to 4,518.
+
+**Lessons.** Splitting the borrow proof into the pair it binds and the continuation let the
+ownership proof reuse the binding of `letStmt` (`bindS_run`) unchanged: the only new fact
+the pair needed was where the words of its arguments go. A case analysis on a function
+defined by a match on a dependent list of arguments goes through the arguments' and the
+layout's constructors (`cases`, then `generalize` the layout) better than through `split`,
+which generalizes the indices into heterogeneous equalities.
+
+**Next.** G4 (calls: parameters consumed, results owned, `let (a, b) ← f x` through the
+tuple patterns) and G5 (loop states owned across iterations, where the 12 setter stores of
+dalek are).

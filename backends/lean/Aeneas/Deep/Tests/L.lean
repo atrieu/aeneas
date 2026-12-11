@@ -365,6 +365,44 @@ def branch_update.deep : Deep [U32W] (.result Arr4) :=
       -- b=0, a=1, x=2
       (update4L .zero 2 (by decide) 3 (by decide)))
 
+/-- A tuple pattern binds the owned block of the tuple's component: the update after it is in
+place -/
+def tuple_update.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.let_ (.tuple (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) (.tuple (.cons .var (.cons .var .nil)))
+      -- b=0, y=1, a=2, x=3
+      (update4L .zero 0 (by decide) 7 (by decide)))
+
+/-- `let mut a = [x; 4]; a[1] = 7; a` through the borrow, the setter applied in a binding:
+the borrow gives the setter the owned block of `a`, the setter stores in place -/
+def borrow_set.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    -- a=0, x=1
+    (.bind (borrow4 .zero 1 (by decide)) (.tuple (.cons .ignore (.cons .var .nil)))
+      -- back=0, a=1, x=2
+      (.let_ (.app (.var .zero) (.uscalarLit .U32 7 (by decide))) .var
+        -- b=0, back=1, a=2, x=3
+        (.ok (.var .zero))))
+
+/-- Two stores through borrows, both in place -/
+def borrow_set2.deep : Deep [U32W] (.result Arr4) :=
+  .let_ (repeat4 .zero) .var
+    (.bind (borrow4 .zero 1 (by decide)) (.tuple (.cons .ignore (.cons .var .nil)))
+      (.let_ (.app (.var .zero) (.uscalarLit .U32 7 (by decide))) .var
+        -- b=0, back=1, a=2, x=3
+        (.bind (borrow4 .zero 2 (by decide)) (.tuple (.cons .ignore (.cons .var .nil)))
+          -- back'=0, b=1, ...
+          (.let_ (.app (.var .zero) (.uscalarLit .U32 8 (by decide))) .var (.ok (.var .zero))))))
+
+/-- The array read after the store through the borrow: a copy -/
+def borrow_set_live.deep : Deep [U32W] (.result (.tuple [Arr4, Arr4])) :=
+  .let_ (repeat4 .zero) .var
+    (.bind (borrow4 .zero 1 (by decide)) (.tuple (.cons .ignore (.cons .var .nil)))
+      (.let_ (.app (.var .zero) (.uscalarLit .U32 7 (by decide))) .var
+        -- b=0, back=1, a=2, x=3
+        (.ok (.tuple (.cons (.var .zero) (.cons (.var (.succ (.succ .zero))) .nil))))))
+
 #guard storesOf {} fresh_set.deep == some (["setter:in-place"], [])
 #guard storesOf {} fresh_set_live.deep == some (["setter:copy(aliased)"], [])
 #guard storesOf {} fresh_update2.deep == some (["arrayUpdate:in-place", "arrayUpdate:in-place"], [])
@@ -385,7 +423,11 @@ def fnsO : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "alias_update" alias_update.deep,
   compileTo "nested_update2" nested_update2.deep,
   compileTo "move_update" move_update.deep,
-  compileTo "branch_update" branch_update.deep]
+  compileTo "branch_update" branch_update.deep,
+  compileTo "tuple_update" tuple_update.deep,
+  compileTo "borrow_set" borrow_set.deep,
+  compileTo "borrow_set2" borrow_set2.deep,
+  compileTo "borrow_set_live" borrow_set_live.deep]
 
 #guard fnsO.all (·.isSome)
 
@@ -413,6 +455,13 @@ def runO (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word �
 -- both branches store into the block of `a`, and so does the update after them
 #guard runO "branch_update" [5] == some ([0], [1, 5, 3, 5])
 #guard runO "branch_update" [4] == some ([0], [4, 2, 3, 4])
+-- a tuple pattern gives its variable the owned block of the component: the update stores into it
+#guard runO "tuple_update" [5] == some ([0], [7, 5, 5, 5])
+-- the borrow passes the owned block of `a` to its setter, which stores into it
+#guard runO "borrow_set" [5] == some ([0], [5, 7, 5, 5])
+#guard runO "borrow_set2" [5] == some ([0], [5, 7, 8, 5])
+-- `a` read after the store: the setter copies
+#guard runO "borrow_set_live" [5] == some ([4, 0], [5, 5, 5, 5, 5, 7, 5, 5])
 
 /-! ## The signature tables of the driver
 

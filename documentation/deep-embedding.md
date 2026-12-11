@@ -566,9 +566,12 @@ whose offsets *owned locals* hold (a copy; a value whose variables have no block
 variables, through tuples and `continue`/`break`; the value of a branch which owns it in
 every branch), several at once, when the rest of the function does not read the local
 stored into. The value of a statement comes with the positions of its words whose blocks it
-owns, which a binding passes to its variable; the other values must avoid the owned blocks
-by their *residual footprints* (`fpWO`: the footprint without the owned blocks, their
-elements kept). `CompileLInPlace.lean` holds the statement theorem with owned locals and
+owns, which a binding passes to the variables of its pattern, through tuple patterns (each
+variable's locals are a component of the value, `PosSub`); the other values must avoid the
+owned blocks by their *residual footprints* (`fpWO`: the footprint without the owned blocks,
+their elements kept). A borrow `(x, back) ← index_mut a i` of an array of elements without
+blocks, `a` owned and not read after, gives the setter `back` the block of `a`
+(`borrowOut`), and `let a' := back v` then stores into it (`setterInPlace`). `CompileLInPlace.lean` holds the statement theorem with owned locals and
 owned positions (`StmtResO`, `OutOK`). The context relation (`CtxRel`) relates the live variables only, a set of
 indices containing the variables the term reads (`IRFree.lean`, `fvs`): the variable a
 store in place consumed, whose block changed, is not live after it. An alias analysis over
