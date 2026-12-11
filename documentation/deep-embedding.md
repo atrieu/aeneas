@@ -556,9 +556,9 @@ set `D` (`MemExt` is the empty one), and a footprint `Fp … S` of a representat
 `S` such that every extension that writes outside `S` keeps it. The compiler stores in
 place into an array of scalars it owns (the result of a store) when the rest of the function
 does not read it: `CompileLInPlace.lean` holds the statement theorem with an owned block
-(`StmtResO`), whose precondition relates the state to an environment agreeing with the real
-one on the variables of the statement (`IRFree.lean`: a statement reads its free variables
-only), so that the dead aliases of the block may take its new value. An alias analysis over
+(`StmtResO`). The context relation (`CtxRel`) relates the live variables only, a set of
+indices containing the variables the term reads (`IRFree.lean`, `fvs`): the variable a
+store in place consumed, whose block changed, is not live after it. An alias analysis over
 the IR, `CompileLOwn.lean` (untrusted, reported by `#deep_l`), measures what passing the
 ownership across calls and loop iterations would add.
 `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of a
@@ -585,7 +585,7 @@ environment and before the state (the number of words the code allocates, which 
 on the values, not on where they are), and its runs extend the memory by at most `Nb`
 words. The expression theorem (`CompileLExpr.lean`, `expr_correct`): the statements and
 expressions compiled from an expression of the IR run, from a state whose locals and
-memory represent the environment (`CtxRel`), to a state whose locals below the
+memory represent the environment on the variables it reads (`CtxRel`), to a state whose locals below the
 compiler's state are unchanged and whose memory extends the initial one, in which the
 expressions evaluate to words representing the value; the callees of the pure calls and
 the globals are assumed correct (`IExpr.callees`), the comparisons are at scalars,

@@ -148,6 +148,8 @@ structure Mode where
   of scalars which is the result of a store; binding another value with blocks demotes
   every owned block -/
   strict : Bool := false
+  /-- (strict) the owned block passes into the branches of `if` and `match` -/
+  branches : Bool := false
 
 inductive Decision where
   | inPlace
@@ -191,6 +193,9 @@ structure St where
   /-- At an `arrayUpdate` statement (strict) -/
   atStore : Bool := false
   strictMode : Bool := false
+  strictBranches : Bool := false
+  strictCalls : Bool := false
+  strictLoops : Bool := false
 
 abbrev M := StateM St
 
@@ -564,6 +569,20 @@ def isStore {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Bool
   | .call (.prim .arrayUpdate) .. => true
   | _ => false
 
+/-- A call of a crate function (strict with calls: its result is described by the summary
+of the callee, no need to demote) -/
+def isCrateCall {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Bool
+  | .call (.crate _) .. => true
+  | _ => false
+
+/-- A branch (strict: nested unless the owned block passes into branches) -/
+def nestB {α : Type} (m : M α) : M α := do
+  if (← get).strictBranches then m else nest m
+
+/-- A loop body (strict: nested unless loop states are owned) -/
+def nestL {α : Type} (m : M α) : M α := do
+  if (← get).strictLoops then m else nest m
+
 /-- Is the leaf `l` of the state `s` of a loop owned: its block known, not pinned, in no
 other leaf, referenced by no variable of `live`? -/
 def stateOwned (ctx : List AV) (live : List Nat) (s : AV) (l : AV) : M Bool := do
@@ -586,7 +605,7 @@ mutual
       stmt (bindPat resolve p a ++ ctx) (up Δ.length after) k
     | .letStmt (Δ := Δ) s p k | .bindStmt (Δ := Δ) s p k => do
       let a ← stmt ctx (down Δ.length (fvS k) ++ after) s
-      demote ctx a (isStore s)
+      demote ctx a (isStore s || ((← get).strictCalls && isCrateCall s))
       stmt (bindPat resolve p a ++ ctx) (up Δ.length after) k
     | .call f targs cargs _ τ _ _ args => do
       let others := occEs args ++ after
@@ -614,12 +633,12 @@ mutual
       pure .flat
     | .ite c t e => do
       cond mode resolve resolveC summ ctx (occC c ++ fvS t ++ fvS e ++ after) c
-      let a ← nest (stmt ctx after t)
-      let b ← nest (stmt ctx after e)
+      let a ← nestB (stmt ctx after t)
+      let b ← nestB (stmt ctx after e)
       pure (a.join b)
     | .switch T (inst := _) _ _ _ _ scrut brs => do
       let a ← expr mode resolve resolveC summ ctx (occE scrut ++ fvB brs ++ after) scrut
-      nest (branches ctx after a ((TypeRef.variants T).length == 1) brs)
+      nestB (branches ctx after a ((TypeRef.variants T).length == 1) brs)
     | .loop (Δ := Δ) p init body => do
       let n := Δ.length
       let fb := fvS body
@@ -653,7 +672,7 @@ mutual
             stateRoots := stateRoots ++ [some r]
         let sa := (a₀.mapLeaves fun i _ => leaves.getD i .flat).1
         let ctxB := bindPat resolve p sa ++ ctx
-        let rb ← nest (stmt ctxB afterB body)
+        let rb ← nestL (stmt ctxB afterB body)
         res := rb.proj 1
         let cont := rb.proj 0
         let cls := cont.leaves
@@ -707,7 +726,8 @@ end
 not consumed -/
 def analyze {Γ : List (Ty N)} {τ : Ty N} (refused : Nat → Bool) (s : Stmt N F G σ Γ τ) : Array Site × Summ :=
   let run : M AV := do
-    modify fun st => { st with strictMode := mode.strict }
+    modify fun st => { st with strictMode := mode.strict, strictBranches := mode.branches }
+    modify fun st => { st with strictCalls := mode.calls, strictLoops := mode.loops }
     let mut ctx : List AV := []
     for h : i in [0:Γ.length] do
       let mk : M Nat := do

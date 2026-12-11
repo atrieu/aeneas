@@ -2128,3 +2128,113 @@ keeps the elaboration of the main induction small.
 **Next.** L.5d: the consumed parameters (`CalleeOKR` gains the contract of the summaries of
 the analysis: the parameters a function may store into, those its result may reference),
 the transfer or the copy at the calls; then L.5e, the loop states.
+
+### L.5d Ownership for all values: the design (2026-12-10, proposed)
+
+**Why L.5c does not extend.** The analysis, configured with the rules of the compiler and
+each later step on top, finds 195 stores in place (the compiler 199), 199 with the owned
+block passed into branches, 198 with consumed parameters and the transfers at calls, 210
+with owned loop states (14 of the 104 stores in loops); its own rules give 217, 228 and 306
+(80 in loops). The gap is in the rules of L.5c, not in the steps on top: one block at a
+time, of an array of scalars; no store through `index_mut`; and every binding of a value
+with blocks which is not a store demotes the owned block, because the proof does not know
+which blocks a value references. A loop state is a tuple bound by a pattern, a loop body
+binds call results and borrows: the owned block never survives an iteration.
+
+**The design.** Five steps, each a refactoring which keeps `fn_correct` and `crate_correct`.
+- *G1, the context relation on the live variables.* `CtxRel` takes the set of the live
+  variables (by index) and relates only those; `ExprRes`, `CondRes` and `StmtRes` take it
+  too, and the theorems hold for any set containing the variables the term reads (`fvs`,
+  `IRFree.lean`). A variable whose block a store in place writes is dead after it: the
+  context relation of the continuation does not mention it. L.5c then needs neither the
+  environment which agrees on the variables read (`StmtResO`) nor the dead aliases of
+  `Own`.
+- *G2, the footprint of every value.* `fpW m l ws`, the words of the arena the
+  representation at the layout `l` by the words `ws` reads, computed from the layout (a
+  block and the footprints of its elements; a tuple, an ADT by its tag, a `ControlFlow` by
+  its tag, a setter by its container: the union of the components), with `Rep_fpW`: it is a
+  footprint (`Fp`, L.5a), and stable under the extensions which write outside it. Every
+  theorem of the expressions and statements gains a provenance: the footprint of the value
+  is within the footprints of the live variables and the blocks the run allocated. Each case
+  proves it from its parts (a projection is within its tuple, an element within its
+  container, a copy is fresh); a callee states it of its result, relative to its arguments.
+- *G3, owned locals.* The owned blocks are designated by the L locals which hold their
+  offsets, with their extents (`own : List (Nat × Nat)`, replacing `Own`): the blocks are
+  pairwise disjoint, and the *residual footprint* of every live variable (its footprint
+  without the blocks at its owned locals, their elements included) avoids all of them. A
+  store (`Array.update`, the setter of a borrow applied) is in place when the words of its
+  container are an owned local, read once, of a variable dead after it; the container is any
+  array (its elements stay shared: their footprints avoid every owned block), reached
+  through projections and tuples. Ownership follows the locals: binding a value whose words
+  are locals (a variable, a projection, a tuple, a constructor, `continue`) moves the owned
+  locals of the variables dead after it to the new locals; a store keeps its block, a copy,
+  an array literal and `repeat` give fresh owned blocks; any other binding demotes the owned
+  locals of the variables it reads only, the others keeping theirs by the provenance of G2.
+  The borrow passes the owned container to its backward function. Into branches: the
+  result is owned at the locals of the destination owned after every branch.
+- *G4, calls.* Each function has a summary, an oracle of the compiler as `CPrint.ownOracle`
+  is of the C printer (the fixpoint of the analysis): its consumed parameters and the owned
+  positions of its result. `CalleeOKR` gains the contract: from arguments whose consumed
+  positions hold pairwise disjoint blocks which the residual footprints of all the arguments
+  avoid, the callee writes below its initial top only in those blocks, its result is within
+  the footprints of its arguments and fresh blocks, and owned at the positions of the
+  summary, in consumed or fresh blocks. At a call the argument of a consumed parameter is
+  transferred when owned and dead after, otherwise copied; the compiler checks each body
+  against its own summary, and the crate theorem holds for any summaries it accepts.
+- *G5, loops.* The owned locals of the state: owned at the entry (transferred, or a copy),
+  and the body gives them back owned in its `continue` (a fixpoint in the compiler: a
+  position the body does not give back owned is dropped and the body compiled again); the
+  invariant of the iterations is the one of G3 on the state's locals, the variables of the
+  context the body reads staying shared.
+
+| Step | Content | Effort | Dalek (in place) |
+|---|---|---|---|
+| G1 | `CtxRel` on the live variables, through every theorem; L.5c without environment agreement and aliases | 1 week | 199 |
+| G2 | computed footprints, the provenance of every value in every case | 2 weeks | 199 |
+| G3 | owned locals: arrays of any element, projections and tuples, setters, branches | 2 weeks | ≈ 217 |
+| G4 | calls: summaries, contract, transfers and copies, crate theorem | 1 to 2 weeks | ≈ 228 |
+| G5 | loops: owned states | 1 week | ≈ 306 |
+
+**Risks.** G2 touches every case of the expression and statement theorems (≈ 12,000 lines):
+a few lemmas on `fpW` (union, sub-list, element, fresh) must carry it, the cases staying
+lemmas of their own so that the main inductions elaborate. A slice has its extent in a
+local (`sliceUpdate`, 4 sites): arrays only at first. `vecPush` stays a copy. The summaries
+of G4 must stay computable on dalek within the time of `#deep_l` (the analysis of the three
+configurations takes seconds).
+
+### L.5d G1 The context relation on the live variables (2026-12-11)
+
+**The relation.** `CtxRel W resolve ctx lv env s` relates the *live* variables only (`lv`,
+a set of indices); `CtxRel.mono` drops some. `ExprRes`, `CondRes` and `StmtRes` take the
+live set, and the theorems hold for any set containing the variables the term reads
+(`ExprP`, `ExprsP`, `CondP`, `CondWP`, `StmtP`, `BranchesP`: `∀ lv, (∀ i ∈ e.fvs, lv i) →
+…`). The parts of a term are proved with the same set, the continuations under `n`
+binders with `liveExt n lv` (the new variables, and the live ones of the context;
+`liveExt_of_down`), the variables a pattern binds all live (`fun _ => True`). The case
+lemmas of `CompileLStmt` take the inclusion of the variables of their parts
+(`scalarBinop_case`: `∀ i ∈ a.fvs ++ b.fvs, lv i`, …). `fn_correct` and `crate_correct`
+are unchanged; `stmt_correct` takes a live set.
+
+**L.5c simplified.** `StmtResO` relates the state to the real environment on the
+variables of the statement, where L.5c related it to an environment agreeing with the real
+one on them, the dead aliases of the owned block holding its new value (`Env.setAll`).
+`OwnInv` constrains the live variables only. After a store in place, the variable of the
+store and its aliases are not live in the continuation (`inplace_post` takes the fact,
+`lv'`), so they need no value. The irrelevance of the other variables (`Env.Agree`,
+`Stmt.execU_agree`, ≈ 200 lines of `IRFree.lean`) had no other use and is gone.
+
+**Validation.** `Aeneas.Deep` builds, no `sorry`, the axioms unchanged; `Tests/L.lean`
+builds, `tests/lean` builds (4,066 jobs); the compiler did not change (the L program and
+the C of dalek unchanged). The six
+files concerned shrink from 13,538 to 13,319 lines; ≈ 17,400 proof lines in all.
+
+**Lessons.** `L` cannot name a variable: it is the namespace of the language (`L.Mem`
+would become a projection), hence `lv`. The 80 calls of the induction hypotheses in the
+expression theorem took their new arguments by a script (the variable of the part follows
+`ctx hctxb`); their side condition is a tactic macro (`fvs_sub`, with `hygiene false` to
+reach `hlv`). `liveExt` is an `abbrev`, else `fun _ _ _ => trivial` does not elaborate
+against it. A fact on a term which a proof destructs (`cases s`) is stated before the
+destruction (`hlvs`, `hlvk0` in `bindStmt_case`): it follows the substitutions, where
+naming the destructed term afterwards fails on the variables `subst` removed.
+
+**Next.** G2: the computed footprints (`fpW`) and the provenance of every value.

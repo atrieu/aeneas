@@ -2352,12 +2352,19 @@ section
 variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The locals of the context hold the words of the environment: the arena is well formed
-and, for every variable, its locals are in the context and hold the representation of its
-value at the layout of its type, in the memory of the state -/
-def CtxRel (W : WEnv N) (resolve : Ty N → Ty N) (ctx : Ctx) {Γ : List (Ty N)}
+and, for every live variable (`lv`, by index: the variables the rest of the program reads),
+its locals are in the context and hold the representation of its value at the layout of its
+type, in the memory of the state -/
+def CtxRel (W : WEnv N) (resolve : Ty N → Ty N) (ctx : Ctx) (lv : Nat → Prop) {Γ : List (Ty N)}
     (env : Env N W.env Γ) (s : L.St) : Prop :=
-  ArenaOK s.mem ∧ ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), layout resolve τ = .ok l →
+  ArenaOK s.mem ∧ ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), lv v.toNat → layout resolve τ = .ok l →
     ∃ ls, ctx[v.toNat]? = some ls ∧ Rep W s.mem l τ (v.get env) (ls.map s.loc)
+
+/-- Fewer live variables -/
+theorem CtxRel.mono {W : WEnv N} {resolve : Ty N → Ty N} {ctx : Ctx} {lv lv' : Nat → Prop} {Γ : List (Ty N)}
+    {env : Env N W.env Γ} {s : L.St} (h : CtxRel W resolve ctx lv env s) (hlv : ∀ i, lv' i → lv i) :
+    CtxRel W resolve ctx lv' env s :=
+  ⟨h.1, fun τ v l hv hl => h.2 τ v l (hlv _ hv) hl⟩
 
 end
 /-! ## The substitutions of the compiler -/

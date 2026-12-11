@@ -131,7 +131,8 @@ theorem fn_correct (hdiv : DivOK prog) {Γ : List (Ty N)} {τ : Ty N}
       refine ⟨ls, l, hls', hl, fun xs v hv => ?_⟩
       have hl' : layout st₀.resolve (Ty.result τ).value = .ok l := hl
       have hS := stmt_correct W₀ R C prog hW hal hplat hdiv (st := st₀) rfl rfl (fieldLocals_range_below _ _ _)
-        (d := .ret) (l := l) trivial (fun _ h => by cases h) s hstd hcal body st hb hl'
+        (d := .ret) (l := l) trivial (fun _ h => by cases h) (lv := fun _ => True) s (fun _ _ => trivial) hstd hcal body st
+        hb hl'
       have hv' : s.execU xs = some v :=
         Stmt.execU_of_exec_ok s xs v (by rw [compile_correct e s hc xs]; exact (ofResult_eq_some _ _).mp hv)
       obtain ⟨Nb, hS'⟩ := hS.2 xs v hv'
@@ -139,7 +140,7 @@ theorem fn_correct (hdiv : DivOK prog) {Γ : List (Ty N)} {τ : Ty N}
       -- the frame of the call holds the words of the arguments
       have hwl := repEnv_len W₀ R C (st := st₀) rfl Γ ls xs mem ws hpΓ hls' hrep
       have hctx : CtxRel (W₀.instW R C) st₀.resolve (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size))
-          xs { mem := mem, loc := L.Locals.init ws } := by
+          (fun _ => True) xs { mem := mem, loc := L.Locals.init ws } := by
         refine CtxRel_fields W₀ R C (st := st₀) rfl Γ ls xs (List.range (Layout.sizes ls)) 0 [] ws []
           { mem := mem, loc := L.Locals.init ws } hok hpΓ hls' rfl hrep ?_
         rw [List.nil_append, List.append_nil, ← hwl]
