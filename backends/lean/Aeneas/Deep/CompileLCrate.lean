@@ -128,21 +128,23 @@ theorem fn_correct (hdiv : DivOK prog) {Γ : List (Ty N)} {τ : Ty N}
       cases hfn
       obtain ⟨hpΓ, ls, hls', rfl, rfl⟩ := paramCtx_ok R C Γ ctx np hpc
       let st₀ : St N := { next := Layout.sizes ls, resolve := subst R C, resolveC := substCArg C }
-      refine ⟨ls, l, hls', hl, fun xs v hv => ?_⟩
+      refine ⟨ls, l, hls', hl, fun fr xs v hv => ?_⟩
       have hl' : layout st₀.resolve (Ty.result τ).value = .ok l := hl
       have hS := stmt_correct W₀ R C prog hW hal hplat hdiv (st := st₀) rfl rfl (fieldLocals_range_below _ _ _)
-        (d := .ret) (l := l) trivial (fun _ h => by cases h) (lv := fun _ => True) s (fun _ _ => trivial) hstd hcal body st
+        (d := .ret) (l := l) trivial (fun _ h => by cases h) (lv := fun _ => True) (fr := fr) s (fun _ _ => trivial)
+        hstd hcal body st
         hb hl'
       have hv' : s.execU xs = some v :=
         Stmt.execU_of_exec_ok s xs v (by rw [compile_correct e s hc xs]; exact (ofResult_eq_some _ _).mp hv)
       obtain ⟨Nb, hS'⟩ := hS.2 xs v hv'
-      refine ⟨Nb, fun mem ws hok hrep hfree => ?_⟩
+      refine ⟨Nb, fun mem ws hok hfrb hrep hfree => ?_⟩
       -- the frame of the call holds the words of the arguments
-      have hwl := repEnv_len W₀ R C (st := st₀) rfl Γ ls xs mem ws hpΓ hls' hrep
+      have hwl := repEnv_len W₀ R C (st := st₀) rfl Γ ls xs mem ws hpΓ hls' (RepEnvF.toRepEnv hrep)
       have hctx : CtxRel (W₀.instW R C) st₀.resolve (fieldLocals (List.range (Layout.sizes ls)) 0 (ls.map Layout.size))
-          (fun _ => True) xs { mem := mem, loc := L.Locals.init ws } := by
+          (fun _ => True) fr xs { mem := mem, loc := L.Locals.init ws } := by
         refine CtxRel_fields W₀ R C (st := st₀) rfl Γ ls xs (List.range (Layout.sizes ls)) 0 [] ws []
-          { mem := mem, loc := L.Locals.init ws } hok hpΓ hls' rfl hrep ?_
+          { mem := mem, loc := L.Locals.init ws } hok hfrb hpΓ hls' rfl (RepEnvF.toRepEnv hrep)
+          (RepEnvF.avoid W₀ R C hrep hpΓ hls') ?_
         rw [List.nil_append, List.append_nil, ← hwl]
         exact range_map_init _
       obtain ⟨s₁, ws', ⟨n, hn⟩, hm, htop, hrep'⟩ := hS' { mem := mem, loc := L.Locals.init ws } hctx hfree

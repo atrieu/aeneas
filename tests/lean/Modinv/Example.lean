@@ -131,14 +131,14 @@ theorem inv_mod_l_correct (hplat : System.Platform.numBits = 64) (prog : L.Prog)
         .ok [.word] := rfl
     rw [this] at hls; cases hls; rfl
   subst hl' hls'
-  -- the run, on the words
-  obtain ⟨Nb, hNb⟩ := hrun (a ::ₑ .nil) v (by
+  -- the run, on the words (with the empty frame)
+  obtain ⟨Nb, hNb⟩ := hrun (fun _ => False) (a ::ₑ .nil) v (by
     show Option.ofResult (inv_mod.deep.denote (a ::ₑ .nil)) = some v
     rw [ofResult_eq_some, ← inv_mod.deep_eq]; exact hv)
   refine ⟨Nb, fun mem hok hfree => ?_⟩
-  obtain ⟨n, mem', ws', hrun', hext, -, hrep⟩ := hNb mem [UInt64.ofBitVec a.bv] hok
-    ⟨[UInt64.ofBitVec a.bv], [], by rw [Rep_scalar, word_u64], rfl, rfl⟩ hfree
-  rw [Rep_scalar, word_u64] at hrep
+  obtain ⟨n, mem', ws', hrun', hext, -, hrep⟩ := hNb mem [UInt64.ofBitVec a.bv] hok (fun _ h => h.elim)
+    ⟨[UInt64.ofBitVec a.bv], [], (RepF_scalar _ _ _ _ _ _).mpr (by rw [Rep_scalar, word_u64]), rfl, rfl⟩ hfree
+  rw [RepF_scalar, Rep_scalar, word_u64] at hrep
   subst hrep
   exact ⟨n, mem', hrun', hext⟩
 

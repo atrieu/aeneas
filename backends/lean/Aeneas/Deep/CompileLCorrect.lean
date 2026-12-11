@@ -1685,6 +1685,8 @@ theorem layoutAt_adt (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N
         split at h
         · cases h
         · rename_i hpt
+          split at h
+          · cases h
           simp only [Bind.bind, Except.bind] at h
           split at h
           · cases h
@@ -1692,6 +1694,35 @@ theorem layoutAt_adt (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N
             simp only [Pure.pure, Except.pure] at h
             cases h
             exact Or.inr (Or.inr ⟨hv, by simpa using hrep, by simpa using hpl, by simpa using hpt, vs, rfl, hvs⟩)
+
+/-- The variants of a laid out ADT are fewer than the words (its tag is a word) -/
+theorem layoutAt_adt_len (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
+    (tagged : Bool) (vs : List (List Layout)) (h : layoutAt p (.adt T targs cargs) = .ok (.adt tagged vs)) :
+    (TypeRef.variants T).length < 2 ^ 64 := by
+  simp only [layoutAt] at h
+  split at h
+  · rename_i hv; subst hv
+    match targs, cargs, h with
+    | [τ], [], h => simp only [layoutVec, Bind.bind, Except.bind] at h; split at h <;> cases h
+    | [], _, h => simp only [layoutVec] at h; cases h
+    | _ :: _ :: _, _, h => simp only [layoutVec] at h; cases h
+    | [_], _ :: _, h => simp only [layoutVec] at h; cases h
+  split at h
+  · rename_i hi; subst hi
+    match targs, cargs, h with
+    | [τ], [], h => simp only [layoutIter, Bind.bind, Except.bind] at h; split at h <;> cases h
+    | [], _, h => simp only [layoutIter] at h; cases h
+    | _ :: _ :: _, _, h => simp only [layoutIter] at h; cases h
+    | [_], _ :: _, h => simp only [layoutIter] at h; cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  · rename_i hlen; exact Nat.lt_of_not_le hlen
 
 theorem layoutAt_vec_ok (p : Ty N → E Layout) (τ : Ty N) (le : Layout) (hle : layoutAt p τ = .ok le) :
     layoutAt p (.adt (.builtin .vec) [τ] []) = .ok (.slice le) := by
@@ -1703,11 +1734,12 @@ theorem layoutAt_iter_ok (p : Ty N → E Layout) (τ : Ty N) (le : Layout) (hle 
 
 theorem layoutAt_adt_ok (p : Ty N → E Layout) (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg)
     (hv : T ≠ .builtin .vec) (hrep : T.representable = true) (hpl : (TypeRef.variants T).all Tys.plainB = true)
-    (hpt : Tys.plainB targs = true) (vs : List (List Layout))
+    (hpt : Tys.plainB targs = true) (hlen : (TypeRef.variants T).length < 2 ^ 64) (vs : List (List Layout))
     (hvs : mapE (fun fs => mapE (fun φ => p (subst targs cargs φ)) fs) (TypeRef.variants T) = .ok vs) :
     layoutAt p (.adt T targs cargs) = .ok (.adt ((TypeRef.variants T).length > 1) vs) := by
   have hi : T ≠ .builtin .sliceIter := by rintro rfl; cases hrep
-  simp only [layoutAt, hv, hi, ↓reduceIte, hrep, hpl, hpt, Bool.not_true, Bind.bind, Except.bind, hvs]; rfl
+  have hlen' : ¬ (TypeRef.variants T).length ≥ 2 ^ 64 := Nat.not_le_of_lt hlen
+  simp only [layoutAt, hv, hi, ↓reduceIte, hrep, hpl, hpt, hlen', Bool.not_true, Bind.bind, Except.bind, hvs]; rfl
 
 /-- The layouts of the closures (`IR.MutIndex`): the setter at an index of an array, a
 slice or a vector, or the array from the slice borrowed from it -/
@@ -1829,7 +1861,7 @@ mutual
         ⟨hv, hrep, hpl, hpt, vs, rfl, hvs⟩
       · exact layoutAt_vec_ok q τ le (layoutAt_mono p q hpq τ le hle)
       · exact layoutAt_iter_ok q τ le (layoutAt_mono p q hpq τ le hle)
-      · exact layoutAt_adt_ok q T targs cargs hv hrep hpl hpt vs
+      · exact layoutAt_adt_ok q T targs cargs hv hrep hpl hpt (layoutAt_adt_len p T targs cargs _ vs h) vs
           (mapE_mono _ _ (fun fs ls hls => mapE_mono _ _ (fun φ l' => hpq _ l') fs ls hls) _ vs hvs)
     | .var _, _, h => by cases h
     | .array τ k, l, h => by
@@ -2348,25 +2380,6 @@ theorem instW_mono (W₀ : WEnv N) (hW : W₀.mono) (R : List (Ty N)) (C : List 
 
 theorem closed_mono : (WEnv.closed (N := N)).mono := fun _ _ _ _ _ _ _ h => h.elim
 
-section
-variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
-
-/-- The locals of the context hold the words of the environment: the arena is well formed
-and, for every live variable (`lv`, by index: the variables the rest of the program reads),
-its locals are in the context and hold the representation of its value at the layout of its
-type, in the memory of the state -/
-def CtxRel (W : WEnv N) (resolve : Ty N → Ty N) (ctx : Ctx) (lv : Nat → Prop) {Γ : List (Ty N)}
-    (env : Env N W.env Γ) (s : L.St) : Prop :=
-  ArenaOK s.mem ∧ ∀ (τ : Ty N) (v : Var N Γ τ) (l : Layout), lv v.toNat → layout resolve τ = .ok l →
-    ∃ ls, ctx[v.toNat]? = some ls ∧ Rep W s.mem l τ (v.get env) (ls.map s.loc)
-
-/-- Fewer live variables -/
-theorem CtxRel.mono {W : WEnv N} {resolve : Ty N → Ty N} {ctx : Ctx} {lv lv' : Nat → Prop} {Γ : List (Ty N)}
-    {env : Env N W.env Γ} {s : L.St} (h : CtxRel W resolve ctx lv env s) (hlv : ∀ i, lv' i → lv i) :
-    CtxRel W resolve ctx lv' env s :=
-  ⟨h.1, fun τ v l hv hl => h.2 τ v l (hlv _ hv) hl⟩
-
-end
 /-! ## The substitutions of the compiler -/
 
 theorem getD_substs (targs : List (Ty N)) (cargs : List CArg) :

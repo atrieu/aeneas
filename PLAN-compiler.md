@@ -2238,3 +2238,71 @@ destruction (`hlvs`, `hlvk0` in `bindStmt_case`): it follows the substitutions, 
 naming the destructed term afterwards fails on the variables `subst` removed.
 
 **Next.** G2: the computed footprints (`fpW`) and the provenance of every value.
+
+### L.5d G2 The footprint of every value (2026-12-11)
+
+**The footprints.** `CompileLFoot.lean` (new): `fpW m l ws`, the words of the arena the
+representation at the layout `l` by the words `ws` reads, computed from the layout: a
+block (array, slice, vector, iterator) is its extent and the footprints of its elements
+(`heapWords`); a tuple the union of its components; an ADT the fields of the variant its
+tag names (the tag is a word: `layoutAt` now refuses 2^64 variants or more,
+`layoutAt_adt_len`); a `ControlFlow` its tag's side; a setter or a backward function its
+container. `FpW W m l τ x ws`: the footprint is below the top of the arena, and an
+extension which writes outside it keeps the representation and the footprint (`fp_aux`,
+by the induction of `Rep` on the computed layouts; `Rep_fpW_inst` at the instances, for
+plain descriptors).
+
+**The provenance, as a frame.** The theorems take a frame `fr`: words below the top of
+the arena which the footprints of the live variables avoid; the values they produce avoid
+it too. `CtxRel` is a structure (`ok`, `vars`, `below`, `fp`), `Rel`/`RelEnv` are on
+`RepF W fr m l τ x ws` (the representation and, for a plain descriptor, its `FpW` and the
+avoidance; conditional, so that `Mono` and the non-plain intermediate values need
+nothing). This is the provenance of the design (take for the frame the words below the
+top outside the footprints of the live variables) without the set algebra: a projection
+avoids what its tuple avoids, an element what its container avoids (`elem_block_avoid`,
+`elem_slice_avoid`, `elemsFp_elem`), a copy is a fresh block above the old top
+(`elemsFp_fresh`), a value without containers reads nothing (`fpW_noBlock`,
+`RepF.of_rep_noBlock`), an iterator reads its slice (`fpW_iter_of_slice`,
+`fpW_iter_block`, `fpW_iter_some/none`), a borrowed element and its setter their
+container (`fpW_borrow`, `fpW_to_slice`). Every case of `expr_correct_aux` and of
+`CompileLStmt` proves the avoidance of its value.
+
+**The callee contracts.** `CalleeOK`/`CalleeOKR` are frame-parametric: for any frame
+below the top which the footprints of the arguments avoid (`RepEnvF`), the footprint of
+the result avoids it. A first version stated the provenance (the footprint of the result
+within the arguments' and above the old top); `fn_correct` cannot prove it from the
+statement theorem: the frame it needs, the caller's arena below its top outside the
+arguments, depends on the arena, which comes after the arena bound `Nb` (`∃ Nb, ∀ mem`),
+while the statement theorem gives `Nb` after the frame. With the frame in the contract,
+each call site instantiates it at its own (`hrun fr`), and `ExprRes.call`/`callR` need no
+footprint reasoning. `tests/lean/Modinv/Example.lean` instantiates `fn_correct` at the
+empty frame.
+
+**L.5c on G2.** `OwnInv` gains, for each plain live variable outside the owned group, its
+`FpW` and the avoidance of the owned block by its computed footprint: after a store in
+place the continuation's `CtxRel.fp` follows by the stability of `FpW` under writes in the
+block (`inplace_post`, which now takes the context relation before the store). Variables
+bound to values without blocks read nothing (`flat_noBlock`, `FpW_flat`); the semantic
+footprints `Fp` of L.5a stay for the non-plain variables until G3 replaces the invariant.
+`copy_run`, `inplace_run` give `RepF`.
+
+**Validation.** `Aeneas` builds, no `sorry`, the axioms unchanged (`propext`,
+`Classical.choice`, `Quot.sound`, the native axioms of `bv_decide`); `Tests/L.lean`
+builds; `tests/lean` builds (4,068 jobs); the L program of dalek unchanged (1,197/1,582
+functions, `build/dalek-trial/pipeline-G2.sh`). The theorem files grow from 13,319 to
+13,855 lines, plus `CompileLFoot.lean` (1,014): ≈ 19,000 proof lines in all.
+
+**Lessons.** A frame which depends on the memory cannot be chosen where an existential
+bound precedes the memory (`∃ Nb, ∀ mem`): parametrise the contract by the frame and let
+each user choose it, rather than quantify the frame inside every result. `RepF` holds the
+footprint only for plain descriptors, which kept the closures and the intermediate values
+of the expression theorem out of it. An invariant destructured positionally (`obtain ⟨…⟩
+:= hsafe …`) breaks at every site when it gains a conjunct: the scripts patched the
+patterns, and `hnew`/`hnewb` factor the owned-block arguments that several fields reuse.
+`[x].length` over an unreduced `Ty.denote` element type is not rewritten by
+`List.length_cons`; `Nat.lt_of_le_of_lt (Nat.le_of_eq h.symm)` closes by defeq. A `rw … at
+hl` inside the proof of a `have` leaves the outer `hl` intact (the cases reuse it for
+`RepF.of_rep`).
+
+**Next.** G3: owned locals (arrays of any element, projections and tuples, setters,
+branches), the residual footprint of the live variables avoiding the owned blocks.

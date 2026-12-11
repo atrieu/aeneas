@@ -553,7 +553,13 @@ base (`Rep_subst`, for plain descriptors), it is preserved by an extension of th
 top written), the words have the size of the layout (`Rep_length`). For the stores in
 place (phase L.5, in progress), `MemExtW D` allows writes below the old top on the write
 set `D` (`MemExt` is the empty one), and a footprint `Fp … S` of a representation is a set
-`S` such that every extension that writes outside `S` keeps it. The compiler stores in
+`S` such that every extension that writes outside `S` keeps it. Every representation also
+has a computed footprint (`CompileLFoot.lean`, `fpW`): the words of the arena it reads,
+from its layout (a container's block and the footprints of its elements, the components
+of a tuple, the fields of the variant of an ADT). The theorems take a frame `fr`, words
+below the top of the arena which the footprints of the live variables avoid, and the
+footprint of every value they produce avoids it too (`RepF`): a value's blocks are those
+of the live variables or fresh ones. The compiler stores in
 place into an array of scalars it owns (the result of a store) when the rest of the function
 does not read it: `CompileLInPlace.lean` holds the statement theorem with an owned block
 (`StmtResO`). The context relation (`CtxRel`) relates the live variables only, a set of
@@ -600,7 +606,8 @@ are the division routines (`DivOK`), and the allocation routine is in the progra
 scrutinee. The function theorem (`CompileLCrate.lean`, `fn_correct`): a function of the
 program compiled from the deep term of an instance computes, on words representing its
 arguments in a well-formed arena with enough free words, words representing the result
-of the term whenever it returns, extending the memory (`CalleeOKR`); and the crate
+of the term whenever it returns, extending the memory, and the footprint of the result
+avoids any frame which the footprints of the arguments avoid (`CalleeOKR`); and the crate
 theorem (`crate_correct`): the instances of a program in an order where the callees of
 each precede it are all correct, provided the callees of each follow from the theorems
 of the earlier ones, which the user discharges with the denotation theorems of the crate

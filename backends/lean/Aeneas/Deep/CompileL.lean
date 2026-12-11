@@ -169,6 +169,8 @@ mutual
       else if !T.representable then throw s!"unrepresentable type {reprStr t}"
       else if !(TypeRef.variants T).all Tys.plainB then throw s!"a field of {reprStr t} is not plain"
       else if !Tys.plainB targs then throw s!"an argument of {reprStr t} is not plain"
+      -- the tag of a variant is a word (the footprints read it, phase L.5d)
+      else if (TypeRef.variants T).length ≥ 2 ^ 64 then throw s!"{reprStr t} has too many variants"
       else do
         let fields ← mapE (fun fs => mapE (fun φ => prev (subst targs cargs φ)) fs) (TypeRef.variants T)
         pure (.adt ((TypeRef.variants T).length > 1) fields)
