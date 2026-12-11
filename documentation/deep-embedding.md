@@ -573,12 +573,17 @@ their elements kept). A borrow `(x, back) ← index_mut a i` of an array of elem
 blocks, `a` owned and not read after, gives the setter `back` the block of `a`
 (`borrowOut`), and `let a' := back v` then stores into it (`setterInPlace`). The value of a
 call owns the positions of its callee's summary, and a body owns the blocks of the parameters
-it consumes (below). `CompileLInPlace.lean` holds the statement theorem with owned locals and
+it consumes (below). The state of a loop owns the blocks its initial value moves out of
+variables the body does not read, when the body gives them back owned when it continues (a
+fixpoint of the compiler, phase L.5d G5): each iteration passes them to the body, which
+stores into them or transfers them to a callee consuming them, and the value of the loop owns
+what the body's `break` owns (the payload of the other variant of a `ControlFlow` value is
+owned vacuously, so that the branches which continue and those which break agree). `CompileLInPlace.lean` holds the statement theorem with owned locals and
 owned positions (`StmtResO`, `OutOK`). The context relation (`CtxRel`) relates the live variables only, a set of
 indices containing the variables the term reads (`IRFree.lean`, `fvs`): the variable a
 store in place consumed, whose block changed, is not live after it. An alias analysis over
-the IR, `CompileLOwn.lean` (untrusted, reported by `#deep_l`), measures what passing the
-ownership across loop iterations would add.
+the IR, `CompileLOwn.lean` (untrusted, reported by `#deep_l`), measures what owning more
+blocks would add (arrays whose elements have blocks).
 `Aeneas/Deep/CompileLScalars.lean` holds the pure fragment of L (`pval`, the value of a
 load-free expression as a function of the locals) and the scalar lemmas: the word of a
 scalar is its bit vector zero- or sign-extended to 64 bits, and the operations of the IR

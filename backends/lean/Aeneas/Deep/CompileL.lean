@@ -1206,6 +1206,40 @@ def valOut {Γ : List (Ty N)} {τ : Ty N} (resolve : Ty N → Ty N) (own : Own) 
   let o := if e.isMove && τ.plainB then moveOut own vals else []
   if o.isEmpty && flatVars Γ e.fvs && τ.plainB then freshOutT resolve τ else o
 
+/-- The positions of the payload of the variant of a `ControlFlow` value other than its own
+(phase L.5d G5): owned vacuously, so that the branches of a loop body which continue and
+those which break agree on them -/
+def cfInactive {Γ : List (Ty N)} {τ : Ty N} (resolve : Ty N → Ty N) : IExpr N F G σ Γ τ → Out
+  | .continue_ α β _ => match (Ty.controlFlow α β).plainB, layout resolve α, layout resolve β with
+    | true, .ok la, .ok lb => (staticBlocks lb).map fun q => (1 + la.size + q.1, q.2)
+    | _, _, _ => []
+  | .break_ α β _ => match (Ty.controlFlow α β).plainB, layout resolve α with
+    | true, .ok la => (staticBlocks la).map fun q => (1 + q.1, q.2)
+    | _, _ => []
+  | _ => []
+
+/-- The positions of the blocks a value of the layout may have, those of both payloads of a
+`ControlFlow` (the owned positions of a statement which never returns) -/
+def allOut : Layout → Out
+  | .cf la lb => (staticBlocks la).map (fun q => (1 + q.1, q.2)) ++
+      (staticBlocks lb).map fun q => (1 + la.size + q.1, q.2)
+  | l => staticBlocks l
+
+/-- The owned positions of the payload of `continue` among those of a `ControlFlow` -/
+def cfCont (out : Out) : Out := out.filterMap fun q => if 1 ≤ q.1 then some (q.1 - 1, q.2) else none
+
+/-- The owned positions of the payload of `break` among those of a `ControlFlow` whose state
+has `na` words -/
+def cfBreak (na : Nat) (out : Out) : Out :=
+  out.filterMap fun q => if 1 + na ≤ q.1 then some (q.1 - (1 + na), q.2) else none
+
+/-- Iterate `step` on the owned positions until it keeps their number, at most `n` times -/
+def iterOut (step : Out → E Out) : Out → Nat → E Out
+  | o, 0 => pure o
+  | o, n + 1 => do
+    let o' ← step o
+    if o'.length == o.length then pure o else iterOut step o' n
+
 /-- The owned positions of the value of either of two statements -/
 def outMerge (o₁ o₂ : Out) : Out :=
   o₁.filterMap fun p => (o₂.find? (·.1 == p.1)).map fun q => (p.1, min p.2 q.2)
@@ -1323,8 +1357,8 @@ mutual
       pure (v.stmts ++ yield d v.vals, v.st, valOut st.resolve own e v.vals)
     | .ret e => do
       let v ← expr st ctx e
-      pure (v.stmts ++ yield d v.vals, v.st, valOut st.resolve own e v.vals)
-    | .fail _ _ => pure ([.abort (word 0)], st, [])
+      pure (v.stmts ++ yield d v.vals, v.st, valOut st.resolve own e v.vals ++ cfInactive st.resolve e)
+    | .fail τ' _ => pure ([.abort (word 0)], st, match layout st.resolve τ' with | .ok l => allOut l | .error _ => [])
     | .letVal (α := α) (Δ := Δ) e p k => do
       -- the bound value has a layout (its variables are related to their locals), at a
       -- plain descriptor (the words of its components have the sizes of their layouts)
@@ -1413,20 +1447,29 @@ mutual
       let (ss, ls, st) := materialize v.st v.vals
       let (sb, st, out) ← branches st ctx (own.unread ctx scrut.fvs) d tagged vs ls 0 brs
       pure (v.stmts ++ ss ++ sb, st, out.getD [])
-    | .loop (α := α) (β := β) p init body => do
+    | .loop (α := α) (β := β) (Δ := Δ) p init body => do
       if !(Ty.controlFlow α β).plainB then throw "the types of the loop are not plain"
       let na ← slots st.resolve α
       let nb ← slots st.resolve β
+      let la ← layout st.resolve α
       let v ← expr st ctx init
+      -- the owned positions of the state (phase L.5d G5): those of the initial state (moved
+      -- out of variables the body does not read) which the body gives back owned when it
+      -- continues, a fixpoint
+      let oi := if init.isMove && α.plainB then moveOut (own.unread ctx (down Δ.length body.fvs)) v.vals else []
       let (ss, stl, st) := materialize v.st v.vals
       let vs ← bindPat st.resolve p stl
       let (cf, st) := fresh st (1 + na + nb)
-      let (sb, st, _) ← stmt st (vs ++ ctx) [] (.locals cf) body
+      let S ← iterOut (fun S => do
+          let (_, _, ob) ← stmt st (vs ++ ctx) (Own.bound vs la stl S) (.locals cf) body
+          pure (S.filter fun q => outCovers (cfCont ob) [q])) oi (oi.length + 1)
+      let (sb, st, ob) ← stmt st (vs ++ ctx) (Own.bound vs la stl S) (.locals cf) body
+      if !(outCovers oi S && outCovers (cfCont ob) S) then throw "the owned positions of the loop state"
       let update := sets stl (vars ((cf.drop 1).take na))
       let done := yield d (vars (cf.drop (1 + na))) ++ [.brk]
       let w : L.Stmt := .while (.cmp .eq (word 0) (word 0))
         (seqOf (sb ++ [.ite (.cmp .eq (.var cf.head!) (word 0)) (seqOf update) (seqOf done)]))
-      pure (v.stmts ++ ss ++ [w], st, [])
+      pure (v.stmts ++ ss ++ [w], st, cfBreak na ob)
     | .borrow (α := α) (Δ := Δ) m targs cargs inputs _ _ args p k => do
       -- the element, and the backward function as the container's words then the index
       checkSig st (FunRef.prim (F := F) m.prim) targs cargs inputs (.result α)

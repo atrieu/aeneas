@@ -564,6 +564,49 @@ def crateG4 : Outcome TypeName := compileCrate [
   | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
   | .error _ => none) == some ([0], [7, 9, 5, 5])
 
+/-! ## Loop states owning their blocks (phase L.5d G5)
+
+The state of a loop owns the blocks of its initial value moved out of variables which the
+body does not read, when the body gives them back owned when it continues: each iteration
+stores into the state in place, and the loop's result owns what the body's `break` owns. -/
+
+local notation "UsizeW" => Ty.scalar (ScalarTy.u Aeneas.Std.UScalarTy.Usize)
+
+/-- `while i < 4 { a[i] = 7; i += 1 }; a`, the state `(i, a)` initialised from the parameters -/
+def loop_fill.deep : Deep [UsizeW, Arr4] (.result Arr4) :=
+  .loop
+    (.lam (.tuple [UsizeW, Arr4]) (.tuple (.cons .var (.cons .var .nil)))
+      -- i=0, a=1, i0=2, a0=3
+      (.ite (.lt (.var .zero) (.uscalarLit .Usize 4 (by decide)))
+        (.bind (.call (.prim .arrayUpdate) [U32W] [.lit 4 (by decide)] [Arr4, UsizeW, U32W] (.result Arr4)
+            rfl rfl (.cons (.var (.succ .zero)) (.cons (.var .zero) (.cons (.uscalarLit .U32 7 (by decide)) .nil)))) .var
+          -- a'=0, i=1, a=2, i0=3, a0=4
+          (.bind (.scalarBinop .add (.u .Usize) (.var (.succ .zero)) (.uscalarLit .Usize 1 (by decide))) .var
+            -- i'=0, a'=1, i=2, a=3, i0=4, a0=5
+            (.ok (.continue_ (.tuple [UsizeW, Arr4]) Arr4 (.pair (.var .zero) (.var (.succ .zero)))))))
+        (.ok (.break_ (.tuple [UsizeW, Arr4]) Arr4 (.var (.succ .zero))))))
+    (.pair (.var .zero) (.var (.succ .zero)))
+
+def summG5 (c : List Nat) : Summs := fun n => if n == "loop_fill" then { consumed := c } else {}
+
+/-- Run `loop_fill` with a summary consuming `c`, on an arena holding `[5, 5, 5, 5]` -/
+def runG5 (c : List Nat) (args : List _root_.L.Word) : Option (List _root_.L.Word × List _root_.L.Word) :=
+  match _root_.L.run ([compileToS (summG5 c) "loop_fill" loop_fill.deep].filterMap id ++ [("__alloc", allocFn)])
+      100000 "loop_fill" args (arena [5, 5, 5, 5]) with
+  | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
+  | .error _ => none
+
+-- the array consumed: the state owns its block, the four stores are in place, the result is it
+#guard runG5 [1] [0, 0] == some ([0], [7, 7, 7, 7])
+-- not consumed: the state does not own it, every iteration copies it
+#guard runG5 [] [0, 0] == some ([16], [5, 5, 5, 5, 7, 5, 5, 5, 7, 7, 5, 5, 7, 7, 7, 5, 7, 7, 7, 7])
+
+/-- `compileCrate` infers the summary: the array consumed, the result owning its block -/
+def crateG5 : Outcome TypeName := compileCrate [⟨"loop_fill", 0, 0, ⟨[], []⟩, [UsizeW, Arr4], .result Arr4, loop_fill.deep⟩]
+
+#guard crateG5.failures.isEmpty
+#guard (crateG5.summaries.lookup "loop_fill").map (fun s => (s.consumed, s.owned)) == some ([1], [(0, 4)])
+
 /-! ## The signature tables of the driver
 
 The driver compiles a crate whose function or global instance is noncomputable (axiomatized

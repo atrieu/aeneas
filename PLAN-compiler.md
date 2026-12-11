@@ -2687,4 +2687,60 @@ its array infers the summary (consumed `[0]`, owned `[(0, 4)]`) and the program 
 copy. `Aeneas` builds, no `sorry`, the axioms unchanged; `tests/lean` builds.
 
 **Next.** G5, the loop states owned across iterations (the loop function transfers its state
-to a body consuming it: the 12 copies at calls, the stores into loop states).
+to a body consuming it: the 12 copies at calls).
+
+### L.5d G5 Loop states owning their blocks (2026-12-12)
+
+**The compiler** (`CompileL.lean`). The state of a loop owns the positions of its initial
+value moved out of variables the body does not read (`moveOut` at the owned locals of the
+loop which the body's variables do not hold), restricted to those the body gives back owned
+when it continues: a fixpoint (`iterOut`), each step compiling the body with the owned
+locals of the state (`Own.bound` of the pattern at the state's positions) and dropping the
+positions the payload of `continue` does not own (`cfCont`), checked (`outCovers`) on the
+final compilation. The value of the loop owns what the payload of `break` owns (`cfBreak`).
+For the branches of a loop body to agree (`outMerge`), a `ret` of `continue_ e` or
+`break_ e` also owns the positions of the other payload, vacuously (`cfInactive`), and a
+failing statement owns every position of its layout (`allOut`). The state is owned only
+when moved (a copy at the entry, for a state the loop does not own, is a later step).
+
+**Proofs** (`CompileLInPlace.lean`). `loop_runO`, by the partial correctness of `loopU`,
+with an invariant on the state at each iteration: the memory written below the top of the
+loop's entry only in the blocks of the loop's owned locals which the body does not read,
+the locals below the state unchanged, the state represented and owning its positions in
+those blocks or fresh ones. An iteration enters the body through `bind_cont` (the binding of
+G3.2, at the owned locals the body does not read: their kept part is empty, the body gets
+the state's blocks and nothing else), runs it (`StmtResO` at the owned locals of the
+state), and after `continue` the new state owns its positions again (`OutW_cont`, the check,
+the provenance given by `bind_cont`); after `break` the value owns those of the payload
+(`OutW_done`). `loop_caseO`: the initial state (its owned positions by `move_ok`), the
+loop, its value. `OutW.sub_at` (positions where the layout has no block are vacuous) gives
+`OutW_cfInactive`; `StmtResO.out_of` adds them to the `ret` case. The loop proofs without
+owned locals (`loop_case`, `loop_run` in `CompileLStmt.lean`) are replaced.
+
+**Dalek.** The 12 copies of a loop state at the call of its loop body, one per iteration,
+are gone: the loop functions now consume their array parameters (the summaries of G4.3: the
+state, moved from the parameter, owns the block, and each iteration transfers it to the
+body consuming it), and so do the outer loops and loop bodies of the nested loops of
+`Scalar29`/`Scalar52::from_bytes(_wide)` and the two `add_assign`s, 37 instances with
+consumed parameters (15). The two field-element `add`s copy their borrowed `self` once,
+before the loop, instead of at every iteration. 95 copies (105: 92 at stores, 3 at calls),
+249 allocations (259); the stores in place stay at 239 of 331, those of the loop bodies
+having been in place since G4.3 (the copy was at the call). The other copies: arrays whose
+elements have blocks (the lookup tables of points built in the loop bodies of `window`, the
+batch compressions and inversions, Pippenger, the basepoint tables), which a summary does
+not consume (G4.2: arrays of elements without blocks only); the 24 `vecPush`es (a copy by
+design); and borrowed arrays which the semantics copies. The analysis of `#deep_l`
+(`CompileLOwn.lean`) counts 306 in its loop configuration because it consumes those arrays
+too (146 parameters) and counts a store in place when the copy moves to the callers.
+`#deep_l` takes 7 min 16 s with the build.
+
+**Tests.** `Tests/L.lean`: a loop function storing into its array state at every iteration
+(`loop_fill`): consuming its parameter, the four stores in place and no copy; without, a
+copy per iteration; `compileCrate` infers the consumption and the owned result.
+
+**Validation.** `Aeneas` builds (3,656 jobs), no `sorry`, the axioms unchanged; `tests/lean`
+builds (4,068 jobs); dalek: the same 1,197 of 1,582 functions, the text parses back.
+
+**Next.** Consumed parameters of arrays whose elements have blocks (the lookup tables, most
+of the remaining copies in loop bodies); a copy at the entry of a loop whose state is not
+moved; then the rest of L.5 (recursion, 128-bit scalars, signed division), `DivOK`, L.6.
