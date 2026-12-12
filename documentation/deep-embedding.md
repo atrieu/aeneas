@@ -624,7 +624,10 @@ booleans or characters with the standard instances (`IExpr.std`). The statement 
 run to their destination (returned, stored in locals, or discarded) with words
 representing the value whenever the unchecked semantics `Stmt.execU` returns one; the
 callees of the fallible calls and the globals are assumed correct (`Stmt.callees`), as
-are the division routines (`DivOK`), and the allocation routine is in the program
+are the division routines (`DivOK`, proved of the routines the compiler emits when they are
+in the program, `DivIn.divOK` in `CompileLDiv.lean`: binary long division, after `64 - j` of
+its 64 steps the remainder and the quotient of the top bits `a / 2^j`, the remainder below
+`2^63` so that doubling it does not overflow), and the allocation routine is in the program
 (`AllocOK`, its specification is proved); loops go through `loopU.partial_correctness`
 (summing the bounds of the iterations), a `switch` through the canonical form of the
 scrutinee. The function theorem (`CompileLCrate.lean`, `fn_correct`): a function of the
@@ -663,8 +666,8 @@ in `Inst.recOK`; `crate_correct_rec` admits such instances in the order of the c
 concrete function the hypotheses are discharged uniformly (`Tests/LRec.lean`, `i32_id`):
 the callees by `simp` (a call to another function reads the same under the override,
 `callImplR_override_ne`), and each step of the induction by `deep_rfl`, the term read under
-the approximant against the functional in the motive, never restated. Mutual recursion, the
-proofs of the division routines and `step_by` are later phases.
+the approximant against the functional in the motive, never restated. Mutual recursion and
+`step_by` are later phases.
 
 ## Performance
 

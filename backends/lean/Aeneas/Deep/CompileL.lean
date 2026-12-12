@@ -1625,8 +1625,8 @@ variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
   [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The outcome of compiling a crate: the program, the functions not compiled (with the
-reason), and the instances which are recursive (the correctness theorem of phase L excludes
-them, by the order of its call graph) -/
+reason), and the instances which are recursive (outside `crate_correct`, which follows the
+order of the call graph; a self-recursive one is in `crate_correct_rec`) -/
 structure Outcome (N : Type) where
   prog : L.Prog
   failures : List String

@@ -13,7 +13,8 @@ final memory, whenever the unchecked semantics of the IR (`Stmt.execU`) returns 
 The memory is extended (`MemExt`: the arena grows, nothing below its old top is written) by
 at most a bound fixed by the environment and the value, as for the expressions. The callees
 are assumed correct at every call site (`Stmt.callees`), as are the division routines
-(`DivOK`); the allocation routine is in the program (`AllocOK`). -/
+(`DivOK`, proved of the routines the compiler emits by `DivIn.divOK`); the allocation routine
+is in the program (`AllocOK`). -/
 
 namespace Aeneas.Deep.CompileLCorrect
 
@@ -234,7 +235,7 @@ theorem Stmt.execU_global {σ : TyEnv} {Γ : List (Ty N)} (g : G) (targs : List 
   simp only [Stmt.execU, globalImplR]
 
 /-- The division routines of the program: on a non-zero divisor, the quotient and the
-remainder of the words -/
+remainder of the words (of the routines `udiv`, `urem`: `DivIn.divOK`) -/
 def DivOK : Prop :=
   (∀ (a b : L.Word) (mem : L.Mem), b ≠ 0 → ∃ n, L.run prog n "__udiv64" [a, b] mem = .ok ([a / b], mem)) ∧
   (∀ (a b : L.Word) (mem : L.Mem), b ≠ 0 → ∃ n, L.run prog n "__urem64" [a, b] mem = .ok ([a % b], mem))

@@ -45,8 +45,8 @@ def i32_id.fd? : Option L.FunDecl :=
   (compileFn summ0 i32_idI.name (subst [] []) (substCArg []) i32_id.ir).toOption.map (·.1)
 
 /-- The function of `i32_id` compiled to L is correct in any program holding it (with the
-division routines and the allocation routine) -/
-theorem i32_id_correct (prog : L.Prog) (hal : AllocOK prog) (hdiv : DivOK prog)
+division routines and the allocation routine the compiler emits) -/
+theorem i32_id_correct (prog : L.Prog) (hal : AllocOK prog) (hdiv : DivIn prog)
     (hplat : System.Platform.numBits = 64) (hlook : prog.lookup i32_idI.name = i32_id.fd?) :
     CalleeOKR WEnv.closed [] [] prog i32_idI.name (summ0 i32_idI.name) (Inst.model _ i32_idI) := by
   cases hfn : compileFn summ0 i32_idI.name (subst [] []) (substCArg []) i32_id.ir with
@@ -55,7 +55,7 @@ theorem i32_id_correct (prog : L.Prog) (hal : AllocOK prog) (hdiv : DivOK prog)
   | ok r =>
   obtain ⟨fd, insts, out⟩ := r
   have hlook' : prog.lookup i32_idI.name = some fd := by rw [hlook, i32_id.fd?, hfn]; rfl
-  refine rec_inst_correct WEnv.closed prog closed_mono hal hplat hdiv summ0 i32_idI
+  refine rec_inst_correct WEnv.closed prog closed_mono hal hplat hdiv.divOK summ0 i32_idI
     ⟨i32_id.ir, fd, insts, out, _, i32_id.compile_eq, i32_id.std, hfn, hlook', rfl⟩
     ⟨FunName.i32_id, [], [], rfl, rfl, ?_, ?_, ?_⟩
   · -- the callees: the recursive call, read as the approximant

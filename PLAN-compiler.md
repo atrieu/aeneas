@@ -2925,3 +2925,27 @@ which has no layout for them. Dalek has no recursive function.
 **Validation.** `Aeneas` builds, no `sorry`; the axioms of `crate_correct_rec` and
 `i32_id_correct` are those of `crate_correct`; `tests/lean` builds; dalek builds and its L
 output is unchanged (1,197/1,582).
+
+### L.5 The division routines (2026-12-12)
+
+**What was assumed.** The statement theorem assumed the routines `__udiv64` and `__urem64`
+(`DivOK`: on a nonzero divisor, some fuel runs them to the quotient, the remainder, the
+memory unchanged). They are emitted with every program (`udiv`, `urem` in `CompileL.lean`):
+binary long division, 64 steps, each bringing the next bit of the dividend down into the
+remainder (`r := (r << 1) | ((a >> i) & 1)`), then subtracting the divisor when it fits (the
+quotient gains that bit).
+
+**Proofs** (`CompileLDiv.lean`, no `bv_decide`: the axioms are the standard three). After
+`64 - j` steps the remainder and the quotient are those of the top bits `a / 2^j`; the
+remainder is below `2^63` before each step, so doubling it does not overflow (`top_bits`). A
+step in `Nat` (`divmod_step`: from the quotient and remainder of `x`, those of `2x + c`), its
+words (`remBit_toNat`, `rem_step`, `quot_step`), the loops by induction on the bits left
+(`urem_loop`, `udiv_loop`, with `exec_while_done` for the exit), the runs (`udiv_run`,
+`urem_run`), and `DivIn.divOK`: a program holding the two routines (`DivIn`, a lookup fact
+like `AllocOK`) satisfies `DivOK`; `DivIn.append`, the program `compileCrate` builds holds
+them when no function before them has their names. `Tests/LRec.lean`'s `i32_id_correct` now
+assumes `DivIn` instead of `DivOK`.
+
+**Validation.** `Aeneas` builds, no `sorry`; `DivIn.divOK` and `DivIn.append` depend on the
+standard axioms only, the axioms of the recursion theorems are unchanged; `tests/lean` builds;
+dalek builds and its L output is unchanged.

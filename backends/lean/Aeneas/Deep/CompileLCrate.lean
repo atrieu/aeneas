@@ -1,5 +1,6 @@
 module
 public import Aeneas.Deep.CompileLInPlace
+public import Aeneas.Deep.CompileLDiv
 public import Aeneas.Deep.CompileCorrect
 @[expose] public section
 
@@ -14,7 +15,8 @@ where the callees of an instance precede it (no recursion) is correct instance b
 (`crate_correct`): the callees of each instance are correct by the theorems of the earlier
 ones, which is the hypothesis `hcal` the user discharges with the denotation theorems of
 the instances (the model of a call site, `callImplR`, is the denotation of the instance
-called). The division routines are assumed (`DivOK`); the allocation routine is in the
+called). The division routines are correct (`DivOK`), as those the compiler emits are when they
+are in the program (`DivIn.divOK`); the allocation routine is in the
 program (`AllocOK`); the environment of the base is stable under the extension of the
 memory (`WEnv.mono`, true of the closed environment `WEnv.closed`). -/
 
