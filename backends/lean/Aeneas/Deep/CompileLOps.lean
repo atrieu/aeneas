@@ -26,6 +26,32 @@ theorem ofBitVec_shr (a b : BitVec 64) :
 theorem ofBitVec_div (a b : BitVec 64) : UInt64.ofBitVec a / UInt64.ofBitVec b = UInt64.ofBitVec (a / b) := rfl
 theorem ofBitVec_mod (a b : BitVec 64) : UInt64.ofBitVec a % UInt64.ofBitVec b = UInt64.ofBitVec (a % b) := rfl
 
+/-- The sign of a word as a mask (`sgnMask`) -/
+def maskWord (w : L.Word) : L.Word := UInt64.ofNat 0 - w >>> UInt64.ofNat 63
+
+/-- A word with a sign mask applied (`absE`) -/
+def absWord (w m : L.Word) : L.Word := (w ^^^ m) - m
+
+theorem pval_sgnMask (loc : L.Locals) (e : L.Expr) : pval loc (sgnMask e) = maskWord (pval loc e) := rfl
+
+theorem pval_absE (loc : L.Locals) (e m : L.Expr) : pval loc (absE e m) = absWord (pval loc e) (pval loc m) := rfl
+
+/-- The sign mask of the result of a signed division (`divSign`) -/
+def divSignW (op : ScalarBinop) (a b : L.Word) : L.Word :=
+  match op with
+  | .div => maskWord a ^^^ maskWord b
+  | _ => maskWord a
+
+theorem pval_divSign (loc : L.Locals) (op : ScalarBinop) (a b : L.Expr) :
+    pval loc (divSign op a b) = divSignW op (pval loc a) (pval loc b) := by
+  cases op <;> rfl
+
+theorem maskWord_ofBitVec (a : BitVec 64) :
+    maskWord (UInt64.ofBitVec a) = UInt64.ofBitVec (0#64 - (a >>> (63#64 % 64#64))) := rfl
+
+theorem absWord_ofBitVec (a m : BitVec 64) :
+    absWord (UInt64.ofBitVec a) (UInt64.ofBitVec m) = UInt64.ofBitVec ((a ^^^ m) - m) := rfl
+
 /-! ## Bit-vector facts -/
 
 section
@@ -49,6 +75,34 @@ theorem bv_shr_u (a : BitVec w) (t : BitVec 64) (ht : t.ult (BitVec.ofNat 64 w) 
 theorem bv_shr_i (a : BitVec w) (t : BitVec 64) (ht : t.ult (BitVec.ofNat 64 w) = true) :
     (a.sshiftRight t.toNat).signExtend 64 =
       ((a.signExtend 64 + BitVec.ofNat 64 (2 ^ 63)) >>> (t % 64#64)) - (BitVec.ofNat 64 (2 ^ 63) >>> (t % 64#64)) := by
+  rcases hw with rfl | rfl | rfl | rfl <;> bv_decide
+
+
+/-- The magnitude of a sign-extended word (phase L.5, the signed divisions): the zero
+extension of the magnitude -/
+theorem bv_abs_sext (a : BitVec w) :
+    (a.signExtend 64 ^^^ (0#64 - (a.signExtend 64 >>> (63#64 % 64#64)))) -
+      (0#64 - (a.signExtend 64 >>> (63#64 % 64#64))) = (if a.msb then -a else a).setWidth 64 := by
+  rcases hw with rfl | rfl | rfl | rfl <;> bv_decide
+
+theorem bv_abs_ne (a : BitVec w) (h : a ≠ 0#w) : (if a.msb then -a else a).setWidth 64 ≠ 0#64 := by
+  rcases hw with rfl | rfl | rfl | rfl <;> bv_decide
+
+/-- The sign of a quotient applied to the word of its magnitude `u`, normalised -/
+theorem bv_sdiv_word (a b u : BitVec w) :
+    (if a.msb = b.msb then u else -u).signExtend 64 =
+      ((((u.setWidth 64 ^^^ ((0#64 - (a.signExtend 64 >>> (63#64 % 64#64))) ^^^
+          (0#64 - (b.signExtend 64 >>> (63#64 % 64#64))))) -
+        ((0#64 - (a.signExtend 64 >>> (63#64 % 64#64))) ^^^ (0#64 - (b.signExtend 64 >>> (63#64 % 64#64))))) &&&
+          BitVec.ofNat 64 (2 ^ w - 1)) ^^^ BitVec.ofNat 64 (2 ^ (w - 1))) - BitVec.ofNat 64 (2 ^ (w - 1)) := by
+  rcases hw with rfl | rfl | rfl | rfl <;> bv_decide
+
+/-- The sign of a remainder applied to the word of its magnitude `u`, normalised -/
+theorem bv_srem_word (a u : BitVec w) :
+    (if a.msb then -u else u).signExtend 64 =
+      ((((u.setWidth 64 ^^^ (0#64 - (a.signExtend 64 >>> (63#64 % 64#64)))) -
+        (0#64 - (a.signExtend 64 >>> (63#64 % 64#64)))) &&& BitVec.ofNat 64 (2 ^ w - 1)) ^^^
+          BitVec.ofNat 64 (2 ^ (w - 1))) - BitVec.ofNat 64 (2 ^ (w - 1)) := by
   rcases hw with rfl | rfl | rfl | rfl <;> bv_decide
 
 end
@@ -374,6 +428,90 @@ theorem scalarWord_rem (t : UScalarTy) (h : bitsOf (.u t) < 128) (x y v : UScala
   · rw [ofResult_fail] at hv; cases hv
 
 /-! ### The negation -/
+
+omit hplat in
+/-- The signed quotient of bit vectors by the quotient of their magnitudes -/
+theorem sdiv_abs {w : Nat} (a b : BitVec w) : a.sdiv b =
+    if a.msb = b.msb then (if a.msb then -a else a) / (if b.msb then -b else b)
+    else -((if a.msb then -a else a) / (if b.msb then -b else b)) := by
+  unfold BitVec.sdiv
+  cases a.msb <;> cases b.msb <;> rfl
+
+omit hplat in
+/-- The signed remainder of bit vectors by the remainder of their magnitudes -/
+theorem srem_abs {w : Nat} (a b : BitVec w) : a.srem b =
+    if a.msb then -((if a.msb then -a else a) % (if b.msb then -b else b))
+    else (if a.msb then -a else a) % (if b.msb then -b else b) := by
+  unfold BitVec.srem
+  cases a.msb <;> cases b.msb <;> rfl
+
+/-- The checked signed division (phase L.5): the unsigned division of the magnitudes, the
+sign of the quotient applied, normalised -/
+theorem scalarWord_sdiv (t : IScalarTy) (h : bitsOf (.i t) < 128) (x y v : IScalar t)
+    (hv : ScalarBinop.denoteU .div (.i t) x y = some v) :
+    absWord (scalarWord (.i t) y) (maskWord (scalarWord (.i t) y)) ≠ 0 ∧
+    scalarWord (.i t) v = normW (.i t) (absWord
+      (absWord (scalarWord (.i t) x) (maskWord (scalarWord (.i t) x)) /
+        absWord (scalarWord (.i t) y) (maskWord (scalarWord (.i t) y)))
+      (maskWord (scalarWord (.i t) x) ^^^ maskWord (scalarWord (.i t) y))) := by
+  obtain ⟨hw, hb, hle⟩ := width hplat (.i t) h
+  have hw' : Width4 t.numBits := hw
+  have hb' : t.numBits = bitsOf (.i t) := hb
+  have hle' : t.numBits ≤ 64 := hle
+  simp only [ScalarBinop.denoteU] at hv
+  change Option.ofResult (IScalar.div x y) = some v at hv
+  simp only [IScalar.div] at hv
+  split at hv
+  · rename_i hne
+    split at hv
+    · rw [ofResult_eq_some, Result.ok.injEq] at hv
+      subst hv
+      have hy0 : y.bv ≠ 0#t.numBits := by
+        intro heq
+        simp only [bne_iff_ne, ne_eq] at hne
+        exact hne (by show y.bv.toInt = 0; rw [heq]; simp)
+      simp only [scalarWord, maskWord_ofBitVec, absWord_ofBitVec, ofBitVec_xor, bv_abs_sext hw', ofBitVec_div,
+        ← bv_udiv hle', normW_ofBitVec]
+      refine ⟨fun heq => bv_abs_ne hw' _ hy0 (ofBitVec_inj.mp (heq.trans rfl)), ?_⟩
+      apply ofBitVec_inj.mpr
+      rw [sdiv_abs, bv_sdiv_word hw']
+      simp only [normBV, isSigned, ← hb', ↓reduceIte]
+      rcases hw' with h | h | h | h <;> (simp [h]; try bv_decide)
+    · rw [ofResult_fail] at hv; cases hv
+  · rw [ofResult_fail] at hv; cases hv
+
+/-- The checked signed remainder (phase L.5): the unsigned remainder of the magnitudes, the
+sign of the dividend applied, normalised -/
+theorem scalarWord_srem (t : IScalarTy) (h : bitsOf (.i t) < 128) (x y v : IScalar t)
+    (hv : ScalarBinop.denoteU .rem (.i t) x y = some v) :
+    absWord (scalarWord (.i t) y) (maskWord (scalarWord (.i t) y)) ≠ 0 ∧
+    scalarWord (.i t) v = normW (.i t) (absWord
+      (absWord (scalarWord (.i t) x) (maskWord (scalarWord (.i t) x)) %
+        absWord (scalarWord (.i t) y) (maskWord (scalarWord (.i t) y)))
+      (maskWord (scalarWord (.i t) x))) := by
+  obtain ⟨hw, hb, hle⟩ := width hplat (.i t) h
+  have hw' : Width4 t.numBits := hw
+  have hb' : t.numBits = bitsOf (.i t) := hb
+  have hle' : t.numBits ≤ 64 := hle
+  simp only [ScalarBinop.denoteU] at hv
+  change Option.ofResult (IScalar.rem x y) = some v at hv
+  simp only [IScalar.rem] at hv
+  split at hv
+  · rename_i hne
+    rw [ofResult_eq_some, Result.ok.injEq] at hv
+    subst hv
+    have hy0 : y.bv ≠ 0#t.numBits := by
+      intro heq
+      simp only [bne_iff_ne, ne_eq] at hne
+      exact hne (by show y.bv.toInt = 0; rw [heq]; simp)
+    simp only [scalarWord, maskWord_ofBitVec, absWord_ofBitVec, bv_abs_sext hw', ofBitVec_mod,
+      ← bv_umod hle', normW_ofBitVec]
+    refine ⟨fun heq => bv_abs_ne hw' _ hy0 (ofBitVec_inj.mp (heq.trans rfl)), ?_⟩
+    apply ofBitVec_inj.mpr
+    rw [srem_abs, bv_srem_word hw']
+    simp only [normBV, isSigned, ← hb', ↓reduceIte]
+    rcases hw' with h | h | h | h <;> (simp [h]; try bv_decide)
+  · rw [ofResult_fail] at hv; cases hv
 
 /-- The checked negation: the normalised negation of the word -/
 theorem scalarWord_neg (t : IScalarTy) (h : bitsOf (.i t) < 128) (x v : IScalar t)

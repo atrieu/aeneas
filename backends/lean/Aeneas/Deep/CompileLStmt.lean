@@ -21,6 +21,35 @@ open Aeneas.Std Aeneas.Deep.IR Aeneas.Deep.CompileL
 open CPrint (ctorName funName)
 
 section
+-- on the signatures only, so that a term reads the same under other implementations
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
+
+mutual
+  /-- The comparisons of a statement use the standard instances -/
+  def _root_.Aeneas.Deep.IR.Stmt.std {σ : TyEnv} {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Prop
+    | .pure e | .ret e => e.std
+    | .fail _ _ | .global .. => True
+    | .borrow _ _ _ _ _ _ args _ k => args.std ∧ k.std
+    | .letVal e _ k => e.std ∧ k.std
+    | .letStmt s _ k | .bindStmt s _ k => s.std ∧ k.std
+    | .call _ _ _ _ _ _ _ args => args.std
+    | .scalarBinop _ _ a b => a.std ∧ b.std
+    | .neg _ a => a.std
+    | .assert c => c.std
+    | .ite c t e => c.std ∧ t.std ∧ e.std
+    | .switch _ (inst := _) _ _ _ _ scrut brs => scrut.std ∧ brs.std
+    | .loop _ init body => init.std ∧ body.std
+  termination_by structural s => s
+  def _root_.Aeneas.Deep.IR.SBranches.std {σ : TyEnv} {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N} :
+      SBranches N F G σ Γ shape τ → Prop
+    | .nil => True
+    | .cons b bs => b.std ∧ bs.std
+  termination_by structural brs => brs
+end
+
+end
+
+section
 variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
   [DecidableEq N]
 
@@ -242,28 +271,6 @@ mutual
   termination_by structural brs => brs
 end
 
-mutual
-  /-- The comparisons of a statement use the standard instances -/
-  def _root_.Aeneas.Deep.IR.Stmt.std {σ : TyEnv} {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Prop
-    | .pure e | .ret e => e.std
-    | .fail _ _ | .global .. => True
-    | .borrow _ _ _ _ _ _ args _ k => args.std ∧ k.std
-    | .letVal e _ k => e.std ∧ k.std
-    | .letStmt s _ k | .bindStmt s _ k => s.std ∧ k.std
-    | .call _ _ _ _ _ _ _ args => args.std
-    | .scalarBinop _ _ a b => a.std ∧ b.std
-    | .neg _ a => a.std
-    | .assert c => c.std
-    | .ite c t e => c.std ∧ t.std ∧ e.std
-    | .switch _ (inst := _) _ _ _ _ scrut brs => scrut.std ∧ brs.std
-    | .loop _ init body => init.std ∧ body.std
-  termination_by structural s => s
-  def _root_.Aeneas.Deep.IR.SBranches.std {σ : TyEnv} {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N} :
-      SBranches N F G σ Γ shape τ → Prop
-    | .nil => True
-    | .cons b bs => b.std ∧ bs.std
-  termination_by structural brs => brs
-end
 /-- A representation with its footprint, at a descriptor equal at the instance -/
 theorem RepF_transport {α α' : Ty N} (hα : α.plain) (hα' : α'.plain) (h : subst R C α = subst R C α')
     (x : α.denote (W₀.instW R C).env) (x' : α'.denote (W₀.instW R C).env) (hx : HEq x x') (fr : Nat → Prop)
@@ -1107,6 +1114,90 @@ theorem StmtRes.divcall {Γ : List (Ty N)} {τ : Ty N} {st : St N} {ctx : Ctx} (
     · rw [vars_map_pval, hmap, hm]; exact hw fr _
 
 
+include hW in
+/-- The signed divisions (phase L.5): the magnitudes of the words to the unsigned routine, the
+sign of the result applied to its word, normalised -/
+theorem StmtRes.divcallS {Γ : List (Ty N)} {τ : Ty N} {st : St N} {ctx : Ctx} (hctxb : CtxBelow ctx st.next)
+    {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {va vb : Val N}
+    {wa wb : Env N (W₀.instW R C).env Γ → L.Word}
+    (hA : ExprRes W₀ R C prog st ctx lv va (fun _ env _ ws => ws = [wa env]))
+    (hB : ExprRes W₀ R C prog va.st ctx lv vb (fun _ env _ ws => ws = [wb env])) {a' b' : L.Expr}
+    (ha' : va.vals = [a']) (hb' : vb.vals = [b']) (name : String) (f : L.Word → L.Word → L.Word)
+    (hrun : ∀ (a b : L.Word) (mem : L.Mem), b ≠ 0 → ∃ n, L.run prog n name [a, b] mem = .ok ([f a b], mem))
+    (op : ScalarBinop) (ty : ScalarTy) {st₂ : St N} {ls : List Nat} (hf : fresh vb.st 1 = (ls, st₂))
+    {val : Env N (W₀.instW R C).env Γ → Option (τ.value.denote (W₀.instW R C).env)}
+    (hval : ∀ env v, val env = some v →
+      absWord (wb env) (maskWord (wb env)) ≠ 0 ∧ ∀ fr m, RepF (W₀.instW R C) fr m l τ.value v
+        [normW ty (absWord (f (absWord (wa env) (maskWord (wa env))) (absWord (wb env) (maskWord (wb env))))
+          (divSignW op (wa env) (wb env)))])
+    (hlen : ∀ ls₀, d = .locals ls₀ → ∀ m x ws, Rep (W₀.instW R C) m l τ.value x ws → ws.length = l.size) :
+    StmtRes W₀ R C prog st ctx lv d (va.stmts ++ vb.stmts ++ [.call ls name [absE a' (sgnMask a'), absE b' (sgnMask b')]] ++
+      yield d [norm ty (absE (.var ls.head!) (divSign op a' b'))]) st₂ l val := by
+  have hf' := fresh_spec vb.st 1
+  rw [hf] at hf'; simp only at hf'
+  obtain ⟨hnd, hlsl, hrange, hn₂, hr₂, hrC₂⟩ := hf'
+  obtain ⟨l₀, rfl⟩ : ∃ l₀, ls = [l₀] := by
+    match ls, hlsl with
+    | [l₀], _ => exact ⟨l₀, rfl⟩
+  have hl₀ := hrange l₀ (List.mem_singleton_self _)
+  obtain ⟨hst, hra, hrb, hrun2⟩ := ExprRes.seq W₀ R C prog hW hctxb (fun _ _ _ _ _ _ h => h) hA hB
+  have hst₂ : StOK vb.st st₂ := ⟨by omega, hr₂, hrC₂⟩
+  rw [ha'] at hra; rw [hb'] at hrb
+  have hra' := hra a' (List.mem_singleton_self _)
+  have hrb' := hrb b' (List.mem_singleton_self _)
+  have hpa := hA.2.1
+  have hpb := hB.2.1
+  rw [ha'] at hpa; rw [hb'] at hpb
+  simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
+  have hrs : ∀ e, readsIn ctx st.next vb.st.next e → readsIn ctx st.next st₂.next e :=
+    readsIn_mono (Nat.le_refl _) (by omega)
+  refine StmtRes.ofRun W₀ R C prog hd _ _ (hst.trans hst₂) ?_ ?_ hlen ?_
+  · simp only [List.all_cons, List.all_nil, Bool.and_true]
+    exact pureE_norm _ _ (by cases op <;> simp [absE, divSign, sgnMask, pureE, word, hpa, hpb])
+  · intro e he
+    simp only [List.mem_singleton] at he
+    subst he
+    refine readsIn_norm _ _ ?_
+    have hv : readsIn ctx st.next st₂.next (.var l₀) := Or.inr ⟨Nat.le_trans hst.1 hl₀.1, by rw [hn₂]; exact hl₀.2⟩
+    have hma : readsIn ctx st.next st₂.next (sgnMask a') := ⟨trivial, hrs a' hra', trivial⟩
+    have hmb : readsIn ctx st.next st₂.next (sgnMask b') := ⟨trivial, hrs b' hrb', trivial⟩
+    have hs : readsIn ctx st.next st₂.next (divSign op a' b') := by
+      cases op <;> first | exact ⟨hma, hmb⟩ | exact hma
+    exact ⟨⟨hv, hs⟩, hs⟩
+  · intro env v hv
+    obtain ⟨hne, hw⟩ := hval env v hv
+    obtain ⟨Nb, hrun2⟩ := hrun2 env
+    refine ⟨Nb, fun fr s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hwa, hwb⟩ := hrun2 fr s₀ hc hfree
+    rw [ha'] at hwa; rw [hb'] at hwb
+    simp only [List.map, List.cons.injEq, and_true] at hwa hwb
+    obtain ⟨n, hn⟩ := hrun _ _ s₁.mem hne
+    have hinv := invoke_of_run prog n name _ s₁ _ _ hn
+    have hargs : [absE a' (sgnMask a'), absE b' (sgnMask b')].map (pval s₁.loc) =
+        [absWord (wa env) (maskWord (wa env)), absWord (wb env) (maskWord (wb env))] := by
+      simp [pval_absE, pval_sgnMask, hwa, hwb]
+    rw [← hargs] at hinv
+    have hexec := exec_call prog n [l₀] name [absE a' (sgnMask a'), absE b' (sgnMask b')]
+      (by simp [absE, sgnMask, pureE, word, hpa, hpb]) s₁ _ _ hinv
+    obtain ⟨hm, hout, hmap⟩ := setLocs_spec [l₀] [f (absWord (wa env) (maskWord (wa env)))
+      (absWord (wb env) (maskWord (wb env)))] { mem := s₁.mem, loc := s₁.loc } hnd rfl
+    have hfrm : ∀ e, readsIn ctx st.next vb.st.next e →
+        pval (L.St.setLocs { mem := s₁.mem, loc := s₁.loc } [l₀] [f (absWord (wa env) (maskWord (wa env)))
+          (absWord (wb env) (maskWord (wb env)))]).loc e = pval s₁.loc e := fun e he =>
+      pval_frame ctx st.next vb.st.next s₁.loc _
+        (fun ls' hls' x hx => hout x (fun hxl => by
+          simp only [List.mem_singleton] at hxl; subst hxl
+          have := hctxb ls' hls' _ hx; have := hst.1; omega))
+        (fun x _ hx2 => hout x (fun hxl => by simp only [List.mem_singleton] at hxl; subst hxl; omega)) e he
+    simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at hmap
+    refine ⟨_, RunsTo.append hrun₁ (RunsTo.cons ⟨n + 1, hexec⟩ (RunsTo.nil _ _)),
+      ⟨by rw [hm]; exact hfr₁.1, by rw [hm]; exact hfr₁.2.1, fun x hx => ?_⟩, ?_⟩
+    · exact (hout x (fun hxl => by
+        simp only [List.mem_singleton] at hxl; subst hxl; have := hst.1; omega)).trans (hfr₁.2.2 x hx)
+    · simp only [List.map_cons, List.map_nil, List.head!_cons, pval_norm, pval_absE, pval_divSign, pval, hmap,
+        hfrm a' hra', hfrm b' hrb', hwa, hwb, hm]
+      exact hw fr _
+
 /-! ### The cases proven apart -/
 
 include hplat hW hal in
@@ -1424,7 +1515,19 @@ theorem scalarBinop_case (hdiv : DivOK prog) {st : St N} (hres : st.resolve = su
               | div =>
                 simp only [divCall] at h
                 cases ty with
-                | i t => simp [isSigned] at h
+                | i t =>
+                  -- the signed division (phase L.5)
+                  simp only [isSigned, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
+                  generalize hf : fresh vb.st 1 = q at h
+                  obtain ⟨ls, st₂⟩ := q
+                  simp only at h
+                  cases h
+                  refine StmtRes.divcallS W₀ R C prog hW hctxb hd hwA hwB ha' hb' "__udiv64" (· / ·) hdiv.1 .div (.i t) hf
+                    ?_ hlen
+                  intro env v hv
+                  simp only [Stmt.execU] at hv
+                  obtain ⟨hne, hw⟩ := scalarWord_sdiv hplat t hb _ _ v hv
+                  exact ⟨hne, fun _ m => by simp only [Ty.value, RepF_scalar, Rep_scalar]; rw [hw]; rfl⟩
                 | u t =>
                   simp only [isSigned, Bool.false_eq_true, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
                   generalize hf : fresh vb.st 1 = q at h
@@ -1439,7 +1542,19 @@ theorem scalarBinop_case (hdiv : DivOK prog) {st : St N} (hres : st.resolve = su
               | rem =>
                 simp only [divCall] at h
                 cases ty with
-                | i t => simp [isSigned] at h
+                | i t =>
+                  -- the signed division (phase L.5)
+                  simp only [isSigned, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
+                  generalize hf : fresh vb.st 1 = q at h
+                  obtain ⟨ls, st₂⟩ := q
+                  simp only at h
+                  cases h
+                  refine StmtRes.divcallS W₀ R C prog hW hctxb hd hwA hwB ha' hb' "__urem64" (· % ·) hdiv.2 .rem (.i t) hf
+                    ?_ hlen
+                  intro env v hv
+                  simp only [Stmt.execU] at hv
+                  obtain ⟨hne, hw⟩ := scalarWord_srem hplat t hb _ _ v hv
+                  exact ⟨hne, fun _ m => by simp only [Ty.value, RepF_scalar, Rep_scalar]; rw [hw]; rfl⟩
                 | u t =>
                   simp only [isSigned, Bool.false_eq_true, ↓reduceIte, callTo, Pure.pure, Except.pure] at h
                   generalize hf : fresh vb.st 1 = q at h

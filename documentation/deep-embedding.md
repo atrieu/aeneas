@@ -200,8 +200,10 @@ def foo.deep {T : Type _} (inst : Iterator T) :
 The AST lives in `backends/lean/Aeneas/Deep/Basic.lean`. It is **intrinsically typed over
 type descriptors**: `Expr N F G σ Γ τ` is the type of the terms of type `τ : Ty N` in a
 context `Γ : List (Ty N)`, over a closed world of types `N`, functions `F` and globals `G`
-(with their `TypeNames N`, `FunNames F N`, `GlobalNames G N` instances) and a type
-environment `σ : TyEnv`. The denotation
+(with their `TypeNames N`, `FunSigs F N`, `GlobalNames G N` instances: a term depends on
+the signatures of the functions only, `FunSigs`, derived from the table of their
+implementations `FunNames F N` by `FunNames.toFunSigs`) and a type
+environment `σ : TyEnv`. The denotation (under the table `FunNames F N`)
 `Expr.denote : Expr N F G σ Γ τ → Env N σ Γ → τ.denote σ`
 is a structurally recursive function with no partiality, which is what makes the theorems
 provable by reflexivity. `Ty.denote σ : Ty N → Type` interprets the descriptors
@@ -286,7 +288,7 @@ of a deep eliminator.
 
 ```lean
 mutual
-  def Expr.numBinds {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N]
+  def Expr.numBinds {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
       {σ : TyEnv} {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ τ) : Nat :=
     match e with
     | .bind _ _ k => 1 + k.numBinds
@@ -301,7 +303,7 @@ mutual
     | _ => 0
   termination_by structural e
   def Exprs.numBinds … 
-  def Cond.numBinds {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N]
+  def Cond.numBinds {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
       {σ : TyEnv} {Γ : List (Ty N)} (c : Cond N F G σ Γ) : Nat :=
     match c with
     | .bool b => b.numBinds
@@ -440,7 +442,8 @@ constructors; `-deep` emits the `deriving`); the tables of the crate (`FunNames`
 `GlobalNames`) may be noncomputable (a crate with axiomatized external functions): the C
 printer never consults them, and the L compiler (`#deep_l`) only reads the signatures of
 the callees, so the driver replaces a noncomputable table by its signatures, read off the
-instance by reduction, with no implementations (`sigFunNamesOf`, `sigGlobalNamesOf`).
+instance by reduction (`sigFunNamesOf` builds a `FunSigs` table, `CPrint.sigFunSigs`;
+`sigGlobalNamesOf` a table of globals with no implementations).
 
 The printer renders the *unchecked* semantics of the IR, `Stmt.execU`
 (`Aeneas/Deep/Unchecked.lean`), clause for clause. Its contract: on an environment where
@@ -507,8 +510,9 @@ A value is a list of 64-bit words (one per slot of its type), narrow scalars are
 sign-extended, a `u128` or an `i128` is two words (its *limbs*, the least significant
 first: the addition propagates a carry, the multiplication uses `mulhi`, the comparisons
 are lexicographic; their shifts by a variable amount and their divisions are refused),
-`/` and `%` call long-division routines emitted with the program, and
-the recursive functions are compiled but reported as outside the theorem. The containers
+`/` and `%` call long-division routines emitted with the program (the signed ones on the
+magnitudes, the sign of the result applied after), and
+a recursive function is compiled to an L function calling itself. The containers
 live in an **arena** with value semantics: one word array `HEAP` and a global `TOP`, a
 bump allocator `__alloc` emitted with the program (it aborts when the arena is
 exhausted), blocks never freed; an array is the offset of its block, a slice or a vector
@@ -593,7 +597,8 @@ on scalars are the operations of L on the words followed by the compiler's norma
 (mask or sign extension), decided by `bv_decide` at the widths 8, 16, 32 and 64 (`usize`
 on a 64-bit platform, the hypothesis `System.Platform.numBits = 64` of the theorems);
 `CompileLOps.lean` adds the checked operations (the wrapping arithmetic, the shifts, the
-unsigned divisions as calls of the division routines, the negation), `CompileLLimbs.lean`
+divisions as calls of the division routines, the signed ones on the magnitudes, the
+negation), `CompileLLimbs.lean`
 the scalars wider than a word (the addition, the subtraction, the bitwise operations, the
 equality and the unsigned order on `n` limbs for any `n`, by induction on the limbs; the
 product, the shifts by a constant, the signed order and the casts on two limbs, the
@@ -642,8 +647,24 @@ of the earlier ones, which the user discharges with the denotation theorems of t
 (the model of a call site is the denotation of the instance called). Both assume that the
 representation of the base's type parameters is stable under the extension of the memory
 (`WEnv.mono`, true of `WEnv.closed`, the environment of a definition without type
-parameters). Recursion, the
-proofs of the division routines, the in-place stores and `step_by` are later phases.
+parameters).
+
+A self-recursive instance is correct by fixpoint induction (`CompileLRec.lean`). The terms
+depend only on the signatures of the crate's functions (`FunSigs`, derived from the table
+`FunNames` by `FunNames.toFunSigs`), so a term reads unchanged under the table where the
+implementation of the recursive function `f₀` is an approximant `g` (`FunNames.override`),
+and every theorem above, stated for any table, holds there. The property "each result has a
+run" of the model at the recursive calls is then preserved by one unfolding: from the
+property of `g`, the function theorem under the override gives it for the term read with
+`g`. It holds of the fixpoint by the fixpoint induction of the definition (`fixpoint_induct`
+of `partial_fixpoint`, its motive admissible by `admissible_post`), and the denotation
+theorem carries it to the model of the instance (`rec_inst_correct`, the hypotheses gathered
+in `Inst.recOK`; `crate_correct_rec` admits such instances in the order of the crate). For a
+concrete function the hypotheses are discharged uniformly (`Tests/LRec.lean`, `i32_id`):
+the callees by `simp` (a call to another function reads the same under the override,
+`callImplR_override_ne`), and each step of the induction by `deep_rfl`, the term read under
+the approximant against the functional in the motive, never restated. Mutual recursion, the
+proofs of the division routines and `step_by` are later phases.
 
 ## Performance
 

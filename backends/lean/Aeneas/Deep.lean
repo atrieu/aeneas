@@ -21,6 +21,7 @@ public import Aeneas.Deep.CompileLStmt
 public import Aeneas.Deep.IRFree
 public import Aeneas.Deep.CompileLInPlace
 public import Aeneas.Deep.CompileLCrate
+public import Aeneas.Deep.CompileLRec
 public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics
 public import Aeneas.Deep.L.Ser
@@ -28,3 +29,4 @@ public import Aeneas.Deep.L.FuelMono
 public import Aeneas.Deep.Tests.L
 public import Aeneas.Deep.CDriver
 public import Aeneas.Deep.Tests
+public import Aeneas.Deep.Tests.LRec

@@ -41,8 +41,9 @@
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
    an arena (a bump allocator, value semantics by copying). The proofs
-   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Foot,Expr,Ops,Stmt,InPlace,Crate}.lean`, `IRFree.lean`, ≈ 21,000 lines, no
-   `sorry`) give `fn_correct` and `crate_correct`: for a crate compiled to `prog`, if
+   (`CompileL{Correct,Scalars,Limbs,Run,Prim,Foot,Expr,Ops,Stmt,InPlace,Crate,Rec}.lean`, `IRFree.lean`, ≈ 21,000 lines, no
+   `sorry`) give `fn_correct` and `crate_correct`, and `crate_correct_rec` with self-recursive
+   instances (by fixpoint induction, `rec_inst_correct`): for a crate compiled to `prog`, if
    `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
    some fuel runs the L function `f` on words representing `args` to words representing
    `v`, the memory only extended (nothing below the arena's old top written). Composed with con-agua's own theorem, this reaches the x64 code; what stays
@@ -95,11 +96,13 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   refusals are closures). curve25519-dalek (`build/dalek-trial/`): 1,381/1,949 terms compile,
   1,282/1,582 instances print to clang-clean C (22,351 lines), 9 ownership refusals.
 - **L.** Scalars, tuples, ADTs, control flow, calls, division via two routines (`__udiv64`,
-  `__urem64`, assumed correct: `DivOK`), arrays, slices and vectors in the arena (index,
-  update, push, length, repeat, literals, `to_slice`/`from_slice`, the borrows of
-  `index_mut`), the `usize` range iterators and the slice iterators, 128-bit scalars as two
-  words (generic `n`-limb arithmetic). Not yet: `step_by`, in-place stores across calls and loops, recursion,
-  128-bit division and shifts by a variable amount. The modinv example compiles 6/6 functions
+  `__urem64`, assumed correct: `DivOK`; the signed divisions on the magnitudes), arrays,
+  slices and vectors in the arena (index, update, push, length, repeat, literals,
+  `to_slice`/`from_slice`, the borrows of `index_mut`), the `usize` range iterators and the
+  slice iterators, 128-bit scalars as two words (generic `n`-limb arithmetic). Not yet:
+  `step_by`, mutual recursion (compiled, outside the theorem; a self-recursive instance is in
+  it, `Tests/LRec.lean` proves `i32_id` end to end), 128-bit division and shifts by a
+  variable amount. The modinv example compiles 6/6 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
   `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
   Dalek: 1,197/1,582 instances, including the field and scalar multiplications of the

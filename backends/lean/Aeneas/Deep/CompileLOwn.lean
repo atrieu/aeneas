@@ -228,7 +228,7 @@ def down (n : Nat) (xs : List Nat) : List Nat := xs.filterMap fun i => if i < n 
 def up (n : Nat) (xs : List Nat) : List Nat := xs.map (· + n)
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
 
 /-! ### The variables read -/
 
@@ -297,7 +297,7 @@ def pathVars {Γ : List (Ty N)} {tys : List (Ty N)} : IExprs N F G σ Γ tys →
 end
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] {σ : TyEnv}
   (mode : Mode) (resolve : Ty N → Ty N) (resolveC : CArg → CArg) (summ : String → Option Summ)
 
 /-- May a value of this type reference a block of the arena? -/
@@ -760,11 +760,11 @@ end
 /-! ## The crate -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
   [DecidableEq N]
 
 /-- The IR of a compiled instance -/
-structure Inst (N F G : Type) [TypeNames N] [FunNames F N] [GlobalNames G N] where
+structure Inst (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] where
   name : String
   resolve : Ty N → Ty N
   resolveC : CArg → CArg

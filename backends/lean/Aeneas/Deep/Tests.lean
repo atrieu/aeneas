@@ -11,7 +11,7 @@ public meta import Aeneas.Deep.IR
 public meta import Aeneas.Deep.Unchecked
 public meta import Aeneas.Deep.Compile
 public meta import Aeneas.Deep.Tests.Shallow
-public section
+@[expose] public section
 
 /-! # Tests for the deep embedding
 

@@ -2499,7 +2499,7 @@ theorem checkSig_ok (st : St N) (f : FunRef F) (targs : List (Ty N)) (cargs : Li
 end
 
 section
-variable {F G : Type} [FunNames F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
+variable {F G : Type} [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-! ## Towards the expression theorem
 

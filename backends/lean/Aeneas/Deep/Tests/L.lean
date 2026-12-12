@@ -690,11 +690,58 @@ def elem_then_set.deep : Deep [U32W] (.result Arr2) :=
     | .error _ => none)
   | none => none) == some ([4], [5, 5, 5, 5, 6, 6, 5, 5, 5, 5])
 
+/-! ## Divisions (phase L.5)
+
+The unsigned divisions call the division routines on the words; the signed ones call them on
+the magnitudes and apply the sign of the result (truncated towards zero; the remainder has the
+sign of the dividend). -/
+
+local notation "I8W" => Ty.scalar (ScalarTy.i Aeneas.Std.IScalarTy.I8)
+local notation "I32W" => Ty.scalar (ScalarTy.i Aeneas.Std.IScalarTy.I32)
+
+def udiv32.deep : Deep [U32W, U32W] (.result U32W) := .scalarBinop .div (.u .U32) (.var .zero) (.var (.succ .zero))
+def urem32.deep : Deep [U32W, U32W] (.result U32W) := .scalarBinop .rem (.u .U32) (.var .zero) (.var (.succ .zero))
+def sdiv32.deep : Deep [I32W, I32W] (.result I32W) := .scalarBinop .div (.i .I32) (.var .zero) (.var (.succ .zero))
+def srem32.deep : Deep [I32W, I32W] (.result I32W) := .scalarBinop .rem (.i .I32) (.var .zero) (.var (.succ .zero))
+def sdiv8.deep : Deep [I8W, I8W] (.result I8W) := .scalarBinop .div (.i .I8) (.var .zero) (.var (.succ .zero))
+def srem8.deep : Deep [I8W, I8W] (.result I8W) := .scalarBinop .rem (.i .I8) (.var .zero) (.var (.succ .zero))
+def sdiv64.deep : Deep [I64W, I64W] (.result I64W) := .scalarBinop .div (.i .I64) (.var .zero) (.var (.succ .zero))
+
+def fnsDiv : List (Option (String × _root_.L.FunDecl)) := [
+  compileTo "udiv32" udiv32.deep, compileTo "urem32" urem32.deep,
+  compileTo "sdiv32" sdiv32.deep, compileTo "srem32" srem32.deep,
+  compileTo "sdiv8" sdiv8.deep, compileTo "srem8" srem8.deep, compileTo "sdiv64" sdiv64.deep]
+
+#guard fnsDiv.all (·.isSome)
+
+def runDiv (f : String) (a b : _root_.L.Word) : Option (List _root_.L.Word) :=
+  match _root_.L.run (fnsDiv.filterMap id ++ [("__udiv64", udiv), ("__urem64", urem)]) 100000 f [a, b] (arena []) with
+  | .ok (r, _) => some r
+  | .error _ => none
+
+/-- The word of a signed value (sign-extended) -/
+def sw (z : Int) : _root_.L.Word := UInt64.ofInt z
+
+#guard runDiv "udiv32" 4000000000 7 == some [571428571]
+#guard runDiv "urem32" 4000000000 7 == some [3]
+-- the four signs: the quotient truncated, the remainder of the sign of the dividend
+#guard runDiv "sdiv32" (sw (-7)) 2 == some [sw (-3)]
+#guard runDiv "srem32" (sw (-7)) 2 == some [sw (-1)]
+#guard runDiv "sdiv32" 7 (sw (-2)) == some [sw (-3)]
+#guard runDiv "srem32" 7 (sw (-2)) == some [1]
+#guard runDiv "sdiv32" (sw (-7)) (sw (-2)) == some [3]
+#guard runDiv "srem32" (sw (-7)) (sw (-2)) == some [sw (-1)]
+-- the extremes of the narrow widths, the result normalised
+#guard runDiv "sdiv8" (sw (-128)) 3 == some [sw (-42)]
+#guard runDiv "srem8" (sw (-128)) 3 == some [sw (-2)]
+#guard runDiv "sdiv8" (sw (-128)) 1 == some [sw (-128)]
+#guard runDiv "sdiv64" (sw (-(2 ^ 63))) 2 == some [sw (-(2 ^ 62))]
+
 /-! ## The signature tables of the driver
 
 The driver compiles a crate whose function or global instance is noncomputable (axiomatized
 externals) with a computable copy of its signatures, read off the instance by reduction
-(`sigFunNamesOf`, `sigGlobalNamesOf`). On the test crate, whose instances are computable,
+(`sigFunNamesOf`, a `FunSigs`, and `sigGlobalNamesOf`). On the test crate, whose instances are computable,
 the copies evaluate to the signatures of the instances. -/
 
 open Lean Meta in
@@ -711,7 +758,7 @@ run_meta do
   let some (.inductInfo gi) := (← getEnv).find? ``GlobalName | throwError "no GlobalName"
   let mut checks := #[]
   for c in fi.ctors do
-    let s₁ ← mkAppOptM ``FunNames.sig #[F, N, instN, dF, mkConst c]
+    let s₁ ← mkAppOptM ``FunSigs.sig #[F, N, instN, dF, mkConst c]
     let s₂ ← mkAppOptM ``FunNames.sig #[F, N, instN, instF, mkConst c]
     checks := checks.push (← mkAppM ``Tys.beq #[← mkAppM ``Sig.inputs #[s₁], ← mkAppM ``Sig.inputs #[s₂]])
     checks := checks.push (← mkAppM ``Ty.beq #[← mkAppM ``Sig.output #[s₁], ← mkAppM ``Sig.output #[s₂]])

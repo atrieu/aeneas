@@ -451,6 +451,20 @@ def divCall : ScalarBinop → Option String
   | .rem => some "__urem64"
   | _ => none
 
+/-- The sign of a word as a mask: all ones when it is negative, zero otherwise -/
+def sgnMask (e : L.Expr) : L.Expr := .bin .sub (word 0) (.bin .shr e (word 63))
+
+/-- The word `e` with the sign mask `m` applied: its magnitude for its own mask, and the
+negation of a magnitude for an all-ones mask -/
+def absE (e m : L.Expr) : L.Expr := .bin .sub (.bin .xor e m) m
+
+/-- The mask of the sign of the result of a signed division of `a` by `b`: the signs differ
+for the quotient, the sign of `a` for the remainder -/
+def divSign (op : ScalarBinop) (a b : L.Expr) : L.Expr :=
+  match op with
+  | .div => .bin .xor (sgnMask a) (sgnMask b)
+  | _ => sgnMask a
+
 /-- The comparison of L for a comparison of the IR on a scalar type -/
 def cmpOf (signed : Bool) : String → L.Cmp
   | "lt" => if signed then .slt else .ult
@@ -499,7 +513,7 @@ def copyBlock (dst src n : L.Expr) : L.Stmt := .copy64 (.plain HEAP) dst (.plain
 /-! ## The compiler -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
   [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The naming context: the locals of every variable of `Γ`, innermost first -/
@@ -1384,7 +1398,7 @@ def passArgs {Γ tys : List (Ty N)} (own : Own) (ctx : Ctx) (args : IExprs N F G
                            vals := as.vals.set j (.var o), st := st }
       passArgs own ctx args ls vals cs as'
 
-omit [FunNames F N] in
+omit [FunSigs F N] in
 theorem callOut_prim (summ : Summs) (st : St N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N) :
     callOut summ st (.prim p : FunRef F) targs cargs τ = .ok (copyOut st.resolve (.prim p : FunRef F) τ) := rfl
 
@@ -1468,7 +1482,11 @@ mutual
       let (a, b, st, ss) ← two va vb
       match divCall op with
       | some f =>
-        if isSigned ty then throw "signed division is not supported"
+        if isSigned ty then
+          -- the magnitudes to the unsigned routine, then the sign of the result (phase L.5)
+          let (sc, ls, st) := callTo st f 1 [absE a (sgnMask a), absE b (sgnMask b)]
+          pure (ss ++ sc ++ yield d [norm ty (absE (.var ls.head!) (divSign op a b))], st, [])
+        else
         let (sc, ls, st) := callTo st f 1 [a, b]
         pure (ss ++ sc ++ yield d (vars ls), st, [])
       | none => pure (ss ++ yield d [← scalarOp op ty a b], st, [])
@@ -1603,7 +1621,7 @@ def urem : L.FunDecl := {
 /-! ## The crate -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N]
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
   [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The outcome of compiling a crate: the program, the functions not compiled (with the

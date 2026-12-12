@@ -2830,3 +2830,98 @@ place; `[r; 2]` owns its block, so the updates of `nested_update2`, `use_arr2_se
 
 **Validation.** `Aeneas` builds (3,656 jobs), no `sorry`, the axioms unchanged; `tests/lean`
 builds (4,068 jobs); dalek: the same 1,197 of 1,582 functions, the text parses back.
+
+### L.5 Signed division (2026-12-12)
+
+**The compiler** (`CompileL.lean`). The signed division and remainder of a scalar of at most
+64 bits (128-bit divisions stay refused) call the unsigned routines on the magnitudes and apply
+the sign of the result, without branches: the sign mask of a word `0 - (a >> 63)`
+(`sgnMask`), the magnitude `(a ^ m) - m` (`absE`), the routine on `|a|` and `|b|`, then the same
+formula with the mask of the result's sign (`divSign`: the signs of `a` and `b` xored for the
+quotient, the sign of `a` for the remainder), normalised to the width. The model is
+`BitVec.sdiv`/`BitVec.srem` (failing on a zero divisor, and on `MIN / -1` for the quotient).
+
+**Proofs.** `CompileLOps.lean`: the decomposition of `sdiv`/`srem` by the signs of the operands
+over the unsigned operations on the magnitudes (`sdiv_abs`, `srem_abs`, by the definitions); per
+width (`bv_decide`, the quotient abstracted): the magnitude of a sign-extended word is the zero
+extension of the magnitude (`bv_abs_sext`), nonzero for a nonzero divisor (`bv_abs_ne`), and the
+sign applied to the zero-extended magnitude of the result, normalised, is the sign extension of
+the signed result (`bv_sdiv_word`, `bv_srem_word`); with `bv_udiv`/`bv_umod`, the words of the
+checked signed division and remainder (`scalarWord_sdiv`, `scalarWord_srem`). `CompileLStmt.lean`:
+`StmtRes.divcallS`, the call of the routine on the magnitudes and the value with its sign, and
+the signed branches of `scalarBinop_case`.
+
+**Validation.** `Tests/L.lean`: the first division guards (unsigned and signed, the four signs,
+the extremes of `i8` and `i64`). `Aeneas` builds, no `sorry`, the axioms unchanged; `tests/lean`
+builds; dalek is unchanged (it has no signed division).
+
+### L.5 Recursion: the design (2026-12-12, proposed; revised and done for self-recursion, see below)
+
+**Where it stands.** `compileCrate` compiles recursive instances (L calls them directly) but
+the crate theorem leaves them out: `crate_correct` discharges the callees of an instance from
+the contracts of the instances before it. Dalek has none; the test crate has three
+(`list_nth`, `list_nth_mut`, `i32_id`), all `partial_fixpoint` models.
+
+**Why it is not local.** The theorem is in the total direction (the model returns, so the
+machine returns), which for a `partial_fixpoint` model `f = fix F` needs its fixpoint
+induction: from the contract of an approximant `g`, the contract of `F g`. The compiled body
+refines `body.execU`, whose recursive call is the model `f` itself (`FunRef.impl`), not `g`:
+the semantics of crate calls must be a parameter. That reaches every level which reads it:
+`Expr.denote` (`Basic.lean`), the compilation to the IR and its theorem (`compile_execU`),
+`Stmt.execU` (`Unchecked.lean`) and the L proofs (about 140 uses of `execU`, every call case),
+and the denotation theorems of the recursive functions, which must state `F g =
+body.denote[f ↦ g]` (for a group of mutually recursive functions, of the tuple).
+
+**Steps.** (R1) An interpretation of the crate calls, `ι`, in the semantics of the deep terms,
+the IR and the unchecked IR, the current one its instance; the compilation theorems for any
+`ι`. (R2) The L statement theorem for any `ι`, the callee contracts stated at `ι`. (R3) The
+fixpoint characterisation of a recursive group (from `partial_fixpoint`'s
+`fixpoint_induct`, an obligation on the denotation theorems the printer emits) and
+`crate_correct` over groups: a group's contracts by fixpoint induction, each step the statement
+theorem at `ι[group ↦ g]`. (R4) The `-deep` printer's denotation theorems for recursive
+functions. A partial-direction theorem (the machine returns, so the model agrees, by induction
+on fuel) would avoid R3 but not compose with the total contracts of the rest. Estimate: R1-R2
+a week (mechanical, wide), R3-R4 a week.
+
+### L.5 Recursion: self-recursive instances, R1 to R4 (2026-12-12)
+
+**The approach**, revised from the design above: no interpretation threaded through the
+semantics. A term depends only on the signatures of the crate's functions: `FunSigs F N`
+(`Basic.lean`) holds them, and the types of the terms (`Expr`, `IExpr`, `Stmt`, …) and the
+functions on them that read no implementation (`compile`, `compileFn`, `Stmt.calls`,
+`Stmt.std`) take it; the semantics (`Expr.denote`, `Stmt.exec`, `Stmt.execU`) and the callee
+contracts (`Stmt.callees`, `callImplR`) take the table `FunNames F N`, from which the
+instance `FunNames.toFunSigs` derives the signatures. A term then reads unchanged,
+definitionally, under `FunNames.override inst f₀ g` (the same signatures, the implementation
+of `f₀` replaced by `g`), and every theorem stated for any table (`compile_correct`,
+`stmt_correctO`, `fn_correct`) holds under the override with its proof unchanged.
+
+(R1) The split (`Basic`, `IR`, `Compile`, `CompileL`, `CPrint`, `CDriver`; `Stmt.std` and
+`IExpr.std` moved to sections on `FunSigs`); no proof changed. (R2) Nothing left: the
+statement theorem was already for any table. (R3) `CompileLRec.lean`: `FunNames.override`
+(`impl_override_self`, `impl_override_ne`; `callImplR_override_ne`, `callImpl_override_ne`: a
+call to another function reads the same); `admissible_post`, the postconditions of a function
+in `Result` are admissible (`Result.csup_ok_mem`); `CalleeRun`/`CalleeOKR_iff`, the contract
+at its layouts (`compileFn_layouts`); `Inst.recOK`, a self-recursive instance (its recursive
+calls at `targs`, `cargs`; its callees correct under every approximant whose recursive calls
+are; fixpoint induction at the instance; the denotation theorem); `rec_inst_correct`, by
+fixpoint induction on "each result has a run", each step `fn_correct` under the override;
+`crate_correct_rec`, a crate whose instances are each non-recursive (`crate_correct`) or
+self-recursive. (R4) `Tests/LRec.lean`: `i32_id_correct`, end to end, for any program holding
+the compiled function: the IR by `rfl`, the compilation of the function by `decide`, the
+callees by `simp`, the fixpoint induction from `i32_id.fixpoint_induct` with
+`admissible_post`, each step closed by `deep_rfl` (the step's goal is the term read under the
+approximant against the functional of the motive, which is never restated), the model from
+`i32_id.deep_eq`. `Tests.lean` is now `@[expose]`, so that the deep terms unfold in other
+modules.
+
+**Left out.** Mutually recursive groups (an override of several functions, a fixpoint of
+their tuple). The printer emitting these proofs: the script is uniform (the callees by `simp`
+with `callImplR_override_ne`, the induction by `fixpoint_induct`, `admissible_post`,
+`deep_rfl`), but it waits for the emission of the crate theorem, which the non-recursive
+instances do not have either. Recursion over recursive types (`list_nth`) does not reach L,
+which has no layout for them. Dalek has no recursive function.
+
+**Validation.** `Aeneas` builds, no `sorry`; the axioms of `crate_correct_rec` and
+`i32_id_correct` are those of `crate_correct`; `tests/lean` builds; dalek builds and its L
+output is unchanged (1,197/1,582).

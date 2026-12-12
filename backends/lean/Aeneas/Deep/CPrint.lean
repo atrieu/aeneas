@@ -373,7 +373,7 @@ end
 /-! ## Expressions and statements -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
   [Repr N] [Repr F] [Repr G]
 
 /-- The prototype of a function instance (registered for the translation unit): the
@@ -397,7 +397,7 @@ def needInstance (base : String) (targs : List (Ty N)) (cargs : List CArg) : M N
 
 /-- The C name of a function of the crate at an instance, with its prototype. The
 signature comes from the call node (the instantiated `inputs` and `output`), not from
-the `FunNames` table: the printer never evaluates the tables of the crate, whose
+the `FunSigs` table: the printer never evaluates the tables of the crate, whose
 implementations may be noncomputable. -/
 def crateFun (f : F) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N))
     (output : Ty N) : M N String := do
@@ -943,7 +943,7 @@ def printFunction {Γ : List (Ty N)} {τ : Ty N} (oracle : F → Nat → Bool) (
 /-- A deep term of the crate, packaged for `program`: its C base name, the numbers of its
 type and const-generic parameters (the term is given at some interpretation of them,
 which the printer ignores), and the term -/
-structure AnyDeep (N F G : Type) [TypeNames N] [FunNames F N] [GlobalNames G N] where
+structure AnyDeep (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] where
   name : String
   nTypes : Nat
   nConsts : Nat
@@ -1048,9 +1048,9 @@ driver gives it the crate's own signatures (read off its instances by reduction)
 can, and the dummies below otherwise. Neither printer evaluates an implementation. -/
 
 set_option warn.classDefReducibility false in
-/-- A function table with the given signatures and no implementations -/
-unsafe def sigFunNames (F N : Type) [TypeNames N] (sig : F → Sig N) : FunNames F N :=
-  ⟨fun f => ⟨sig f, fun _ => unsafeCast ()⟩⟩
+/-- The signatures of a function table, given (the terms need nothing else) -/
+def sigFunSigs (F N : Type) [TypeNames N] (sig : F → Sig N) : FunSigs F N :=
+  ⟨sig⟩
 
 set_option warn.classDefReducibility false in
 /-- A global table with the given types and no values -/
@@ -1058,8 +1058,8 @@ unsafe def sigGlobalNames (G N : Type) [TypeNames N] (ty : G → Ty N) : GlobalN
   ⟨fun g => ⟨ty g, fun _ => unsafeCast ()⟩⟩
 
 set_option warn.classDefReducibility false in
-def dummyFunNames (F N : Type) [TypeNames N] : FunNames F N :=
-  ⟨fun _ => ⟨⟨[], .unit⟩, fun _ => ()⟩⟩
+def dummyFunSigs (F N : Type) [TypeNames N] : FunSigs F N :=
+  ⟨fun _ => ⟨[], .unit⟩⟩
 
 set_option warn.classDefReducibility false in
 def dummyGlobalNames (G N : Type) [TypeNames N] : GlobalNames G N :=

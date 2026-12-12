@@ -589,6 +589,17 @@ class FunNames (F : Type) (N : Type) [TypeNames N] where
 @[reducible] def FunNames.sig {F N : Type} [TypeNames N] [FunNames F N] (f : F) : Sig N :=
   (FunNames.defs (N := N) f).sig
 
+/-- The signatures of the functions of a crate: all the terms depend on (phase L.5,
+recursion). A term does not depend on the implementations, so that it can be read under other
+implementations of the same signatures (an approximant of a recursive function in place of
+its model, `FunNames.override`). -/
+class FunSigs (F : Type) (N : Type) [TypeNames N] where
+  sig : F → Sig N
+
+/-- The signatures of a table of functions -/
+instance FunNames.toFunSigs {F N : Type} [TypeNames N] [FunNames F N] : FunSigs F N :=
+  ⟨fun f => (FunNames.defs (N := N) f).sig⟩
+
 @[reducible] def FunNames.impl {F N : Type} [TypeNames N] [FunNames F N] (f : F) (ρ : TyEnv) :
     Fn (Tys.denote ρ (FunNames.sig (N := N) f).inputs)
       (Ty.denote ρ (FunNames.sig (N := N) f).output) :=
@@ -772,13 +783,15 @@ inductive FunRef (F : Type) where
   | .prim p => p.def
   | .crate f => FunNames.defs f
 
-@[reducible] def FunRef.sig {F N : Type} [TypeNames N] [FunNames F N] (f : FunRef F) : Sig N :=
-  (FunRef.def (N := N) f).sig
+@[reducible] def FunRef.sig {F N : Type} [TypeNames N] [FunSigs F N] : FunRef F → Sig N
+  | .prim p => (Prim.def (N := N) p).sig
+  | .crate f => FunSigs.sig f
 
-@[reducible] def FunRef.impl {F N : Type} [TypeNames N] [FunNames F N] (f : FunRef F)
-    (ρ : TyEnv) :
-    Fn (Tys.denote ρ (FunRef.sig (N := N) f).inputs) (Ty.denote ρ (FunRef.sig (N := N) f).output) :=
-  (FunRef.def (N := N) f).impl ρ
+@[reducible] def FunRef.impl {F N : Type} [TypeNames N] [FunNames F N] :
+    (f : FunRef F) → (ρ : TyEnv) →
+      Fn (Tys.denote ρ (FunRef.sig (N := N) f).inputs) (Ty.denote ρ (FunRef.sig (N := N) f).output)
+  | .prim p, ρ => (Prim.def (N := N) p).impl ρ
+  | .crate f, ρ => (FunNames.defs (N := N) f).impl ρ
 
 /-! ## Environments, variables and patterns -/
 
@@ -899,7 +912,7 @@ inductive Leaf where
   deriving Repr, DecidableEq, Inhabited
 
 mutual
-  inductive Expr (N F G : Type) [TypeNames N] [FunNames F N] [GlobalNames G N] (σ : TyEnv) :
+  inductive Expr (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] (σ : TyEnv) :
       List (Ty N) → Ty N → Type 1 where
     | var {Γ : List (Ty N)} {τ : Ty N} (v : Var N Γ τ) : Expr N F G σ Γ τ
     /-- A shallow leaf: literal, function, global, … -/
@@ -1011,7 +1024,7 @@ mutual
     | shallow {Γ : List (Ty N)} (τ : Ty N) (f : Env N σ Γ → τ.denote σ) : Expr N F G σ Γ τ
 
   /-- Lists of expressions (arguments of constructors, components of tuples) -/
-  inductive Exprs (N F G : Type) [TypeNames N] [FunNames F N] [GlobalNames G N] (σ : TyEnv) :
+  inductive Exprs (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] (σ : TyEnv) :
       List (Ty N) → List (Ty N) → Type 1 where
     | nil {Γ : List (Ty N)} : Exprs N F G σ Γ []
     | cons {Γ : List (Ty N)} {τ : Ty N} {tys : List (Ty N)}
@@ -1019,7 +1032,7 @@ mutual
 
   /-- `if` conditions. Each constructor mirrors the proposition and the `Decidable` instance
   that the elaborator produces for the corresponding shallow syntax. -/
-  inductive Cond (N F G : Type) [TypeNames N] [FunNames F N] [GlobalNames G N] (σ : TyEnv) :
+  inductive Cond (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] (σ : TyEnv) :
       List (Ty N) → Type 1 where
     /-- `if b` where `b : Bool`, elaborated to `ite (b = true)` -/
     | bool {Γ : List (Ty N)} (b : Expr N F G σ Γ .bool) : Cond N F G σ Γ
@@ -1041,7 +1054,7 @@ mutual
         (a b : Expr N F G σ Γ α) : Cond N F G σ Γ
 
   /-- Match branches, one per variant, each binding the variant's fields. -/
-  inductive Branches (N F G : Type) [TypeNames N] [FunNames F N] [GlobalNames G N]
+  inductive Branches (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N]
       (σ : TyEnv) : List (Ty N) → List (List (Ty N)) → Ty N → Type 1 where
     | nil {Γ : List (Ty N)} {τ : Ty N} : Branches N F G σ Γ [] τ
     | cons {Γ : List (Ty N)} {Δ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
