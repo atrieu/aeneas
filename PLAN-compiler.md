@@ -2744,3 +2744,53 @@ builds (4,068 jobs); dalek: the same 1,197 of 1,582 functions, the text parses b
 **Next.** Consumed parameters of arrays whose elements have blocks (the lookup tables, most
 of the remaining copies in loop bodies); a copy at the entry of a loop whose state is not
 moved; then the rest of L.5 (recursion, 128-bit scalars, signed division), `DivOK`, L.6.
+
+### L.5d G6 Consumed arrays of elements with blocks (2026-12-12)
+
+**The compiler** (`CompileL.lean`). A summary may consume an array parameter of any element
+(`consumedArgs` without the condition on the elements): the callee owns the block of the
+array, the blocks of its elements stay shared (a store replaces an element in place, as G3
+allows for an owned array of any element). At a call, the copy of an argument which is not
+transferred copies the block of the array only (the elements shared); an argument whose
+elements have blocks is transferred only when it is a variable whose local is the word passed
+(`transferOK`, with `IExprs.varAt`): the representation of that variable, whose residual
+footprint avoids the owned blocks, gives the blocks of its elements avoiding them; an array
+of elements without blocks is transferred as before (`reduce(self.0)`, a projection).
+
+**Proofs** (`CompileLInPlace.lean`). `RepF_copy_block` for any element: the copy represents
+the array (the elements read in the unchanged memory), its elements' blocks avoid the frame
+as the array's did. In the owned positions of the arguments (`ArgsOwned`, `crate_call_caseO`),
+the residual footprint of a consumed argument is now the blocks of its elements: for a copy,
+those of the original argument, below the old top (the copies are fresh) and avoiding the
+transferred blocks (the arguments outside the transferred ones run at their frame,
+`exprs_mask`); for a transferred variable, those in its residual footprint, avoiding every
+owned block (`OwnInv`), the words unchanged since the entry (`heapWords_ext`, `fpW_extW`);
+`varAt_spec` (the variable of an argument, its type, live), `layoutsAt_get` (moved from
+`CompileLCrate.lean`).
+
+**Dalek.** The loop bodies of the ten basepoint tables (`EdwardsBasepointTable*::create`),
+which store points into a table of points their loop state owns, store in place: 85 copies
+(95), 239 allocations (249), 57 instances with consumed parameters (37). The 40 loop bodies
+of the `window` lookup tables still copy: each reads an element of the table before storing
+into it (`let anp ← Array.index_usize points j`), and binding a value with blocks out of a
+variable drops the variable's owned block (G3.2: the value may alias it), although an
+element's blocks are those of the table's elements, which avoid its block: a rule for element
+reads is the next step. The other copies are the 24 `vecPush`es, the scratch arrays of the
+batch inversions, and borrowed arrays.
+
+**Tests.** `Tests/L.lean`: a function storing an array into an array of arrays (`arr2_set`,
+added to the test crate); `compileCrate` infers that it consumes the array of arrays, a
+caller passing a copy it owns transfers it and the store is in place, a caller reading it
+after copies its two words only.
+
+**Validation.** `Aeneas` builds (3,656 jobs), no `sorry`, the axioms unchanged; `tests/lean`
+builds (4,068 jobs); dalek: the same 1,197 of 1,582 functions, the text parses back.
+
+**Next.** Two rules, each with a lemma on the code of a primitive, measured by prototypes
+(proofs stubbed): (a) an element read keeps the array owned (binding `Array.index a i` drops
+the owned locals of the variables it reads but `a`; the proof: the words of the element are
+in the block of `a`, so its blocks are in the residual footprint of `a`). Alone it moves the
+40 copies of the `window` loop bodies, one per iteration, to the `from` functions, one per
+table (static count unchanged, 137 instances consuming), because the table `[identity; 8]`
+does not own its block; (b) an array `repeat`ed from an element with blocks owns its fresh
+block (the elements shared), removing those 40 copies.

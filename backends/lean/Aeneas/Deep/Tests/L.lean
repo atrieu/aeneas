@@ -607,6 +607,58 @@ def crateG5 : Outcome TypeName := compileCrate [⟨"loop_fill", 0, 0, ⟨[], []�
 #guard crateG5.failures.isEmpty
 #guard (crateG5.summaries.lookup "loop_fill").map (fun s => (s.consumed, s.owned)) == some ([1], [(0, 4)])
 
+/-! ## Consumed arrays of arrays (phase L.5d G6)
+
+A callee consumes an array whose elements have blocks: its store replaces an element in the
+block of the array, in place, the blocks of the elements shared. A caller transfers its
+array when it is a variable dead after the call, and otherwise copies the block of the array
+(not those of its elements). -/
+
+/-- `a[1] = b` on an array of arrays -/
+def arr2_set.deep : Deep [Arr2, Arr4] (.result Arr2) := update2 .zero 1 (by decide) (.succ .zero)
+
+/-- `let r = [x; 4]; let a = [r; 2]; let s = [x; 4]; let b = a.update(0, s); arr2_set(b, s)`:
+the copy `b` owns its block, transferred -/
+def use_arr2_set.deep : Deep [U32W] (.result Arr2) :=
+  .let_ (repeat4 .zero) .var
+    (.let_ (repeat2 .zero) .var
+      (.let_ (repeat4 (.succ (.succ .zero))) .var
+        -- s=0, a=1, r=2, x=3
+        (.bind (update2 (.succ .zero) 0 (by decide) .zero) .var
+          -- b=0, s=1, a=2, r=3, x=4
+          (.call (.crate FunName.arr2_set) [] [] [Arr2, Arr4] (.result Arr2) rfl rfl
+            (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))))))
+
+/-- The same, returning `b` too: its block copied -/
+def use_arr2_set_live.deep : Deep [U32W] (.result (.tuple [Arr2, Arr2])) :=
+  .let_ (repeat4 .zero) .var
+    (.let_ (repeat2 .zero) .var
+      (.let_ (repeat4 (.succ (.succ .zero))) .var
+        (.bind (update2 (.succ .zero) 0 (by decide) .zero) .var
+          (.bind (.call (.crate FunName.arr2_set) [] [] [Arr2, Arr4] (.result Arr2) rfl rfl
+              (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+            -- c=0, b=1, s=2, a=3, r=4, x=5
+            (.ok (.tuple (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))))))))
+
+def crateG6 : Outcome TypeName := compileCrate [
+  ⟨"use_arr2_set", 0, 0, ⟨[], []⟩, [U32W], .result Arr2, use_arr2_set.deep⟩,
+  ⟨"use_arr2_set_live", 0, 0, ⟨[], []⟩, [U32W], .result (.tuple [Arr2, Arr2]), use_arr2_set_live.deep⟩,
+  ⟨"arr2_set", 0, 0, ⟨[], []⟩, [Arr2, Arr4], .result Arr2, arr2_set.deep⟩]
+
+def runG6 (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word × List _root_.L.Word) :=
+  match _root_.L.run crateG6.prog 100000 f args (arena []) with
+  | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
+  | .error _ => none
+
+#guard crateG6.failures.isEmpty
+-- the array of arrays consumed, its result owning the block (two words)
+#guard (crateG6.summaries.lookup "arr2_set").map (fun s => (s.consumed, s.owned)) == some ([0], [(0, 2)])
+-- `r` at 0, `a` at 4 (its elements `r`), `s` at 6, the copy `b` at 10 (`[s, r]`): the store in
+-- place puts `s` in `b`
+#guard runG6 "use_arr2_set" [5] == some ([10], [5, 5, 5, 5, 0, 0, 5, 5, 5, 5, 6, 6])
+-- `b` read after the call: its two words copied at 12, the store into the copy
+#guard runG6 "use_arr2_set_live" [5] == some ([12, 10], [5, 5, 5, 5, 0, 0, 5, 5, 5, 5, 6, 0, 6, 6])
+
 /-! ## The signature tables of the driver
 
 The driver compiles a crate whose function or global instance is noncomputable (axiomatized
@@ -638,7 +690,7 @@ run_meta do
     checks := checks.push (← mkAppM ``Ty.beq #[t₁, t₂])
   let all ← checks.foldlM (fun acc b => mkAppM ``and #[acc, b]) (mkConst ``true)
   let ok ← unsafe evalExpr' Bool ``Bool all (safety := .unsafe)
-  unless ok && checks.size == 2 * fi.ctors.length + gi.ctors.length && fi.ctors.length == 9 do
+  unless ok && checks.size == 2 * fi.ctors.length + gi.ctors.length && fi.ctors.length == 10 do
     throwError "the signature tables differ from the instances"
 
 end Aeneas.Deep.Tests.L

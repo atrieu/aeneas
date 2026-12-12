@@ -626,10 +626,12 @@ arguments in a well-formed arena with enough free words, words representing the 
 of the term whenever it returns, extending the memory, and the footprint of the result
 avoids any frame which the footprints of the arguments avoid (`CalleeOKR`), at the
 instance's *summary* (`Summ`, phase L.5d G4): the array parameters it consumes (its body owns
-their blocks, the run writes into no other block of the arguments) and the positions of its
+their blocks, those of their elements shared; the run writes into no other block of the
+arguments) and the positions of its
 result whose blocks it owns (in consumed or fresh blocks). At a call, the argument of a
 consumed parameter is transferred when it is a variable owning its block and read by no
-other argument nor after the call, and copied into a fresh block otherwise;
+other argument nor after the call, and its block (not those of its elements) copied into a
+fresh block otherwise;
 `compileCrate` infers the summaries callees first (a parameter is consumed when that saves a
 copy in the body, the result owns what the body's value owns); and the crate
 theorem (`crate_correct`): the instances of a program in an order where the callees of

@@ -1074,13 +1074,14 @@ mutual
 end
 
 /-- The consumed parameters (phase L.5d G4.2), at the layouts `ls` of the parameters: those
-of `consumed` which are arrays of elements without blocks, each with the position of its
-word in the words of the arguments and the extent of its block -/
+of `consumed` which are arrays (of any element, phase L.5d G6: the block of the array is
+owned, those of its elements are shared), each with the position of its word in the words of
+the arguments and the extent of its block -/
 def consumedArgs (ls : List Layout) (consumed : List Nat) : List (Nat × Nat × Nat) :=
   (List.range ls.length).filterMap fun i =>
     if consumed.contains i then
       match (ls[i]? : Option Layout) with
-      | some (.block le n) => if noBlockL le then some (i, ((ls.take i).map Layout.size).sum, n * le.size) else none
+      | some (.block le n) => some (i, ((ls.take i).map Layout.size).sum, n * le.size)
       | _ => none
     else none
 
@@ -1325,18 +1326,37 @@ def transferable {Γ tys : List (Ty N)} (own : Own) (ctx : Ctx) (args : IExprs N
       !(ctxLocals ctx (args.fvsExcept i)).contains la
   | _ => false
 
+/-- The variable which is the argument `i`, if any -/
+def _root_.Aeneas.Deep.IR.IExprs.varAt {Γ tys : List (Ty N)} : IExprs N F G σ Γ tys → Nat → Option Nat
+  | .nil, _ => none
+  | .cons (.var v) _, 0 => some v.toNat
+  | .cons _ _, 0 => none
+  | .cons _ es, i + 1 => es.varAt i
+
+/-- The argument `i` of a consumed parameter, of layout `ls[i]` and word `j` among the words
+`vals` of the arguments, may be transferred (phase L.5d G6): an array of elements without
+blocks, or a variable whose local is the word, whose representation gives the blocks of its
+elements avoiding the owned ones -/
+def transferOK {Γ tys : List (Ty N)} (ls : List Layout) (ctx : Ctx) (args : IExprs N F G σ Γ tys)
+    (vals : List L.Expr) (i j : Nat) : Bool :=
+  (match ls[i]? with | some (.block le _) => noBlockL le | _ => false) ||
+    match args.varAt i, vals[j]? with
+    | some x, some (.var la) => ctx[x]? == some [la]
+    | _, _ => false
+
 /-- The arguments of a call passed to its consumed parameters `cs` (index, position, extent):
-transferred, or copied into a fresh block (the decisions on the words `vals` of the arguments) -/
-def passArgs {Γ tys : List (Ty N)} (own : Own) (ctx : Ctx) (args : IExprs N F G σ Γ tys) (vals : List L.Expr) :
-    List (Nat × Nat × Nat) → Val N → Val N
+transferred, or copied into a fresh block (the decisions on the words `vals` of the arguments,
+of layouts `ls`) -/
+def passArgs {Γ tys : List (Ty N)} (own : Own) (ctx : Ctx) (args : IExprs N F G σ Γ tys) (ls : List Layout)
+    (vals : List L.Expr) : List (Nat × Nat × Nat) → Val N → Val N
   | [], as => as
   | (i, j, e) :: cs, as =>
-    if transferable own ctx args vals i j e then passArgs own ctx args vals cs as
+    if transferable own ctx args vals i j e && transferOK ls ctx args vals i j then passArgs own ctx args ls vals cs as
     else
       let (sa, o, st) := allocTo as.st (word e)
       let as' : Val N := { stmts := as.stmts ++ sa ++ [copyBlock (.var o) (as.vals.getD j (word 0)) (word e)],
                            vals := as.vals.set j (.var o), st := st }
-      passArgs own ctx args vals cs as'
+      passArgs own ctx args ls vals cs as'
 
 omit [FunNames F N] in
 theorem callOut_prim (summ : Summs) (st : St N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N) :
@@ -1395,7 +1415,7 @@ mutual
         let as ← exprs st ctx args
         -- the arguments of the consumed parameters: transferred or copied (phase L.5d G4.2)
         let as := match f with
-          | .crate fn => passArgs own ctx args as.vals (consumedArgs lsIn
+          | .crate fn => passArgs own ctx args lsIn as.vals (consumedArgs lsIn
               (summ (funName (ctorName fn) (targs.map st.resolve) (cargs.map st.resolveC))).consumed) as
           | .prim _ => as
         let v ← call as f targs cargs τ

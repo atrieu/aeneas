@@ -126,20 +126,6 @@ theorem PosSub_at : ∀ (ls : List Layout) (i : Nat) (hi : i < ls.length), PosSu
     have := PosSub.trans (PosSub_at ls i (by simp at hi; omega)) (PosSub.tail l ls)
     simpa [posOf_succ] using this
 
-omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
-theorem layoutsAt_get (p : Ty N → E Layout) : ∀ (tys : List (Ty N)) (ls : List Layout), layoutsAt p tys = .ok ls →
-    ∀ (k : Nat) (τ : Ty N), tys[k]? = some τ → ∃ l, ls[k]? = some l ∧ layoutAt p τ = .ok l
-  | [], _, _, _, _, h => by simp at h
-  | τ :: tys, ls, h, 0, τ', hk => by
-    obtain ⟨l, ls', rfl, hl, -⟩ := layoutsAt_cons _ _ _ _ h
-    simp only [List.getElem?_cons_zero, Option.some.injEq] at hk
-    subst hk
-    exact ⟨l, rfl, hl⟩
-  | τ :: tys, ls, h, k + 1, τ', hk => by
-    obtain ⟨l, ls', rfl, -, hls'⟩ := layoutsAt_cons _ _ _ _ h
-    simp only [List.getElem?_cons_succ] at hk ⊢
-    exact layoutsAt_get p tys ls' hls' k τ' hk
-
 omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 theorem range_slice_get (n o k j : Nat) (hj : j < k) (hn : o + j < n) :
     (((List.range n).drop o).take k)[j]? = some (o + j) := by
@@ -216,7 +202,7 @@ theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : T
       rintro a ⟨q, hq, hb⟩
       simp only [hown₀, consumedPos, List.mem_map] at hq
       obtain ⟨c, hc, rfl⟩ := hq
-      obtain ⟨le, n, hlc, -, hpos, hext⟩ := mem_consumedArgs hc
+      obtain ⟨le, n, hlc, hpos, hext⟩ := mem_consumedArgs hc
       rw [ownW_iff _ _ _ a hlenT]
       refine ⟨c.2.1, c.2.2, ⟨c.2.2, ?_, Nat.le_refl _⟩, ?_, hb⟩
       · simp only [consumedPos, List.mem_map]; exact ⟨c, hc, rfl⟩
@@ -231,7 +217,7 @@ theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : T
       · simp only [hown₀, consumedPos, List.mem_map] at hq
         obtain ⟨c, hc, rfl⟩ := hq
         obtain ⟨hcl, hcs⟩ := consumedArgs_lt hc
-        obtain ⟨le, n, hlc, -, hpos, -⟩ := mem_consumedArgs hc
+        obtain ⟨le, n, hlc, hpos, -⟩ := mem_consumedArgs hc
         have hsz : (ls.map Layout.size)[c.1]? = some 1 := by simp [hlc, Layout.size]
         refine ⟨_, List.mem_of_getElem? (by rw [fieldLocals_get, hsz]; rfl), ?_⟩
         rw [Nat.zero_add, posOf_eq]
@@ -244,8 +230,8 @@ theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : T
         simp only [hown₀, consumedPos, List.mem_map] at hq hq'
         obtain ⟨c, hc, rfl⟩ := hq
         obtain ⟨c', hc', rfl⟩ := hq'
-        obtain ⟨le, n, hlc, -, hpos, hext⟩ := mem_consumedArgs hc
-        obtain ⟨le', n', hlc', -, hpos', hext'⟩ := mem_consumedArgs hc'
+        obtain ⟨le, n, hlc, hpos, hext⟩ := mem_consumedArgs hc
+        obtain ⟨le', n', hlc', hpos', hext'⟩ := mem_consumedArgs hc'
         refine hargs.2.1 c.2.1 c.2.2 c'.2.1 c'.2.2 ⟨c.2.2, hq₁, Nat.le_refl _⟩ ⟨c'.2.2, hq₁', Nat.le_refl _⟩ hne
           (by rw [hpos, hext]; exact staticBlocks_ownAt _ _ _ (staticBlocks_tuple_at ls c.1 le n hlc) ws)
           (by rw [hpos', hext']; exact staticBlocks_ownAt _ _ _ (staticBlocks_tuple_at ls c'.1 le' n' hlc') ws) a hb hb'

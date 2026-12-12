@@ -146,6 +146,11 @@ def arr_incr (a : Array Std.U32 4#usize) (i : Std.Usize) : Result (Array Std.U32
 def arr_mk (a : Array Std.U32 4#usize) : Result (Array Std.U32 4#usize) :=
   Array.update a 1#usize 9#u32
 
+/-- A store into an array of arrays (phase L.5d G6) -/
+def arr2_set (a : Array (Array Std.U32 4#usize) 2#usize) (b : Array Std.U32 4#usize) :
+    Result (Array (Array Std.U32 4#usize) 2#usize) :=
+  Array.update a 1#usize b
+
 /-- `v[i] = x` on a vector -/
 def vec_set (v : alloc.vec.Vec Std.U32) (i : Std.Usize) (x : Std.U32) :
     Result (alloc.vec.Vec Std.U32) := do

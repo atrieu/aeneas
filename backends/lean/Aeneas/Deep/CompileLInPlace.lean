@@ -3549,16 +3549,17 @@ def copyArgs : List (Nat × Nat) → Val N → Val N
 
 /-- The arguments passed to consumed parameters: the copies of those not transferred -/
 theorem passArgs_eq {σ : TyEnv} {Γ tys : List (Ty N)} (own : Own) (ctx : Ctx) (args : IExprs N F G σ Γ tys)
-    (vals : List L.Expr) : ∀ (cs : List (Nat × Nat × Nat)) (as : Val N), passArgs own ctx args vals cs as =
-      copyArgs (cs.filterMap fun c =>
-        if transferable own ctx args vals c.1 c.2.1 c.2.2 then none else some (c.2.1, c.2.2)) as
+    (ls : List Layout) (vals : List L.Expr) : ∀ (cs : List (Nat × Nat × Nat)) (as : Val N),
+    passArgs own ctx args ls vals cs as = copyArgs (cs.filterMap fun c =>
+      if transferable own ctx args vals c.1 c.2.1 c.2.2 && transferOK ls ctx args vals c.1 c.2.1 then none
+      else some (c.2.1, c.2.2)) as
   | [], _ => rfl
   | (i, j, e) :: cs, as => by
-    by_cases ht : transferable own ctx args vals i j e = true
+    by_cases ht : (transferable own ctx args vals i j e && transferOK ls ctx args vals i j) = true
     · simp only [passArgs, ht, ↓reduceIte, List.filterMap_cons]
-      exact passArgs_eq own ctx args vals cs as
+      exact passArgs_eq own ctx args ls vals cs as
     · simp only [passArgs, ht, Bool.false_eq_true, ↓reduceIte, List.filterMap_cons, copyArgs]
-      exact passArgs_eq own ctx args vals cs _
+      exact passArgs_eq own ctx args ls vals cs _
 
 omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 /-- Expressions which read the locals below `n` only -/
@@ -3764,19 +3765,16 @@ theorem posOf_lt : ∀ (ls : List Layout) (i j : Nat) (hi : i < j) (hj : j ≤ l
 omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 /-- The consumed parameters: arrays of elements without blocks, at their positions -/
 theorem mem_consumedArgs {ls : List Layout} {cs : List Nat} {c : Nat × Nat × Nat} (h : c ∈ consumedArgs ls cs) :
-    ∃ le n, ls[c.1]? = some (.block le n) ∧ noBlockL le = true ∧ c.2.1 = posOf ls c.1 ∧ c.2.2 = n * le.size := by
+    ∃ le n, ls[c.1]? = some (.block le n) ∧ c.2.1 = posOf ls c.1 ∧ c.2.2 = n * le.size := by
   unfold consumedArgs at h
   simp only [List.mem_filterMap, List.mem_range] at h
   obtain ⟨i, -, hf⟩ := h
   split at hf
   · split at hf
     · rename_i le n hli
-      split at hf
-      · rename_i hnb
-        simp only [Option.some.injEq] at hf
-        subst hf
-        exact ⟨le, n, hli, hnb, rfl, rfl⟩
-      · cases hf
+      simp only [Option.some.injEq] at hf
+      subst hf
+      exact ⟨le, n, hli, rfl, rfl⟩
     · cases hf
   · cases hf
 
@@ -3787,15 +3785,13 @@ theorem consumedArgs_pairwise (ls : List Layout) (cs : List Nat) :
   unfold consumedArgs
   refine List.Pairwise.filterMap _ (fun i j hij c hc d hd => ?_) List.pairwise_lt_range
   have key : ∀ k c, (if cs.contains k then match (ls[k]? : Option Layout) with
-      | some (.block le n) => if noBlockL le then some (k, posOf ls k, n * le.size) else none
+      | some (.block le n) => some (k, posOf ls k, n * le.size)
       | _ => none else none) = some c → c.1 = k ∧ c.2.1 = posOf ls k ∧ ∃ le n, ls[k]? = some (.block le n) := by
     intro k c h
     split at h
     · split at h
       · rename_i le n hlk
-        split at h
-        · simp only [Option.some.injEq] at h; subst h; exact ⟨rfl, rfl, le, n, hlk⟩
-        · cases h
+        simp only [Option.some.injEq] at h; subst h; exact ⟨rfl, rfl, le, n, hlk⟩
       · cases h
     · cases h
   obtain ⟨hc1, hc2, le, n, hli⟩ := key i c hc
@@ -3890,17 +3886,19 @@ theorem layoutAt_block_inv (p : Ty N → E Layout) (t : Ty N) (le : Layout) (n :
   | _ => simp [layoutAt, Pure.pure, Except.pure] at h
 
 include hW in
-/-- A copy of an array of elements without blocks into a fresh block represents it -/
+/-- A copy of an array into a fresh block represents it (phase L.5d G6: a shallow copy, the
+blocks of the elements shared, which avoid the frame as those of the array did) -/
 theorem RepF_copy_block {α : Ty N} (hα : α.plain) {le : Layout} {n : Nat}
-    (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C α) = .ok (.block le n)) (hnb : noBlockL le = true)
+    (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C α) = .ok (.block le n))
     {x : α.denote (W₀.instW R C).env} {m m' : L.Mem} {w : L.Word} {o : Nat} (hokm : ArenaOK m)
-    (hfrb : ∀ a, fr a → a < top m) (hx : Rep (W₀.instW R C) m (.block le n) α x [w]) (hm : MemExt m m')
+    (hfrb : ∀ a, fr a → a < top m) (hx : RepF (W₀.instW R C) fr m (.block le n) α x [w]) (hm : MemExt m m')
     (htop : top m ≤ o) (ho : o + n * le.size ≤ top m') (ho64 : o < 2 ^ 64)
     (hw : heapWords m' o (n * le.size) = heapWords m w.toNat (n * le.size)) :
     RepF (W₀.instW R C) fr m' (.block le n) α x [UInt64.ofNat o] := by
   obtain ⟨τ, hn, hα', hle⟩ := layoutAt_block_inv _ _ le n hl
+  have hfx := hx.2 hα
   refine RepF.of_rep W₀ R C rfl hl hm.ok ?_ fun _ a ha hf => ?_
-  · have hx' := (Rep_instW W₀ R C _ α hα x m [w]).mp hx
+  · have hx' := (Rep_instW W₀ R C _ α hα x m [w]).mp hx.1
     refine (Rep_instW W₀ R C _ α hα x m' _).mpr ?_
     generalize cast (denote_subst W₀.env R C α).symm x = y at hx' ⊢
     revert y
@@ -3916,9 +3914,14 @@ theorem RepF_copy_block {α : Ty N} (hα : α.plain) {le : Layout} {n : Nat}
     rw [heapWords_chunks hw i (by omega)]
     exact Rep_mono hW hm (hel i hi)
   · rw [fpW_block_ofNat _ _ _ _ ho64] at hf
-    rcases hf with hb | ⟨i, -, hf⟩
+    rcases hf with hb | ⟨i, hi, hf⟩
     · have := hfrb a ha; have := hb.1; omega
-    · exact fpW_noBlock _ le hnb _ a hf
+    · -- an element of the copy: an element of the array, whose blocks avoid the frame
+      rw [heapWords_chunks hw i hi] at hf
+      have hel : ∀ b, fpW m le (heapWords m (w.toNat + i * le.size) le.size) b → b < top m := fun b hb =>
+        hfx.1.1 b (by rw [fpW_block]; exact Or.inr ⟨i, hi, hb⟩)
+      rw [fpW_extW hm hel (fun _ h => h.elim)] at hf
+      exact hfx.2 a ha (by rw [fpW_block]; exact Or.inr ⟨i, hi, hf⟩)
 
 omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [DecidableEq N] in
 theorem getD_take_lt' {α : Type} (l : List α) (k j : Nat) (d : α) (h : j < k) : (l.take k).getD j d = l.getD j d := by
@@ -3929,13 +3932,13 @@ theorem getD_drop'' {α : Type} (l : List α) (k j : Nat) (d : α) : (l.drop k).
   simp only [List.getD_eq_getElem?_getD, List.getElem?_drop]
 
 include hW in
-/-- The arguments after the copies of some of them, arrays of elements without blocks, into
-fresh blocks: they represent the same values -/
+/-- The arguments after the copies of some of them, arrays, into fresh blocks: they represent
+the same values -/
 theorem RepEnvF_copies {m m' : L.Mem} (hokm : ArenaOK m) (hm : MemExt m m') (hfrb : ∀ a, fr a → a < top m) :
     ∀ {ls : List Layout} {tys : List (Ty N)} {xs : Env N (W₀.instW R C).env tys} {ws ws' : List L.Word}
       (cpi : List Nat), RepEnvF (W₀.instW R C) fr m ls tys xs ws → Tys.plainB tys = true →
       layoutsAt (layoutF (maxDepth - 1)) (substs R C tys) = .ok ls → ws'.length = ws.length →
-      (∀ i ∈ cpi, ∃ le n, ls[i]? = some (.block le n) ∧ noBlockL le = true) →
+      (∀ i ∈ cpi, ∃ le n, ls[i]? = some (.block le n)) →
       (∀ j, (∀ i ∈ cpi, posOf ls i ≠ j) → ws'.getD j 0 = ws.getD j 0) →
       (∀ i ∈ cpi, ∀ le n, ls[i]? = some (.block le n) → top m ≤ (ws'.getD (posOf ls i) 0).toNat ∧
         (ws'.getD (posOf ls i) 0).toNat + n * le.size ≤ top m' ∧ (ws'.getD (posOf ls i) 0).toNat < 2 ^ 64 ∧
@@ -3965,7 +3968,7 @@ theorem RepEnvF_copies {m m' : L.Mem} (hokm : ArenaOK m) (hm : MemExt m m') (hfr
       rw [posOf_succ]; omega
     refine ⟨ws'.take l.size, ws'.drop l.size, ?_, ?_, (List.take_append_drop _ _).symm⟩
     · by_cases h0 : 0 ∈ cpi
-      · obtain ⟨le, n, hl0, hnb⟩ := hcpi 0 h0
+      · obtain ⟨le, n, hl0⟩ := hcpi 0 h0
         simp only [List.getElem?_cons_zero, Option.some.injEq] at hl0
         subst hl0
         obtain ⟨w, rfl⟩ : ∃ w, w₁ = [w] := match w₁, hlen₁ with | [w], _ => ⟨w, rfl⟩
@@ -3977,7 +3980,7 @@ theorem RepEnvF_copies {m m' : L.Mem} (hokm : ArenaOK m) (hm : MemExt m m') (hfr
           match ws', hlen' with
           | w' :: _, _ => rfl
         rw [hw']
-        exact RepF_copy_block W₀ R C hW hτ hl' hnb hokm hfrb h₁.1 hm h1 h2 h3 (by simpa using h4)
+        exact RepF_copy_block W₀ R C hW hτ hl' hokm hfrb h₁ hm h1 h2 h3 (by simpa using h4)
       · have htake : ws'.take l.size = w₁ := by
           apply List.ext_getElem? 
           intro j
@@ -4005,16 +4008,16 @@ theorem RepEnvF_copies {m m' : L.Mem} (hokm : ArenaOK m) (hm : MemExt m m') (hfr
         split at hf
         · cases hf
         · simp only [Option.some.injEq] at hf
-          obtain ⟨le, n, hli, hnb⟩ := hcpi i₀ hi₀
+          obtain ⟨le, n, hli⟩ := hcpi i₀ hi₀
           obtain ⟨i', rfl⟩ : ∃ i', i₀ = i' + 1 := ⟨i₀ - 1, by omega⟩
           simp only [List.getElem?_cons_succ] at hli
           subst hf
-          exact ⟨le, n, by simpa using hli, hnb⟩
+          exact ⟨le, n, by simpa using hli⟩
       · rw [getD_drop'', ← hlen₁]
         have := hun (w₁.length + j) (fun i hi he => by
           by_cases hi0 : i = 0
           · subst hi0
-            obtain ⟨le, n, hl0, -⟩ := hcpi 0 hi
+            obtain ⟨le, n, hl0⟩ := hcpi 0 hi
             simp only [List.getElem?_cons_zero, Option.some.injEq] at hl0
             subst hl0
             rw [posOf_zero] at he; simp only [Layout.size] at hlen₁; omega
@@ -4168,7 +4171,7 @@ omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [
 theorem consumedArgs_outside {ls : List Layout} {cs : List Nat} {i : Nat} (hi : i < ls.length)
     (hni : ∀ c ∈ consumedArgs ls cs, c.1 ≠ i) {c : Nat × Nat × Nat} (hc : c ∈ consumedArgs ls cs) :
     c.2.1 < posOf ls i ∨ posOf ls i + ls[i].size ≤ c.2.1 := by
-  obtain ⟨le, n, hlc, -, hpos, -⟩ := mem_consumedArgs hc
+  obtain ⟨le, n, hlc, hpos, -⟩ := mem_consumedArgs hc
   have hcl : c.1 < ls.length := by rcases List.getElem?_eq_some_iff.mp hlc with ⟨h, -⟩; exact h
   have hsz : (ls[c.1]'hcl).size = 1 := by
     rw [List.getElem?_eq_some_iff] at hlc; obtain ⟨_, h⟩ := hlc; rw [h]; rfl
@@ -4190,7 +4193,7 @@ omit [TypeNames N] [Repr N] [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] [
 /-- A consumed parameter: its word is among the words of the arguments -/
 theorem consumedArgs_lt {ls : List Layout} {cs : List Nat} {c : Nat × Nat × Nat} (hc : c ∈ consumedArgs ls cs) :
     c.1 < ls.length ∧ c.2.1 < Layout.sizes ls := by
-  obtain ⟨le, n, hlc, -, hpos, -⟩ := mem_consumedArgs hc
+  obtain ⟨le, n, hlc, hpos, -⟩ := mem_consumedArgs hc
   have hcl : c.1 < ls.length := by rcases List.getElem?_eq_some_iff.mp hlc with ⟨h, -⟩; exact h
   have hsz : (ls[c.1]'hcl).size = 1 := by
     rw [List.getElem?_eq_some_iff] at hlc; obtain ⟨_, h⟩ := hlc; rw [h]; rfl
@@ -4204,6 +4207,42 @@ theorem consumedArgs_lt {ls : List Layout} {cs : List Nat} {c : Nat × Nat × Na
     rw [hlast] at h2; omega
   · have := posOf_lt ls c.1 ls.length (by omega) (Nat.le_refl _)
     rw [posOf_length] at this; omega
+/-! ### Consumed arrays of elements with blocks (phase L.5d G6)
+
+The argument of a consumed array whose elements have blocks is transferred when it is a
+variable holding the block: the residual footprint of the variable, its elements, avoids
+the owned blocks. -/
+
+omit [Repr N] [Repr F] [Repr G] [DecidableEq N] in
+/-- An argument which is a variable -/
+theorem varAt_spec {σ : TyEnv} {Γ : List (Ty N)} : ∀ {tys : List (Ty N)} (args : IExprs N F G σ Γ tys) (i x : Nat),
+    args.varAt i = some x → ∃ (τ' : Ty N) (v : Var N Γ τ'), v.toNat = x ∧ tys[i]? = some τ' ∧ x ∈ args.fvs
+  | _, .nil, _, _, h => by simp [IExprs.varAt] at h
+  | _, .cons e es, 0, x, h => by
+    cases e <;> simp only [IExprs.varAt, reduceCtorEq] at h
+    rename_i v
+    simp only [Option.some.injEq] at h
+    exact ⟨_, v, h, rfl, by simp [IExprs.fvs, IExpr.fvs, h]⟩
+  | _, .cons e es, i + 1, x, h => by
+    simp only [IExprs.varAt] at h
+    obtain ⟨τ', v, hv, hτ, hx⟩ := varAt_spec es i x h
+    exact ⟨τ', v, hv, by simpa using hτ, by simp [IExprs.fvs, hx]⟩
+
+omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
+/-- The layout of an argument -/
+theorem layoutsAt_get (p : Ty N → E Layout) : ∀ (tys : List (Ty N)) (ls : List Layout), layoutsAt p tys = .ok ls →
+    ∀ (k : Nat) (τ : Ty N), tys[k]? = some τ → ∃ l, ls[k]? = some l ∧ layoutAt p τ = .ok l
+  | [], _, _, _, _, h => by simp at h
+  | τ :: tys, ls, h, 0, τ', hk => by
+    obtain ⟨l, ls', rfl, hl, -⟩ := layoutsAt_cons _ _ _ _ h
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hk
+    subst hk
+    exact ⟨l, rfl, hl⟩
+  | τ :: tys, ls, h, k + 1, τ', hk => by
+    obtain ⟨l, ls', rfl, -, hls'⟩ := layoutsAt_cons _ _ _ _ h
+    simp only [List.getElem?_cons_succ] at hk ⊢
+    exact layoutsAt_get p tys ls' hls' k τ' hk
+
 
 set_option maxHeartbeats 32000000 in
 include hplat hW hal in
@@ -4260,9 +4299,10 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
   have hVB : ValsBelow as.vals as.st.next := fun e he loc loc' hloc =>
     pval_of_frame (hctxb.mono hsA.1) (Nat.le_refl _) hloc e (hrA e he)
   set cs := consumedArgs ls₀ sm.consumed with hcs
-  set Tr : Nat × Nat × Nat → Bool := fun c => transferable own ctx args as.vals c.1 c.2.1 c.2.2 with hTr
+  set Tr : Nat × Nat × Nat → Bool := fun c =>
+    transferable own ctx args as.vals c.1 c.2.1 c.2.2 && transferOK ls₀ ctx args as.vals c.1 c.2.1 with hTr
   set cp : List (Nat × Nat) := cs.filterMap (fun c => if Tr c then none else some (c.2.1, c.2.2)) with hcp
-  rw [passArgs_eq own ctx args as.vals cs as] at h
+  rw [passArgs_eq own ctx args ls₀ as.vals cs as] at h
   have hcpnd : (cp.map Prod.fst).Nodup := by
     have hpw : cp.Pairwise (fun p q => p.1 < q.1) := by
       refine List.Pairwise.filterMap _ (fun c c' hcc b hb b' hb' => ?_) (consumedArgs_pairwise ls₀ sm.consumed)
@@ -4278,8 +4318,8 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
   have hres'' : (copyArgs cp as).st.resolve = st.resolve := by rw [hrX, hsA.2.1]
   have hres' : (copyArgs cp as).st.resolve = subst R C := by rw [hres'', hres]
   have hresC' : (copyArgs cp as).st.resolveC = substCArg C := by rw [hrCX, hsA.2.2, hresC]
-  rw [show List.filterMap (fun c => if transferable own ctx args as.vals c.1 c.2.1 c.2.2 = true then none
-    else some (c.2.1, c.2.2)) cs = cp from rfl] at h
+  rw [show List.filterMap (fun c => if (transferable own ctx args as.vals c.1 c.2.1 c.2.2 &&
+    transferOK ls₀ ctx args as.vals c.1 c.2.1) = true then none else some (c.2.1, c.2.2)) cs = cp from rfl] at h
   simp only [CompileL.call, slots, hres'', hl, Bind.bind, Except.bind, Pure.pure, Except.pure] at h
   generalize hci : crateInst (copyArgs cp as).st (ctorName fn) targs cargs = q at h
   obtain ⟨name, st₁⟩ := q
@@ -4312,7 +4352,8 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
     have hTc : T c.1 = true := by
       simp only [hT, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]; exact ⟨c, hc, rfl, htr⟩
     have hfe := fvsOff_sub args T c.1 hTc _ hv
-    simp only [hTr, transferable, hval, Bool.and_eq_true, Bool.not_eq_true'] at htr
+    replace htr := ((Bool.and_eq_true _ _).mp htr).1
+    simp only [transferable, hval, Bool.and_eq_true, Bool.not_eq_true'] at htr
     have hmem : la ∈ ctxLocals ctx (args.fvsExcept c.1) := mem_ctxLocals.mpr ⟨_, hfe, lsv, hlsv, hla⟩
     rw [List.contains_iff_mem.mpr hmem] at htr
     simp at htr
@@ -4339,10 +4380,10 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
     · rename_i htr
       simp only [Option.some.injEq] at hf
       exact ⟨c, hc, by simpa using htr, hf.symm⟩
-  have hblk : ∀ c ∈ cs, ∃ le n, ls₀[c.1]? = some (.block le n) ∧ noBlockL le = true ∧ c.2.1 = posOf ls₀ c.1 ∧
+  have hblk : ∀ c ∈ cs, ∃ le n, ls₀[c.1]? = some (.block le n) ∧ c.2.1 = posOf ls₀ c.1 ∧
       c.2.2 = n * le.size ∧ ((as.vals.map (pval s₁.loc)).getD c.2.1 0).toNat + n * le.size ≤ top s₁.mem := by
     intro c hc
-    obtain ⟨le, n, hlc, hnb, hpos, hext⟩ := mem_consumedArgs hc
+    obtain ⟨le, n, hlc, hpos, hext⟩ := mem_consumedArgs hc
     obtain ⟨hcl, hcs⟩ := consumedArgs_lt hc
     obtain ⟨τi, xi, hpi, hli, hri⟩ := RepEnvF_at W₀ R C hW hrep₁ hplin hls₀ c.1 hcl
     have hle : ls₀[c.1] = .block le n := by rw [List.getElem?_eq_some_iff] at hlc; obtain ⟨_, h⟩ := hlc; exact h
@@ -4351,7 +4392,7 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
         [(as.vals.map (pval s₁.loc)).getD (posOf ls₀ c.1) 0] :=
       take_one_drop _ _ _ (by rw [hlen₁]; rw [← hpos]; exact hcs)
     rw [hsl] at hri
-    refine ⟨le, n, hlc, hnb, hpos, hext, ?_⟩
+    refine ⟨le, n, hlc, hpos, hext, ?_⟩
     rw [hpos]; exact Rep_block_word W₀ R C hpi hli hok₁ hri.1
   -- the copies
   obtain ⟨s₂, hrun₂, hfr₂, hci₂⟩ := hrunX s₁
@@ -4362,7 +4403,7 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
     hok₁
     (fun p hp => by
       obtain ⟨c, hc, -, rfl⟩ := hcpP p hp
-      obtain ⟨le, n, -, -, -, hext, hb⟩ := hblk c hc
+      obtain ⟨le, n, -, -, hext, hb⟩ := hblk c hc
       refine ⟨by have := hok₁.1; have := hok₁.2; dsimp only; omega, by dsimp only; rw [hext]; exact hb⟩)
     (by have := hfr₁.free_le; omega)
   obtain ⟨hl₂, hun₂, hcopies₂, hdisj₂⟩ := hci₂
@@ -4385,15 +4426,15 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
     refine RepEnvF_copies W₀ R C hW hok₁ hfr₂.1 hfrb₁ cpi hrep₁ hplin hls₀ hl₂ (fun i hi => ?_) (fun j hj => ?_)
       (fun i hi le n hli => ?_)
     · obtain ⟨c, hc, -, rfl⟩ := hcpiP i hi
-      obtain ⟨le, n, hlc, hnb, -⟩ := mem_consumedArgs hc
-      exact ⟨le, n, hlc, hnb⟩
+      obtain ⟨le, n, hlc, -⟩ := mem_consumedArgs hc
+      exact ⟨le, n, hlc⟩
     · refine hun₂ j fun p hp hpj => ?_
       obtain ⟨c, hc, htr, rfl⟩ := hcpP p hp
-      obtain ⟨-, -, -, -, hpos, -⟩ := mem_consumedArgs hc
+      obtain ⟨-, -, -, hpos, -⟩ := mem_consumedArgs hc
       refine hj c.1 ?_ (by rw [← hpos]; exact hpj)
       simp only [hcpi, List.mem_filterMap]; exact ⟨c, hc, by simp [htr]⟩
     · obtain ⟨c, hc, htr, rfl⟩ := hcpiP i hi
-      obtain ⟨le', n', hlc, -, hpos, hext⟩ := mem_consumedArgs hc
+      obtain ⟨le', n', hlc, hpos, hext⟩ := mem_consumedArgs hc
       rw [hlc] at hli
       simp only [Option.some.injEq, Layout.block.injEq] at hli
       obtain ⟨rfl, rfl⟩ := hli
@@ -4423,8 +4464,8 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
         subst this
         rw [htr] at htr'; cases htr'
       rw [hun₂ _ hnc] at hb
-      have htr' := htr
-      simp only [hTr, transferable] at htr'
+      have htr' := ((Bool.and_eq_true _ _).mp htr).1
+      simp only [transferable] at htr'
       split at htr'
       · rename_i la hval
         simp only [Bool.and_eq_true, beq_iff_eq, List.any_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at htr'
@@ -4455,8 +4496,8 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
       rcases hcb j' e' hp' a hb' with ⟨c', hc', htr', hcj', q', hq', hval', hbq', -⟩ | ⟨p', hpc', hpj', hle', h1', -⟩
       · have hne' : q.1 ≠ q'.1 := by
           intro hqq
-          have hcnt := htr
-          simp only [hTr, transferable] at hcnt
+          have hcnt := ((Bool.and_eq_true _ _).mp htr).1
+          simp only [transferable] at hcnt
           rw [hcj, hval] at hcnt
           simp only [Bool.and_eq_true, beq_iff_eq] at hcnt
           have := count_ge_two hne hval (by rw [hqq]; exact hval')
@@ -4473,16 +4514,119 @@ theorem crate_call_caseO {st : St N} (hres : st.resolve = subst R C) (hresC : st
       obtain ⟨i, hi, hfi⟩ := fpWO_tuple_at s₂.mem ls₀ _ _ a hf
       by_cases hic : ∃ c ∈ cs, c.1 = i
       · obtain ⟨c, hc, rfl⟩ := hic
-        obtain ⟨le, n, hlc, hnb, hpos, hext⟩ := mem_consumedArgs hc
+        obtain ⟨le, n, hlc, hpos, hext⟩ := mem_consumedArgs hc
         have hle : ls₀[c.1] = .block le n := by
           rw [List.getElem?_eq_some_iff] at hlc; obtain ⟨_, h⟩ := hlc; exact h
         simp only [hle] at hfi
         rw [fpWO_block] at hfi
-        rcases hfi with ⟨hn, -⟩ | ⟨k, -, hk⟩
+        rcases hfi with ⟨hn, -⟩ | ⟨k, hk, hfk⟩
         · refine hn ⟨c.2.2, ?_, by rw [hext]⟩
           simp only [consumedPos, List.mem_map, Nat.add_zero]
           exact ⟨c, hc, by rw [hpos]⟩
-        · exact fpW_noBlock _ le hnb _ a hk
+        -- an element of the array (phase L.5d G6): its blocks, below the old top, avoid the owned ones
+        have hcl := consumedArgs_lt hc
+        have hhead : ∀ (ws : List L.Word), c.2.1 < ws.length →
+            ((ws.drop (posOf ls₀ c.1)).take (Layout.block le n).size).headD 0 = ws.getD c.2.1 0 := by
+          intro ws hws
+          rw [show (Layout.block le n).size = 1 from rfl, ← hpos, take_one_drop ws c.2.1 0 hws]; rfl
+        rw [hhead _ (by rw [hl₂, hlen₁]; exact hcl.2)] at hfk
+        rw [ownW_iff _ _ _ a hlenT] at ho
+        obtain ⟨j, e, hp, -, hb⟩ := ho
+        by_cases htr : Tr c = true
+        · -- transferred: elements without blocks, or a variable of the context
+          have htrT := (Bool.and_eq_true _ _).mp htr
+          have hTr1 := htrT.1
+          simp only [transferable] at hTr1
+          split at hTr1
+          · rename_i la hval
+            simp only [Bool.and_eq_true, beq_iff_eq, List.any_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hTr1
+            obtain ⟨⟨-, q, hq, hq1, hq2⟩, -⟩ := hTr1
+            obtain ⟨⟨lsq, hlsq, hql⟩, hbq⟩ := hown.2.1 q hq
+            have hnc : ∀ p ∈ cp, p.1 ≠ c.2.1 := by
+              intro p hp hpe
+              obtain ⟨c', hc', htr', rfl⟩ := hcpP p hp
+              have := consumedArgs_pos_inj hc' hc hpe
+              subst this
+              rw [htr] at htr'; cases htr'
+            have hw : ((copyArgs cp as).vals.map (pval s₂.loc)).getD c.2.1 0 = s₀.loc la := by
+              rw [hun₂ _ hnc]
+              simp only [List.getD_eq_getElem?_getD, List.getElem?_map, hval, Option.map_some, Option.getD_some, pval]
+              rw [← hq1]; exact hfr₁.2.2 _ (hctxb lsq hlsq _ hql)
+            rw [hw] at hfk
+            have hTr2 := htrT.2
+            simp only [transferOK, hlc, hval, Bool.or_eq_true] at hTr2
+            rcases hTr2 with hnb | hvar
+            · exact fpW_noBlock _ le hnb _ a hfk
+            · cases hx : args.varAt c.1 with
+              | none => simp [hx] at hvar
+              | some x =>
+                have hxl : ctx[x]? = some [la] := by simpa [hx] using hvar
+                obtain ⟨τ', v, rfl, hτ', hvf⟩ := varAt_spec args c.1 _ hx
+                obtain ⟨l', hl'c, hl'⟩ := layoutsAt_get _ (substs R C inputs) ls₀ hls₀ c.1 (subst R C τ')
+                  (by rw [substs_eq_map, List.getElem?_map, hτ']; rfl)
+                rw [hlc] at hl'c
+                cases hl'c
+                have hlv : layout st.resolve τ' = .ok (.block le n) := by rw [layout_eq R C st hres]; exact hl'
+                have hpτ' : τ'.plain := by
+                  obtain ⟨hlt, heq⟩ := List.getElem?_eq_some_iff.mp hτ'
+                  rw [← heq]; exact hpins c.1 hlt
+                obtain ⟨ls', hls', hpl', -⟩ := hownA.2.2.2 τ' v (.block le n) hvf hlv
+                rw [hxl] at hls'
+                cases hls'
+                obtain ⟨hfpw, -⟩ := hcA.fp τ' v (.block le n) hvf hlv hpτ' [la] hxl
+                have hm₀₂ : MemExt s₀.mem s₂.mem := hfr₁.1.trans hfr₂.1
+                have hwk : heapWords s₂.mem ((s₀.loc la).toNat + k * le.size) le.size =
+                    heapWords s₀.mem ((s₀.loc la).toNat + k * le.size) le.size := by
+                  rcases Nat.eq_zero_or_pos le.size with h0 | hpos'
+                  · rw [h0]; rfl
+                  · apply heapWords_ext hm₀₂
+                    have hkn : (k + 1) * le.size ≤ n * le.size := Nat.mul_le_mul_right _ hk
+                    rw [Nat.succ_mul] at hkn
+                    have hb₀ := hbq ((s₀.loc q.1).toNat + q.2 - 1) ⟨by omega, by omega⟩
+                    rw [hq1] at hb₀
+                    omega
+                rw [hwk] at hfk
+                have hel : ∀ b, fpW s₀.mem le (heapWords s₀.mem ((s₀.loc la).toNat + k * le.size) le.size) b →
+                    b < top s₀.mem := fun b hb' => hfpw.1 b (by
+                  simp only [List.map_cons, List.map_nil]; rw [fpW_block]; exact Or.inr ⟨k, hk, hb'⟩)
+                rw [fpW_extW hm₀₂ hel (fun _ h => h.elim)] at hfk
+                have hnob := hpl' hpτ' a (by
+                  simp only [List.map_cons, List.map_nil]; rw [fpWO_block]; exact Or.inr ⟨k, hk, hfk⟩)
+                rcases hcb j e hp a hb with ⟨-, -, -, -, q', hq', -, hbq', -⟩ | ⟨p, -, -, -, hp1, -⟩
+                · exact hnob ⟨q', hq', hbq'⟩
+                · have := hel a hfk; have := hfr₁.1.le_top; omega
+          · cases hTr1
+        · -- copied: an element of the argument, whose blocks avoid the blocks transferred
+          have hTc : T c.1 = false := by
+            simp only [hT, List.any_eq_false, Bool.and_eq_true, beq_iff_eq, not_and]
+            intro c' hc' he htr'
+            obtain ⟨le', n', hlc', hpos', -⟩ := mem_consumedArgs hc'
+            have := consumedArgs_pos_inj hc' hc (by rw [hpos', hpos, he])
+            subst this
+            exact htr htr'
+          obtain ⟨h1, h2, h3⟩ := hcopies₂ _ (hcpm c hc (by simpa using htr))
+          dsimp only at h1 h2 h3
+          rw [hext] at h3
+          rw [heapWords_chunks h3 k hk] at hfk
+          obtain ⟨τi, xi, hpi, hli, hri⟩ := RepEnvF_at W₀ R C hW hrep₁ hplin hls₀ c.1 hcl.1
+          rw [hle] at hri
+          rw [show ((as.vals.map (pval s₁.loc)).drop (posOf ls₀ c.1)).take (Layout.block le n).size =
+            [(as.vals.map (pval s₁.loc)).getD c.2.1 0] by
+              rw [show (Layout.block le n).size = 1 from rfl, ← hpos]
+              exact take_one_drop _ _ _ (by rw [hlen₁]; exact hcl.2)] at hri
+          have hfx := hri.2 hpi
+          have hel : ∀ b, fpW s₁.mem le (heapWords s₁.mem (((as.vals.map (pval s₁.loc)).getD c.2.1 0).toNat +
+              k * le.size) le.size) b → b < top s₁.mem := fun b hb' =>
+            hfx.1.1 b (by rw [fpW_block]; exact Or.inr ⟨k, hk, by simpa using hb'⟩)
+          rw [fpW_extW hfr₂.1 hel (fun _ h => h.elim)] at hfk
+          have hf₁ : fpW s₁.mem ls₀[c.1] (((as.vals.map (pval s₁.loc)).drop (posOf ls₀ c.1)).take ls₀[c.1].size) a := by
+            rw [hle, show (Layout.block le n).size = 1 from rfl, ← hpos,
+              take_one_drop _ _ 0 (by rw [hlen₁]; exact hcl.2), fpW_block]
+            exact Or.inr ⟨k, hk, by simpa using hfk⟩
+          have hoff := fpWsOff_at s₁.mem ls₀ _ T a c.1 hcl.1 hTc hf₁
+          rcases hcb j e hp a hb with ⟨c', hc', htr', hcj, q, hq, hval, hbq, -⟩ | ⟨p, -, -, -, hp1, -⟩
+          · exact hG₁ a ⟨q, hq, ⟨c', hc', htr', by rw [hcj]; exact hval⟩, hbq⟩ hoff
+          · have := hel a hfk; omega
       · have hic' : ∀ c ∈ cs, c.1 ≠ i := fun c hc he => hic ⟨c, hc, he⟩
         have hTi : T i = false := by
           simp only [hT, List.any_eq_false, Bool.and_eq_true, beq_iff_eq, not_and]
