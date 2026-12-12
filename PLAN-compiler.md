@@ -2794,3 +2794,39 @@ in the block of `a`, so its blocks are in the residual footprint of `a`). Alone 
 table (static count unchanged, 137 instances consuming), because the table `[identity; 8]`
 does not own its block; (b) an array `repeat`ed from an element with blocks owns its fresh
 block (the elements shared), removing those 40 copies.
+
+### L.5d G6.2 Element reads and repeated arrays (2026-12-12)
+
+**The compiler** (`CompileL.lean`). (a) A binding of an element read out of an array variable
+(`let e ← Array.index a i`, `Stmt.elemOf`) keeps the owned block of `a`: the owned locals the
+binding drops are those of the variables its value may alias (`aliasVars`: those it reads but
+`a`). (b) A `let` of an array repeated from an element (`Array.repeat n x`) owns the fresh block
+of the array whatever the element (`repeatOut`, when no other rule gives owned positions); the
+blocks of the element are shared.
+
+**Proofs** (`CompileLInPlace.lean`). Each rule is a lemma on the code of a primitive, by the
+determinism of runs (`RunsTo.det`): the lemma builds the run of the compiled code with what the
+statement theorem does not export, and compares it with the run at hand. (a) `elem_read_avoid`:
+the words of the element are those at an index of the block of `a` (`exec_loadWords`, the model
+giving the index in bounds), unchanged since the entry, so its blocks are in the residual
+footprint of `a`, which avoids every owned block (`OwnInv`); `bound_kept_alias` passes the block
+of `a` on in `bindStmt_case`; a statement bound by `letStmt` is no call (`aliasVars_not_result`).
+(b) `allocBlock_fresh`, the run of `ExprRes.allocBlock` with the memory before the allocation
+(the block at its top, at or above the top of the entry), and `repeat_owned`: the block owned,
+fresh, the blocks of the element (in each chunk, `exec_storeChunks`) below it; `letVal_case`
+takes these owned positions when the others are empty.
+
+**Dalek.** The 40 loop bodies of the `window` lookup tables store in place (the read of the
+table's element keeps the table owned), and the `from` functions transfer their tables
+`[identity; 8]`, which own their blocks: 45 copies (85), 199 allocations (239), 137 instances
+with consumed parameters (57); 289 of the 331 stores in place (42 copies at stores, 3 at calls).
+The rest: the `vecPush`es of the batch functions (compress, to-Montgomery, Pippenger,
+double-and-compress) and their scratch arrays, the batch inversions, and borrowed arrays which
+the semantics copies.
+
+**Tests.** `Tests/L.lean`: an element read then a store into the array (`elem_then_set`), in
+place; `[r; 2]` owns its block, so the updates of `nested_update2`, `use_arr2_set` and
+`elem_then_set` all store into it (their guards updated: no copy of `[r; 2]` any more).
+
+**Validation.** `Aeneas` builds (3,656 jobs), no `sorry`, the axioms unchanged; `tests/lean`
+builds (4,068 jobs); dalek: the same 1,197 of 1,582 functions, the text parses back.

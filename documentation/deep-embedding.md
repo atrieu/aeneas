@@ -571,7 +571,9 @@ variable's locals are a component of the value, `PosSub`); the other values must
 owned blocks by their *residual footprints* (`fpWO`: the footprint without the owned blocks,
 their elements kept). A borrow `(x, back) ← index_mut a i` of an array of elements without
 blocks, `a` owned and not read after, gives the setter `back` the block of `a`
-(`borrowOut`), and `let a' := back v` then stores into it (`setterInPlace`). The value of a
+(`borrowOut`), and `let a' := back v` then stores into it (`setterInPlace`). Binding an element read out of an
+array variable keeps the array owned (the element's blocks are those of the array's elements),
+and `[x; n]` owns its fresh block whatever `x` (phase L.5d G6). The value of a
 call owns the positions of its callee's summary, and a body owns the blocks of the parameters
 it consumes (below). The state of a loop owns the blocks its initial value moves out of
 variables the body does not read, when the body gives them back owned when it continues (a

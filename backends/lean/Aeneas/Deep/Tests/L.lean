@@ -345,8 +345,8 @@ def update2 {Γ : List (Ty TypeName)} (a : Var TypeName Γ Arr2) (i : Nat) (h : 
   .call (.prim .arrayUpdate) [Arr4] [.lit 2 (by decide)] [Arr2, .scalar (.u .Usize), Arr4] (.result Arr2)
     rfl rfl (.cons (.var a) (.cons (.uscalarLit .Usize i h) (.cons (.var x) .nil)))
 
-/-- Two updates of an array of arrays: the first a copy (the block of `[r; 2]` is not owned),
-the second in place (the copy owns its block) -/
+/-- Two updates of an array of arrays, both in place: `[r; 2]` owns its fresh block, its elements
+shared (phase L.5d G6) -/
 def nested_update2.deep : Deep [U32W] (.result Arr2) :=
   .let_ (repeat4 .zero) .var
     -- r=0, x=1
@@ -457,9 +457,9 @@ def runO (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word �
 -- the array before the update is read after it: a copy
 #guard runO "update_keep" [5] == some ([0, 4], [5, 5, 5, 5, 5, 5, 5, 5])
 #guard runO "alias_update" [5] == some ([4, 0], [5, 5, 5, 5, 5, 5, 5, 5])
--- an array of arrays (phase L.5d G3.2): `r` at 0, `[r; 2]` at 4, `s` at 6; the first update
--- copies `[r; 2]` to 10 (`[6, 0]`), the second stores into the copy in place (`[6, 6]`)
-#guard runO "nested_update2" [5] == some ([10], [5, 5, 5, 5, 0, 0, 5, 5, 5, 5, 6, 6])
+-- an array of arrays: `r` at 0, `[r; 2]` at 4, `s` at 6; `[r; 2]` owns its block (phase L.5d
+-- G6), both updates store into it in place (`[6, 6]`)
+#guard runO "nested_update2" [5] == some ([4], [5, 5, 5, 5, 6, 6, 5, 5, 5, 5])
 -- a rename moves the owned block: the update stores into it
 #guard runO "move_update" [5] == some ([0], [7, 5, 5, 5])
 -- both branches store into the block of `a`, and so does the update after them
@@ -618,7 +618,7 @@ array when it is a variable dead after the call, and otherwise copies the block 
 def arr2_set.deep : Deep [Arr2, Arr4] (.result Arr2) := update2 .zero 1 (by decide) (.succ .zero)
 
 /-- `let r = [x; 4]; let a = [r; 2]; let s = [x; 4]; let b = a.update(0, s); arr2_set(b, s)`:
-the copy `b` owns its block, transferred -/
+`b` (stored in place into `[r; 2]`, which owns its block) owns it, transferred -/
 def use_arr2_set.deep : Deep [U32W] (.result Arr2) :=
   .let_ (repeat4 .zero) .var
     (.let_ (repeat2 .zero) .var
@@ -653,11 +653,42 @@ def runG6 (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word 
 #guard crateG6.failures.isEmpty
 -- the array of arrays consumed, its result owning the block (two words)
 #guard (crateG6.summaries.lookup "arr2_set").map (fun s => (s.consumed, s.owned)) == some ([0], [(0, 2)])
--- `r` at 0, `a` at 4 (its elements `r`), `s` at 6, the copy `b` at 10 (`[s, r]`): the store in
--- place puts `s` in `b`
-#guard runG6 "use_arr2_set" [5] == some ([10], [5, 5, 5, 5, 0, 0, 5, 5, 5, 5, 6, 6])
--- `b` read after the call: its two words copied at 12, the store into the copy
-#guard runG6 "use_arr2_set_live" [5] == some ([12, 10], [5, 5, 5, 5, 0, 0, 5, 5, 5, 5, 6, 0, 6, 6])
+-- `r` at 0, `a` at 4 (its elements `r`), `s` at 6; `b` is `a` (`[s, r]`): the store in place
+-- puts `s` in `b`
+#guard runG6 "use_arr2_set" [5] == some ([4], [5, 5, 5, 5, 6, 6, 5, 5, 5, 5])
+-- `b` read after the call: its two words copied at 10, the store into the copy
+#guard runG6 "use_arr2_set_live" [5] == some ([10, 4], [5, 5, 5, 5, 6, 0, 5, 5, 5, 5, 6, 6])
+
+/-! ## Element reads (phase L.5d G6)
+
+Binding an element read out of an array variable keeps the array's block owned: the
+element's blocks are those of the array's elements. -/
+
+/-- `a[i]` on an array of arrays -/
+def index2 {Γ : List (Ty TypeName)} (a : Var TypeName Γ Arr2) (i : Nat) (h : i ≤ Std.UScalar.cMax .Usize) :
+    Deep Γ (.result Arr4) :=
+  .call (.prim .arrayIndex) [Arr4] [.lit 2 (by decide)] [Arr2, .scalar (.u .Usize)] (.result Arr4) rfl rfl
+    (.cons (.var a) (.cons (.uscalarLit .Usize i h) .nil))
+
+/-- `let b = a.update(0, s); let e = b[0]; b.update(1, e)`: `b` owns its block, the read of `e`
+keeps it, the second update is in place -/
+def elem_then_set.deep : Deep [U32W] (.result Arr2) :=
+  .let_ (repeat4 .zero) .var
+    (.let_ (repeat2 .zero) .var
+      (.let_ (repeat4 (.succ (.succ .zero))) .var
+        -- s=0, a=1, r=2, x=3
+        (.bind (update2 (.succ .zero) 0 (by decide) .zero) .var
+          -- b=0, s=1, a=2, r=3, x=4
+          (.bind (index2 .zero 0 (by decide)) .var
+            -- e=0, b=1, ...
+            (update2 (.succ .zero) 1 (by decide) .zero)))))
+
+-- `r` at 0, `a` (then `b`) at 4, `s` at 6: `b[1] = s` in place, no copy
+#guard (match compileTo "elem_then_set" elem_then_set.deep with
+  | some f => (match _root_.L.run [f, ("__alloc", allocFn)] 100000 "elem_then_set" [5] (arena []) with
+    | .ok (r, m) => some (r, (m.words (_root_.L.TieredArray.t0 HEAP)).toList.take (m.glob TOP).toNat)
+    | .error _ => none)
+  | none => none) == some ([4], [5, 5, 5, 5, 6, 6, 5, 5, 5, 5])
 
 /-! ## The signature tables of the driver
 

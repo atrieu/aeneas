@@ -1172,6 +1172,23 @@ def Own.bound (vs : List (List Nat)) (lα : Layout) (ls : List Nat) (out : Out) 
       (ls[p.1]?).bind fun l => if vs.any (·.contains l) then some (l, p.2) else none
     else none
 
+/-- The variable whose element a statement reads (phase L.5d G6): `Array.index a i` on a
+variable `a` which the index does not read; the element's blocks are those of `a`'s
+elements, so that the binding of the element keeps `a`'s block owned -/
+def _root_.Aeneas.Deep.IR.Stmt.elemOf {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → Option Nat
+  | .call (.prim .arrayIndex) _ _ _ _ _ _ args =>
+    match args with
+    | .cons (.var a) rest => if rest.fvs.contains a.toNat then none else some a.toNat
+    | _ => none
+  | _ => none
+
+/-- The variables a bound statement may alias in its value: those it reads but the array of
+an element read -/
+def aliasVars {Γ : List (Ty N)} {τ : Ty N} (s : Stmt N F G σ Γ τ) : List Nat :=
+  match s.elemOf with
+  | some a => s.fvs.filter (· != a)
+  | none => s.fvs
+
 /-- The owned blocks of the continuation of a binding -/
 def bindOwn (own : Own) (ctx : Ctx) (live fvs : List Nat) (vs : List (List Nat)) (lα : Layout) (ls : List Nat)
     (out : Out) : Own :=
@@ -1241,6 +1258,14 @@ def iterOut (step : Out → E Out) : Out → Nat → E Out
     let o' ← step o
     if o'.length == o.length then pure o else iterOut step o' n
 
+/-- The owned positions of an array repeated from an element (phase L.5d G6): its fresh block,
+whatever the element (whose blocks are shared) -/
+def repeatOut {Γ : List (Ty N)} {τ : Ty N} (resolve : Ty N → Ty N) : IExpr N F G σ Γ τ → Out
+  | .call (.prim .arrayRepeat) _ _ _ τ' _ _ _ => match layout resolve τ' with
+    | .ok (.block le n) => [(0, n * le.size)]
+    | _ => []
+  | _ => []
+
 /-- The owned positions of the value of either of two statements -/
 def outMerge (o₁ o₂ : Out) : Out :=
   o₁.filterMap fun p => (o₂.find? (·.1 == p.1)).map fun q => (p.1, min p.2 q.2)
@@ -1300,7 +1325,8 @@ def letValue {Γ : List (Ty N)} {α : Ty N} (st : St N) (own : Own) (ctx : Ctx) 
   | some (ev, ext) => do pure (← ev, [(0, ext)])
   | none => do
     let v ← expr st ctx e
-    pure (v, valOut st.resolve own e v.vals)
+    let o := valOut st.resolve own e v.vals
+    pure (v, if o.isEmpty then repeatOut st.resolve e else o)
 
 /-- The owned positions of the value of a call: a fresh block (a store by copy), or the
 owned positions of the summary of the callee (phase L.5d G4) -/
@@ -1399,7 +1425,7 @@ mutual
       let (ss, st, out) ← stmt st ctx (own.unread ctx live) (.locals ls) s
       let out := if out.isEmpty && flatVars Γ s.fvs then freshOut lα else out
       let vs ← bindPat st.resolve p ls
-      let (sk, st, out) ← stmt st (vs ++ ctx) (bindOwn own ctx live s.fvs vs lα ls out) d k
+      let (sk, st, out) ← stmt st (vs ++ ctx) (bindOwn own ctx live (aliasVars s) vs lα ls out) d k
       pure (ss ++ sk, st, out)
     | .call f targs cargs inputs τ _ _ args =>
       match inPlaceArgs st.resolve own ctx f τ args with

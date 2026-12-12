@@ -116,10 +116,10 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   copy the others) and the positions of its result it owns. The state of a loop owns the
   blocks moved into it across the iterations (G5), each iteration passing them to the body.
   A summary may consume arrays of any element (G6: the block of the array owned, those of the
-  elements shared). On dalek, 85 copies (3 at calls; no loop state copied per iteration), 485
-  allocations down to 239. Most of the other copies are in the loop bodies building the
-  `window` lookup tables, which read an element of the table before storing into it, and the
-  24 `vecPush`es.
+  elements shared); reading an element keeps the array owned, and `[x; n]` owns its block
+  whatever `x`. On dalek, 289 of the 331 stores in place, 45 copies (3 at calls; no loop state
+  copied per iteration), 485 allocations down to 199; most of the other copies are the
+  `vecPush`es of the batch functions.
 
 ## What the C looks like
 
