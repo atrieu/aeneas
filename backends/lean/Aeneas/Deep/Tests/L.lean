@@ -50,6 +50,8 @@ def fns : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "mul2_add1" mul2_add1.deep,
   compileTo "use_mul2_add1" use_mul2_add1.deep,
   compileTo "i32_id" i32_id.deep,
+  compileTo "is_even" is_even.deep,
+  compileTo "is_odd" is_odd.deep,
   compileTo "sum_loop_body" sum_loop.body.deep,
   compileTo "sum_loop" sum_loop.deep,
   compileTo "sum" sum.deep,
@@ -77,6 +79,10 @@ def runL (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word) 
 #guard runL "mul2_add1" [2147483648] == some [1]
 #guard runL "use_mul2_add1" [3, 4] == some [11]
 #guard runL "i32_id" [2] == some [2]
+-- mutual recursion: the functions call each other
+#guard runL "is_even" [4] == some [1]
+#guard runL "is_odd" [4] == some [0]
+#guard runL "is_odd" [7] == some [1]
 #guard runL "sum" [4] == some [12]
 #guard runL "sum" [0] == some [0]
 -- a pair is two words
@@ -102,6 +108,8 @@ def fnsA : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "range_next" range_next.deep,
   compileTo "range_rev" range_rev.deep,
   compileTo "rev_next" rev_next.deep,
+  compileTo "range_step_by" range_step_by.deep,
+  compileTo "step_by_next" step_by_next.deep,
   compileTo "cmp_i8" cmp_i8.deep,
   compileTo "slice_iter" slice_iter.deep,
   compileTo "slice_into_iter" slice_into_iter.deep,
@@ -145,6 +153,15 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 #guard runA "range_rev" [2, 5] [] == some ([2, 5], [])
 #guard runA "rev_next" [2, 5] [] == some ([1, 4, 2, 4], [])
 #guard runA "rev_next" [5, 5] [] == some ([0, 0, 5, 5], [])
+-- `step_by`: the range and the step; `next` moves the start past the step, at most to the end
+-- (on a zero step, past the element only; `start + step` may not fit a word)
+#guard runA "range_step_by" [2, 10, 3] [] == some ([2, 10, 3], [])
+#guard runA "step_by_next" [2, 10, 3] [] == some ([1, 2, 5, 10, 3], [])
+#guard runA "step_by_next" [8, 10, 3] [] == some ([1, 8, 10, 10, 3], [])
+#guard runA "step_by_next" [10, 10, 3] [] == some ([0, 0, 10, 10, 3], [])
+#guard runA "step_by_next" [2, 10, 0] [] == some ([1, 2, 3, 10, 0], [])
+#guard runA "step_by_next" [2 ^ 64 - 3, 2 ^ 64 - 1, 2 ^ 64 - 1] [] ==
+  some ([1, 2 ^ 64 - 3, 2 ^ 64 - 1, 2 ^ 64 - 1, 2 ^ 64 - 1], [])
 -- `Ordering`: `lt`, `eq`, `gt` are `0`, `1`, `2`; the `i8` are sign-extended
 #guard runA "cmp_i8" [1, 2] [] == some ([0], [])
 #guard runA "cmp_i8" [2, 2] [] == some ([1], [])
@@ -768,7 +785,7 @@ run_meta do
     checks := checks.push (← mkAppM ``Ty.beq #[t₁, t₂])
   let all ← checks.foldlM (fun acc b => mkAppM ``and #[acc, b]) (mkConst ``true)
   let ok ← unsafe evalExpr' Bool ``Bool all (safety := .unsafe)
-  unless ok && checks.size == 2 * fi.ctors.length + gi.ctors.length && fi.ctors.length == 10 do
+  unless ok && checks.size == 2 * fi.ctors.length + gi.ctors.length && fi.ctors.length == 12 do
     throwError "the signature tables differ from the instances"
 
 end Aeneas.Deep.Tests.L

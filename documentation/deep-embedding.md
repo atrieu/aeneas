@@ -499,8 +499,10 @@ fact about the model, checked on the Lean side.
 ### The L printer (the con-agua pilot)
 
 `#deep_l "file.l" crate` compiles a fragment of the IR (scalars, booleans, tuples,
-ADTs, arrays, slices, vectors, the borrows of their elements, the range and slice
-iterators, loops, calls, generic instances) to L, the language of
+ADTs, arrays, slices, vectors, the borrows of their elements, the range iterators (with
+`rev` and `step_by`: `next` moves the start past the step, at most to the end, computed
+without overflow) and the slice iterators, loops, calls, generic instances) to L, the
+language of
 con-agua (https://github.com/leanprover/con-agua), with `Aeneas/Deep/CompileL.lean`, a
 pure compiler to the syntax of L which is the object of the correctness theorem of phase L
 (`PLAN-compiler.md`, §7d), and writes the program in the text format con-agua's `e2e-l`
@@ -666,8 +668,12 @@ in `Inst.recOK`; `crate_correct_rec` admits such instances in the order of the c
 concrete function the hypotheses are discharged uniformly (`Tests/LRec.lean`, `i32_id`):
 the callees by `simp` (a call to another function reads the same under the override,
 `callImplR_override_ne`), and each step of the induction by `deep_rfl`, the term read under
-the approximant against the functional in the motive, never restated. Mutual recursion and
-`step_by` are later phases.
+the approximant against the functional in the motive, never restated. A group of mutually
+recursive instances is correct the same way, the approximants of all its functions read at
+once (`FunNames.overrideBy`, `group_correct`, the hypotheses in `GroupOK`): the fixpoint
+induction of a `mutual` block has a step per function assuming only the functions it calls,
+the others read as an approximant which never returns, whose postcondition holds vacuously
+(`Tests/LRec.lean`, `is_even` and `is_odd`).
 
 ## Performance
 

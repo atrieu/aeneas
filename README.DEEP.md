@@ -42,8 +42,8 @@
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
    an arena (a bump allocator, value semantics by copying). The proofs
    (`CompileL{Correct,Scalars,Limbs,Run,Prim,Foot,Expr,Ops,Stmt,InPlace,Div,Crate,Rec}.lean`, `IRFree.lean`, ≈ 21,000 lines, no
-   `sorry`) give `fn_correct` and `crate_correct`, and `crate_correct_rec` with self-recursive
-   instances (by fixpoint induction, `rec_inst_correct`): for a crate compiled to `prog`, if
+   `sorry`) give `fn_correct` and `crate_correct`, and `crate_correct_rec` with recursive
+   instances (by fixpoint induction, `rec_inst_correct`, `group_correct`): for a crate compiled to `prog`, if
    `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
    some fuel runs the L function `f` on words representing `args` to words representing
    `v`, the memory only extended (nothing below the arena's old top written). Composed with con-agua's own theorem, this reaches the x64 code; what stays
@@ -99,16 +99,16 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   `__urem64`, binary long division, proved: `DivIn.divOK`; the signed divisions on the
   magnitudes), arrays,
   slices and vectors in the arena (index, update, push, length, repeat, literals,
-  `to_slice`/`from_slice`, the borrows of `index_mut`), the `usize` range iterators and the
-  slice iterators, 128-bit scalars as two words (generic `n`-limb arithmetic). Not yet:
-  `step_by`, mutual recursion (compiled, outside the theorem; a self-recursive instance is in
-  it, `Tests/LRec.lean` proves `i32_id` end to end), 128-bit division and shifts by a
-  variable amount. The modinv example compiles 6/6 functions
+  `to_slice`/`from_slice`, the borrows of `index_mut`), the `usize` range iterators (with
+  `rev` and `step_by`) and the slice iterators, 128-bit scalars as two words (generic
+  `n`-limb arithmetic), recursive functions, alone or in mutually recursive groups (in the
+  theorem by fixpoint induction: `Tests/LRec.lean` proves `i32_id`, and `is_even`/`is_odd`,
+  end to end). Not yet: 128-bit division and shifts by a variable amount. The modinv example compiles 6/6 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
   `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
-  Dalek: 1,197/1,582 instances, including the field and scalar multiplications of the
+  Dalek: 1,207/1,582 instances, including the field and scalar multiplications of the
   64-bit backend; of the others, 275 do not compile to the IR, 85 use the opaque
-  `subtle::Choice`, 10 `step_by`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the
+  `subtle::Choice`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
   The stores in place are done and proved (phases L.5c, L.5d G3 to G6):
   `Array.update` on an array (of any element) the function owns (a fresh array, a copy, the

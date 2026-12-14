@@ -67,6 +67,8 @@ inductive FunName where
   | pair_swap
   | arr_mk
   | arr2_set
+  | is_even
+  | is_odd
   deriving DecidableEq, Repr
 
 instance : FunNames FunName TypeName where
@@ -91,6 +93,8 @@ instance : FunNames FunName TypeName where
     | .arr2_set =>
       ⟨⟨[.array (.array U32T (.lit 4 (by decide))) (.lit 2 (by decide)), .array U32T (.lit 4 (by decide))],
         .result (.array (.array U32T (.lit 4 (by decide))) (.lit 2 (by decide)))⟩, fun _ => arr2_set⟩
+    | .is_even => ⟨⟨[U32T], .result .bool⟩, fun _ => is_even⟩
+    | .is_odd => ⟨⟨[U32T], .result .bool⟩, fun _ => is_odd⟩
 
 inductive GlobalName where
   deriving Repr
@@ -156,6 +160,26 @@ def i32_id.deep : DeepExpr ⟨[], []⟩ [I32T] (.result I32T) :=
 theorem i32_id.deep_eq (i : Std.I32) :
     i32_id i = i32_id.deep.denote (i ::ₑ .nil) := by
   unfold i32_id; deep_rfl
+
+/-! Mutual recursion -/
+
+def is_even.deep : DeepExpr ⟨[], []⟩ [U32T] (.result .bool) :=
+  .ite (.eq (.var .zero) (.uscalarLit .U32 0 (by decide)))
+    (.ok (.boolLit true))
+    (.bind (.scalarBinop .sub (.u .U32) (.var .zero) (.uscalarLit .U32 1 (by decide))) .var
+      (.call (.crate FunName.is_odd) [] [] [U32T] (.result .bool) rfl rfl (.cons (.var .zero) .nil)))
+
+def is_odd.deep : DeepExpr ⟨[], []⟩ [U32T] (.result .bool) :=
+  .ite (.eq (.var .zero) (.uscalarLit .U32 0 (by decide)))
+    (.ok (.boolLit false))
+    (.bind (.scalarBinop .sub (.u .U32) (.var .zero) (.uscalarLit .U32 1 (by decide))) .var
+      (.call (.crate FunName.is_even) [] [] [U32T] (.result .bool) rfl rfl (.cons (.var .zero) .nil)))
+
+theorem is_even.deep_eq (n : Std.U32) : is_even n = is_even.deep.denote (n ::ₑ .nil) := by
+  unfold is_even; deep_rfl
+
+theorem is_odd.deep_eq (n : Std.U32) : is_odd n = is_odd.deep.denote (n ::ₑ .nil) := by
+  unfold is_odd; deep_rfl
 
 /-! ## Matches, constructors and calls of the closed world, at type arguments -/
 

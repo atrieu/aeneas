@@ -2949,3 +2949,67 @@ assumes `DivIn` instead of `DivOK`.
 **Validation.** `Aeneas` builds, no `sorry`; `DivIn.divOK` and `DivIn.append` depend on the
 standard axioms only, the axioms of the recursion theorems are unchanged; `tests/lean` builds;
 dalek builds and its L output is unchanged.
+
+### L.5 `step_by` on ranges (2026-12-12)
+
+**The compiler** (`CompileL.lean`). `(a..b).step_by(k)` on `usize` (`rangeStepByUsize`) is
+the words of the range and the step (the model fails on a zero step); `next`
+(`stepByRangeNextUsize`) tests the bounds, then yields the tag, the element, the new start,
+the end and the step through fresh locals, as `next` on a range. The new start of the model
+is `min(s + 1 + (k - 1), e)` (`next` on the range, then `skipN` of `k - 1` elements, none on
+a zero step); it is computed without overflow as `(s + 1) + min(k - [0 < k], e - (s + 1))`,
+the minimum branch-free (`minE`: `b ^ ((a ^ b) & -(a < b))`, `stepStart`).
+
+**Proofs** (no `bv_decide`). `CompileLPrim.lean`: `skipN_range` (skipping `n` elements of a
+range moves its start by `n`, at most to the end, by induction), `stepBy_next_ok` (the
+returning runs of `next`), `step_by_ok`, `Rep_stepBy_range_usize` (three words), `minW_eq`
+(the branch-free minimum, by the `UInt64` bitwise lemmas), `pval_stepStart`.
+`CompileLStmt.lean`: the cases `rangeStepByUsize` and `stepByRangeNextUsize` of `prim_case`,
+as `rangeRevUsize` and `rangeNextUsize`.
+
+**Validation.** `Tests/L.lean`: `range_step_by` and `step_by_next` compile and run (a zero
+step, the start reaching the end, `s + k` overflowing a word). `Aeneas` builds, no `sorry`,
+the axioms of the crate theorems unchanged; `tests/lean` builds. Dalek: 1,207/1,582 (the 10
+`mul_base` functions of the basepoint tables; their loop bodies stay out, at an external
+call), the 1,200 functions compiled before unchanged byte for byte.
+
+**Next.** The opaque `subtle::Choice` (85 functions): Charon gives it as opaque (its layout,
+not its field), and dalek defines it by hand as `Std.U8` (a single-field tuple struct, which
+Aeneas translates to an alias of the field). Given the shape `struct Choice(u8)` (one variant,
+one `u8` field, the eliminator applying the alternative to the value itself), the compiler
+and its proofs need no change; where the shape comes from is open (a printer option, the
+translation of the type by Charon, or the user's definition read at elaboration time).
+
+### L.5 Recursion: mutually recursive groups (2026-12-12)
+
+**Proofs** (`CompileLRec.lean`). `FunNames.overrideBy inst grp g`: the implementations of the
+functions of a group `grp` replaced by approximants `g`, the signatures kept (so the terms read
+the same, as for `override`); `impl_overrideBy_out`, `callImplR_overrideBy_out`,
+`callImpl_overrideBy_out` (a function outside the group is the same). `RecMember`: an
+instance, its function and the arguments of the calls to it within the group, its models
+(`model`, `modelBy` under the approximants). `GroupOK`: the hypotheses of `Inst.recOK` for all
+the members at once (the callees under every approximants whose calls within the group are
+correct; fixpoint induction at the group, the property indexed by the member; the
+denotation theorems). `group_correct`: by fixpoint induction on "each result has a run, at
+the layouts of the member" (stated for every layout, so no choice of layouts per member), each
+step `fn_correct` of a member under the override of the whole group. `crate_correct_rec`
+gains a third justification: the instance belongs to a group satisfying `GroupOK`.
+
+**Test.** The test crate gains `is_even` and `is_odd` (a `mutual` block of `partial_fixpoint`,
+their deep terms and denotation theorems; `Tests/L.lean` runs them). `Tests/LRec.lean`:
+`parity_correct`, both functions correct in any program holding them. The fixpoint
+induction of a `mutual` block has one motive per function and a step per function assuming
+only the functions its body calls: the group step is applied with the other function read as
+an approximant which never returns (`.fail`), whose postcondition holds vacuously
+(`parityImpl`); each step is closed by `deep_rfl`.
+
+**Validation.** `Aeneas` builds, no `sorry`; the axioms of `group_correct`, `parity_correct`
+and `crate_correct_rec` are those of `crate_correct`; `tests/lean` builds; dalek builds, its L
+output unchanged (1,207/1,582).
+
+**L.5 is complete**: in-place stores (L.5a to L.5d G6), recursion (self and mutual), 128-bit
+scalars (L.4d), signed division, the division routines proved, `step_by`. Left on dalek's L
+side: `subtle::Choice` (85, deferred: where its shape comes from), `RangeInclusive`,
+`core::result::Result` and `slice::IterMut` (9, opaque to the printer), closures as
+parameters (6).
+

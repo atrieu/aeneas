@@ -679,6 +679,109 @@ theorem rev_next_ok (r : core.iter.adapters.rev.Rev (core.ops.range.Range Usize)
     obtain ⟨rfl, rfl⟩ := h
     exact Or.inr ⟨by simpa using hlt, rfl, rfl⟩
 
+/-- Skipping `n` elements of a range of `usize`: the start moves by `n`, at most to the end -/
+theorem skipN_range (n : Nat) : ∀ (r r' : core.ops.range.Range Usize), r.start.val ≤ r.end.val →
+    core.iter.adapters.step_by.skipN (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize) r n = .ok r' →
+    r'.start.val = min (r.start.val + n) r.end.val ∧ r'.end = r.end := by
+  induction n with
+  | zero =>
+    intro r r' hle h
+    simp only [core.iter.adapters.step_by.skipN, Result.ok.injEq] at h
+    subst h; exact ⟨by omega, rfl⟩
+  | succ n ih =>
+    intro r r' hle h
+    simp only [core.iter.adapters.step_by.skipN] at h
+    obtain ⟨⟨o, r₁⟩, hnx, hk⟩ := bind_ok_inv h
+    rcases range_next_ok r o r₁ hnx with ⟨hlt, rfl, hs, he⟩ | ⟨hlt, rfl, rfl⟩
+    · obtain ⟨h1, h2⟩ := ih r₁ r' (by rw [hs, he]; omega) hk
+      rw [h1, h2, hs, he]; exact ⟨by omega, rfl⟩
+    · obtain rfl : r₁ = r' := by simpa [uncurry] using hk
+      exact ⟨by omega, rfl⟩
+
+
+/-- `StepBy<Range>::next` on `usize`: the start, then the start moved past the step, at most
+to the end, when the range is not empty -/
+theorem stepBy_next_ok (x : core.iter.adapters.step_by.StepBy (core.ops.range.Range Usize)) (o : Option Usize)
+    (x' : core.iter.adapters.step_by.StepBy (core.ops.range.Range Usize))
+    (h : core.iter.adapters.step_by.IteratorStepBy.next
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize) x = .ok (o, x')) :
+    (x.iter.start.val < x.iter.end.val ∧ o = some x.iter.start ∧
+      x'.iter.start.val = min (x.iter.start.val + 1 + (x.step_by.val - 1)) x.iter.end.val ∧
+      x'.iter.end = x.iter.end ∧ x'.step_by = x.step_by) ∨
+    (¬ x.iter.start.val < x.iter.end.val ∧ o = none ∧ x' = x) := by
+  unfold core.iter.adapters.step_by.IteratorStepBy.next at h
+  obtain ⟨⟨o₁, r₁⟩, hnx, hk⟩ := bind_ok_inv h
+  rcases range_next_ok x.iter o₁ r₁ hnx with ⟨hlt, rfl, hs, he⟩ | ⟨hlt, rfl, rfl⟩
+  · simp only [uncurry] at hk
+    obtain ⟨r₂, hskip, hk⟩ := bind_ok_inv hk
+    simp only [Result.ok.injEq, Prod.mk.injEq] at hk
+    obtain ⟨rfl, rfl⟩ := hk
+    obtain ⟨h1, h2⟩ := skipN_range _ r₁ r₂ (by rw [hs, he]; omega) hskip
+    refine Or.inl ⟨hlt, rfl, ?_, ?_, rfl⟩
+    · rw [h1, hs, he]
+    · rw [h2, he]
+  · simp only [uncurry, Result.ok.injEq, Prod.mk.injEq] at hk
+    obtain ⟨rfl, rfl⟩ := hk
+    exact Or.inr ⟨hlt, rfl, rfl⟩
+/-- `step_by` on a range of `usize`: the range and the step (the zero step fails) -/
+theorem step_by_ok (r : core.ops.range.Range Usize) (k : Usize)
+    (x : core.iter.adapters.step_by.StepBy (core.ops.range.Range Usize))
+    (h : core.iter.traits.iterator.Iterator.step_by.trait_default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize) r k = .ok x) : x = ⟨r, k⟩ := by
+  unfold core.iter.traits.iterator.Iterator.step_by.trait_default core.iter.traits.iterator.Iterator.step_by.default at h
+  split at h
+  · simp at h
+  · simpa using h.symm
+
+/-- The branch-free minimum of two words (`minE`) -/
+theorem minW_eq (a b : L.Word) :
+    b ^^^ ((a ^^^ b) &&& (UInt64.ofNat 0 - L.Cmp.evalW .ult a b)) = if a < b then a else b := by
+  simp only [L.Cmp.evalW, L.Cmp.eval, decide_eq_true_eq]
+  split
+  · rw [show UInt64.ofNat 0 - 1 = -1 from rfl, UInt64.and_neg_one, ← UInt64.xor_assoc, UInt64.xor_comm b a,
+      UInt64.xor_assoc, UInt64.xor_self, UInt64.xor_zero]
+  · rw [show UInt64.ofNat 0 - 0 = 0 from rfl, UInt64.and_zero, UInt64.xor_zero]
+
+/-- The value of `stepStart`: the start of the model, past the element and the `k - 1`
+skipped, at most the end -/
+theorem pval_stepStart (loc : L.Locals) (s e k : L.Expr) (h : (pval loc s).toNat < (pval loc e).toNat) :
+    pval loc (stepStart s e k) =
+      UInt64.ofNat (min ((pval loc s).toNat + 1 + ((pval loc k).toNat - 1)) (pval loc e).toNat) := by
+  simp only [stepStart, minE, pval, L.BinOp.eval, word]
+  generalize pval loc s = S at *
+  generalize pval loc e = E at *
+  generalize pval loc k = K
+  rw [minW_eq]
+  have hE := E.toNat_lt
+  have h1 : (UInt64.ofNat 1).toNat = 1 := rfl
+  have hS1 : (S + UInt64.ofNat 1).toNat = S.toNat + 1 := by
+    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
+  have hD : (K - L.Cmp.evalW .ult (UInt64.ofNat 0) K).toNat = K.toNat - 1 := by
+    simp only [L.Cmp.evalW, L.Cmp.eval, decide_eq_true_eq]
+    split
+    · rename_i hk
+      rw [UInt64.lt_iff_toNat_lt] at hk
+      rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; simp at hk ⊢; omega)]
+      rfl
+    · rename_i hk
+      rw [UInt64.lt_iff_toNat_lt] at hk
+      have : K.toNat = 0 := by simpa using hk
+      rw [show (K - 0) = K from UInt64.sub_zero K, this]
+  have hR : (E - (S + UInt64.ofNat 1)).toNat = E.toNat - (S.toNat + 1) := by
+    rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le, hS1]; omega), hS1]
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_ofNat_of_lt' (by simp only [UInt64.size]; omega)]
+  split
+  · rename_i hlt
+    rw [UInt64.lt_iff_toNat_lt, hD, hR] at hlt
+    rw [UInt64.toNat_add, hS1, hD, Nat.mod_eq_of_lt (by omega)]
+    omega
+  · rename_i hlt
+    rw [UInt64.lt_iff_toNat_lt, hD, hR] at hlt
+    rw [UInt64.toNat_add, hS1, hR, Nat.mod_eq_of_lt (by omega)]
+    omega
+
+
 omit [Repr N] [DecidableEq N] in
 /-- Alternatives computed by a function of the variant and its fields -/
 def Alts.ofFun (ρ : TyEnv) {τ : Type} : (vs : List (List (Ty N))) →
@@ -850,6 +953,65 @@ theorem Rep_rev_range_usize (W : WEnv N) (m : L.Mem) (r : core.iter.adapters.rev
     refine Eq.mpr (RepFields_cons (N := N) _ m _ (.adt false [[.word, .word]]) [] (.var 0) [] _ _)
       ⟨[UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val], [], (hfield _ _).mpr rfl, ?_, rfl⟩
     rw [RepFields_nil]
+
+include hplat in
+/-- A `StepBy<Range<usize>>`: the bounds of the range, then the step -/
+theorem Rep_stepBy_range_usize (W : WEnv N) (m : L.Mem)
+    (r : core.iter.adapters.step_by.StepBy (core.ops.range.Range Usize)) (ws : List L.Word) :
+    Rep W m (.adt false [[.adt false [[.word, .word]], .word]])
+      (.adt (.builtin .stepBy) [.adt (.builtin .range) [.scalar (.u .Usize)] []] []) r ws ↔
+      ws = [UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val, UInt64.ofNat r.step_by.val] := by
+  have hv0 : 0 < (TypeRef.variants (N := N) (.builtin .stepBy)).length := by show 0 < 1; decide
+  have hcan : Canon (N := N) (.builtin .stepBy)
+      (Ty.argEnv (N := N) W.env [.adt (.builtin .range) [.scalar (.u .Usize)] []] []) r 0 hv0
+      (HList.cons r.iter (HList.cons r.step_by HList.nil)) := by
+    have h := Canon_ctor (N := N) (.builtin .stepBy) 0
+      (Ty.argEnv (N := N) W.env [.adt (.builtin .range) [.scalar (.u .Usize)] []] []) hv0
+      (HList.cons r.iter (HList.cons r.step_by HList.nil))
+    have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .stepBy) (v := 0)
+        (Ty.argEnv (N := N) W.env [.adt (.builtin .range) [.scalar (.u .Usize)] []] []))
+        (HList.cons r.iter (HList.cons r.step_by HList.nil)) = r := rfl
+    rw [e] at h
+    exact h
+  have hvs : sizeOf (Layout.adt false [[Layout.word, Layout.word]]) <
+      sizeOf [[Layout.adt false [[Layout.word, Layout.word]], Layout.word]] := by decide
+  have hfield : ∀ (y : core.ops.range.Range Usize) (w : List L.Word),
+      Rep (W.inst [.adt (.builtin .range) [.scalar (.u .Usize)] []] [] (fun l' t m' y ws' =>
+        if _ : sizeOf l' < sizeOf [[Layout.adt false [[Layout.word, Layout.word]], Layout.word]] then Rep W m' l' t y ws'
+        else False)) m (.adt false [[.word, .word]]) (.var 0) y w ↔
+        w = [UInt64.ofNat y.start.val, UInt64.ofNat y.end.val] := by
+    intro y w
+    rw [Rep_var]
+    show (if _ : sizeOf (Layout.adt false [[Layout.word, Layout.word]]) <
+      sizeOf [[Layout.adt false [[Layout.word, Layout.word]], Layout.word]] then
+        Rep W m (.adt false [[.word, .word]]) (.adt (.builtin .range) [.scalar (.u .Usize)] []) y w else False) ↔ _
+    rw [dite_eq_left hvs, Rep_range_usize hplat]
+  rw [Rep_adt]
+  constructor
+  · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+    obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+    obtain rfl := eq_of_heq hfs
+    obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m wf (.adt false [[.word, .word]]) [.word]
+      (.var 0) [.scalar (.u .Usize)] _ _) hf
+    obtain ⟨w₃, w₄, h₃, h₄, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m w₂ .word [] (.scalar (.u .Usize)) [] _ _) h₂
+    rw [RepFields_nil] at h₄
+    subst h₄
+    rw [hfield] at h₁
+    rw [Rep_scalar] at h₃
+    subst h₁ h₃
+    simp [zeros, scalarWord_usize hplat]
+  · intro h
+    subst h
+    refine ⟨0, hv0, _, [UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val, UInt64.ofNat r.step_by.val],
+      hcan, ?_, by simp [zeros]⟩
+    refine Eq.mpr (RepFields_cons (N := N) _ m _ (.adt false [[.word, .word]]) [.word] (.var 0)
+      [.scalar (.u .Usize)] _ _)
+      ⟨[UInt64.ofNat r.iter.start.val, UInt64.ofNat r.iter.end.val], [UInt64.ofNat r.step_by.val],
+        (hfield _ _).mpr rfl, ?_, rfl⟩
+    refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [] (.scalar (.u .Usize)) [] _ _)
+      ⟨[UInt64.ofNat r.step_by.val], [], ?_, ?_, rfl⟩
+    · rw [Rep_scalar, scalarWord_usize hplat]
+    · rw [RepFields_nil]
 
 /-! ### The slice iterators -/
 

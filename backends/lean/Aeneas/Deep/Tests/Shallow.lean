@@ -79,6 +79,22 @@ def i32_id (i : Std.I32) : Result Std.I32 := do
        i2 + 1#i32
 partial_fixpoint
 
+mutual
+def is_even (n : Std.U32) : Result Bool := do
+  if n = 0#u32
+  then ok true
+  else let m ← n - 1#u32
+       is_odd m
+partial_fixpoint
+
+def is_odd (n : Std.U32) : Result Bool := do
+  if n = 0#u32
+  then ok false
+  else let m ← n - 1#u32
+       is_even m
+partial_fixpoint
+end
+
 def sum_loop.body
   (max : Std.U32) (i : Std.U32) (s : Std.U32) :
   Result (ControlFlow (Std.U32 × Std.U32) Std.U32)

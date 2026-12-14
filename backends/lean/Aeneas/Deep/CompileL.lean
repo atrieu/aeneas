@@ -704,10 +704,21 @@ def boolop : BoolBinop → L.BinOp
   | .or => .or
   | .xor => .xor
 
+/-- The smaller of two words, without a branch: `b ^ ((a ^ b) & -(a < b))` -/
+def minE (a b : L.Expr) : L.Expr :=
+  .bin .xor b (.bin .and (.bin .xor a b) (.bin .sub (word 0) (.cmpw .ult a b)))
+
+/-- The start of a `StepBy<Range<usize>>` after `next` on a range from `s` to `e` with
+`s < e`: past the element and the `k - 1` skipped (none on a zero step), at most `e` -/
+def stepStart (s e k : L.Expr) : L.Expr :=
+  .bin .add (.bin .add s (word 1))
+    (minE (.bin .sub k (.cmpw .ult (word 0) k)) (.bin .sub e (.bin .add s (word 1))))
+
 /-- A primitive on the values `as` of its arguments. The containers: an index reads the
 words of the element; an update, a push allocate a block, copy the container's and store
 the element (the `index_mut` primitives are the `borrow` statement). The iterators of
-ranges: `next` tests the bounds and builds the option and the range; of the slices: an
+ranges: `next` tests the bounds and builds the option and the range (with `step_by`, the
+start moves past the step, `stepStart`); of the slices: an
 iterator is the slice and an index, and `next` loads the element when the index is in
 bounds. -/
 def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (Val N) := do
@@ -747,6 +758,13 @@ def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (
     pure { stmts := as.stmts ++ [.ite (.cmp .ult s e)
              (seqOf (sets ls [word 1, .bin .sub e (word 1), s, .bin .sub e (word 1)]))
              (seqOf (sets ls [word 0, word 0, s, e]))], vals := vars ls, st }
+  -- `StepBy<Range<usize>>`: the bounds, then the step (the zero step fails in the model)
+  | .rangeStepByUsize, [s, e, k] => pure { as with vals := [s, e, k] }
+  | .stepByRangeNextUsize, [s, e, k] =>
+    -- `(Option usize, StepBy (Range usize))`: the tag and the payload, then the iterator
+    let (ls, st) := fresh st 5
+    pure { stmts := as.stmts ++ [.ite (.cmp .ult s e) (seqOf (sets ls [word 1, s, stepStart s e k, e, k]))
+             (seqOf (sets ls [word 0, word 0, s, e, k]))], vals := vars ls, st }
   -- the slice iterators: the slice, then the index
   | .sliceIter, [s, len] | .sliceIntoIter, [s, len] => pure { as with vals := [s, len, word 0] }
   | .arrayIntoIter, [a] => pure { as with vals := [a, word n, word 0] }
@@ -1626,7 +1644,7 @@ variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
 
 /-- The outcome of compiling a crate: the program, the functions not compiled (with the
 reason), and the instances which are recursive (outside `crate_correct`, which follows the
-order of the call graph; a self-recursive one is in `crate_correct_rec`) -/
+order of the call graph; in `crate_correct_rec`, alone or in mutually recursive groups) -/
 structure Outcome (N : Type) where
   prog : L.Prog
   failures : List String
