@@ -6,6 +6,7 @@ public import Aeneas.Deep.Mem
 public import Aeneas.Deep.MemExec
 public import Aeneas.Deep.MemOwn
 public import Aeneas.Deep.MemCorrect
+public import Aeneas.Deep.MemLife
 public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Own

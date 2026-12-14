@@ -5,7 +5,7 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$(mktemp -d)}
-printf 'import Aeneas.Deep\n#deep_c "%s/tests.c"\n' "$out" > "$out/GenTests.lean"
+printf 'import Aeneas.Deep\n#deep_c "%s/tests.c" Aeneas.Deep.Tests\n' "$out" > "$out/GenTests.lean"
 lake env lean "$out/GenTests.lean"
 cc -std=c11 -Wall -Wno-parentheses-equality -Wno-unused-but-set-variable -Wno-unused-variable \
   -I"$out" -o "$out/harness" "$here/harness.c"

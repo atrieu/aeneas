@@ -523,17 +523,19 @@ the callees, so the driver replaces a noncomputable table by its signatures, rea
 instance by reduction (`sigFunNamesOf` builds a `FunSigs` table, `CPrint.sigFunSigs`;
 `sigGlobalNamesOf` a table of globals with no implementations).
 
-The printer renders the *unchecked* semantics of the IR, `Stmt.execU`
-(`Aeneas/Deep/Unchecked.lean`), clause for clause. Its contract: on an environment where
-`s.execU env = some v`, the C function returns `v`. The checks of the model are not
-rendered: `execU` is `none` where the model fails (an overflow of the checked arithmetic
-wraps, an access out of bounds, an assertion and a failure are undefined), and the C
-computes anything there. The theorem `Stmt.execU_of_exec` (a run of `exec` which is
-`ok v` is a run of `execU` which is `some v`) and its corollary `Compile.compile_execU`
-carry the contract back to the model: a run of the Rust model which returns a value is a
-run of the C which returns it, which is what the specifications proven about the model
-guarantee. A panic of the Rust source is therefore a bug the proof excludes, never a way
-to validate an input: an input validation returns a value (`Option`, `Result`).
+The printer renders the *memory* semantics of the IR, `Stmt.execM`
+(`Aeneas/Deep/MemExec.lean`), clause for clause: the unchecked semantics `Stmt.execU`
+(`Aeneas/Deep/Unchecked.lean`) over a heap of buffers, with the stores through slices and
+vectors in place. On the bodies the printer accepts the two agree (below), so its contract
+is the one of `execU`: on an environment where `s.execU env = some v`, the C function returns
+`v`. The checks of the model are not rendered: `execU` is `none` where the model fails (an
+overflow of the checked arithmetic wraps, an access out of bounds, an assertion and a failure
+are undefined), and the C computes anything there. The theorem `Stmt.execU_of_exec` (a run
+of `exec` which is `ok v` is a run of `execU` which is `some v`) and its corollary
+`Compile.compile_execU` carry the contract back to the model: a run of the Rust model which
+returns a value is a run of the C which returns it, which is what the specifications proven
+about the model guarantee. A panic of the Rust source is therefore a bug the proof excludes,
+never a way to validate an input: an input validation returns a value (`Option`, `Result`).
 
 What the C realisation decides, and is trusted for, is listed at the top of `CPrint.lean`:
 the C types (scalars to `<stdint.h>`, tuples and ADTs to structs and tagged unions,
@@ -541,21 +543,31 @@ arrays to structs holding a C array, slices and vectors to pointer-and-length *v
 updated in place), the calling convention (a function returns its value: a `Result τ`
 function returns a `τ`), the primitives (the checked `+ - *` wrap, computed in the
 unsigned type of the width; `/ % << >>`, the negation and the casts are C's; the accesses
-are not bounds-checked; `assert` is not rendered; `fail` is `abort()`), and the rendering
-of the borrows (a read, then stores through the recorded container and index). A function
+are not bounds-checked; `assert` is not rendered; `fail` is `abort()`), the rendering
+of the borrows (a read, then stores through the recorded container and index), and the
+correspondence between the heap of `execM` and the memory of the C. A function
 outside the fragment, or using a type the printer does not support (type variables,
 recursive or opaque types, strings, closures as values), is printed as a comment and
 reported; its callers get a prototype.
 
 The in-place stores through views (the backward function of a borrow on a slice or a
 vector, `sliceUpdate`, `vecPush`, a callee storing into an argument) are only faithful
-to the functional semantics of the IR if no variable aliasing the stored buffer is read
-afterwards. `Aeneas/Deep/Own.lean` checks this ownership discipline on every body the
-printer prints (`Own.check`, a conservative alias analysis over the A-normal form, with a
-crate-wide fixpoint `ownOracle` for the arguments the callees store into); it also
-refuses a view of a local array flowing out of its function (the C would return a
-pointer to a local) and containers of containers. A refused body is reported as
-`ownership: …` by `#deep_c`.
+to the functional semantics of the IR if no value which refers to the stored buffer is read
+afterwards. The printer runs three checks on every body, and reports a refusal by its name:
+
+- `ownership: …`: the ownership discipline of the memory semantics, `Mem.ownFn`
+  (`Aeneas/Deep/MemOwn.lean`), with the summaries of the callees computed as a fixpoint over
+  the crate (`CPrint.memOracle`). It is the one the theorem is about (next section).
+- `lifetime: …`: `Mem.lifeFn` (`Aeneas/Deep/MemLife.lean`): no view of a C local (an array
+  variable, a temporary) leaves the block which declares it. Not proved: the memory
+  semantics does not free the locals.
+- a type `holding a view`: a structure with a field, or a container with elements, holding a
+  slice, a vector or an iterator; a type argument or a global holding one. The memory
+  semantics holds these by value, where the C would hold a pointer.
+
+The C evaluates the operands of an operation in the order of the model: a call inside an
+expression is a statement of its own, and an operand is bound to a variable before the
+statements of the operands after it.
 
 A complete example, from the Rust source to the C run against Lean's values, is the test
 crate `Modinv` (`tests/src/modinv.rs`, a modular inversion by Fermat's little theorem):
@@ -614,10 +626,12 @@ The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
 ```
 
 The model does not represent a view held inside a value held by value (a structure with a
-slice field, a slice of slices): there a value is a snapshot, which a C pointer is not. A
-value has one set of roots, so a loop whose state holds two views is refused. The printer is
-not on this model yet: it runs the older check `Aeneas/Deep/Own.lean`, and the contracts of
-the callees are not tied to their bodies across a crate (`PLAN-compiler.md`, phase M).
+slice field, a slice of slices): there a value is a snapshot, which a C pointer is not, and
+the printer refuses these types. A value has one set of roots, so a loop whose state holds
+two views is refused. The contracts of the callees are not tied to their bodies across a
+crate, and the lifetime of the C locals is checked (`Mem.lifeFn`) but not in the model
+(`PLAN-compiler.md`, phase M). `Aeneas/Deep/Own.lean` is the check the printer ran before
+(phase M.0), kept for comparison.
 
 ### The L printer (the con-agua pilot)
 

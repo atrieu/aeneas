@@ -1019,8 +1019,9 @@ theorem ownCall_stored {Γ : List (Ty N)} {inputs : List (Ty N)} {ctx : List VIn
         · rename_i hheld
           cases OM.pure_ok ho
           exact hstore (by simpa using hheld)
-    -- `vecNew`
-    · split at ho
+    -- `vecNew`, `lift`
+    iterate 2
+      split at ho
       · cases ho
       · own_same ho
     · own_same ho
@@ -1205,6 +1206,8 @@ theorem callPure_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
             simp only [MVal.locs, List.mem_singleton] at hℓ
             subst hℓ
             exact ⟨n, by simp, by simp⟩
+      -- `lift` is refused in an expression
+      · simp [ownCall] at ho
       · cases hpm
 
 omit [DecidableEq N] in
@@ -1657,6 +1660,19 @@ theorem RootedL.head {ρ : Nat → Option Nat} {rss : List (List Nat)} {m : MVal
   | nil => simp [RootedL] at hr
   | cons rs rss => exact hr.1
 
+omit [TypeNames N] in
+theorem primShape_lift {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
+    {output : Ty N} (h : primShape .lift targs cargs inputs output = true) :
+    ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [τ] ∧ output = τ := by
+  unfold primShape at h
+  split at h <;> try contradiction
+  all_goals
+    simp only [Bool.and_eq_true, List.isEmpty_iff] at h
+    obtain ⟨⟨hi, ho⟩, hc⟩ := h
+    split at hi
+    · exact ⟨_, rfl, hc, by rw [Ty.eq_of_beq hi], Ty.eq_of_beq ho⟩
+    · contradiction
+
 include HC in
 /-- A call which is a statement (a function whose result is a `Result`), from the memory
 values of its arguments -/
@@ -2028,6 +2044,28 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
                     · exact absurd hv' fail_not_ok
       -- `Vec::new` is refused as a statement
       · simp [ownCall] at ho
+      · -- `lift`: the value itself
+        cases hpm
+        unfold ownCall at ho
+        dsimp only at ho
+        split at ho
+        · cases ho
+        · rename_i hsh
+          simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
+          obtain ⟨τ₁, rfl, rfl, rfl, rfl⟩ := primShape_lift hsh.1
+          cases OM.pure_ok ho
+          generalize hxs : args.denote env = xs at hms hv
+          cases xs with
+          | cons x xs =>
+            cases xs with
+            | nil =>
+              obtain ⟨hms0, -⟩ := ofMs_cons_inv h hms
+              simp only [Env.toHList] at hv
+              have hv' := (ofResult_eq_some _ _).mp hv
+              change Std.lift x = .ok v at hv'
+              simp only [Std.lift, Result.ok.injEq] at hv'
+              subst hv'
+              exact ⟨_, h, ρ, rfl, hms0, hroot.head, Step.refl hd _⟩
       · cases hpm
 
 omit [TypeNames N] in

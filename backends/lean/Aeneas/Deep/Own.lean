@@ -6,6 +6,13 @@ public import Aeneas.Deep.Unchecked
 
 /-! # The ownership discipline of the views (phase M.0)
 
+*Since phase M.4 the printer no longer runs this check*: it runs the discipline of the memory
+semantics (`Mem.ownFn`, `Aeneas/Deep/MemOwn.lean`), which is proved sufficient for the stores
+in place (`Mem.execM_of_execU`), and `Mem.lifeFn` (`Aeneas/Deep/MemLife.lean`) for the views
+of the locals. This file is kept as the reference the two are compared with
+(`build/dalek-trial/MemOwnDalek.lean`). What follows describes the check as the printer ran
+it.
+
 The C printer renders slices and vectors as views (a pointer and a length) and the stores
 of the IR (the application of the backward function of a `borrow`, `sliceUpdate`,
 `vecPush`, a call to a function which stores into one of its arguments) in place. The

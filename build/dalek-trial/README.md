@@ -23,13 +23,16 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   `#deep_c` (compiled by `cc`), `#deep_l`; logs in `*-TAG.log`, the outputs in `c/dalek.c` and
   `l/dalek.l`. `l/dalek-U1.l` and `c/dalek-U1.c` are the outputs of the first run on the main
   repository, `l/dalek-S3.l` and `c/dalek-S3.c` those with the Lean models of the scalar
-  operations of `subtle`, `l/dalek-S6.l` and `c/dalek-S6.c` those with all its models, kept
-  to compare later runs with.
+  operations of `subtle`, `l/dalek-S6.l` and `c/dalek-S6.c` those with all its models,
+  `c/dalek-M4.c` the C of the printer on the memory semantics (phase M.4: the proved
+  ownership discipline, the calls of an expression as statements), kept to compare later
+  runs with.
 - `MemOwnDalek.lean` (`#mem_own`): the proved ownership discipline of the memory semantics
-  (`Mem.ownFn`, phase M.3) against the one of the C printer (`Own.check`) on the generic
-  bodies, with the summaries of the functions computed as a fixpoint; output `memown.txt`
-  (the counts, the bodies only the printer's check accepts with the violation, the callees
-  which are not accepted). Run from the Lean project of the clone, after the build:
+  (`Mem.ownFn`, which the C printer runs since phase M.4) against the former one of the
+  printer (`Own.check`, phase M.0) on the generic bodies, with the summaries of the functions
+  the printer computes (`CPrint.memOracle`); output `memown.txt` (the counts, the bodies only
+  the former check accepts with the violation, those the check of the lifetimes refuses, the
+  callees which are not accepted). Run from the Lean project of the clone, after the build:
   `lake env lean ../../../MemOwnDalek.lean`.
 - `translate-fork.sh`, the other `pipeline-*.sh`: the scripts of the earlier phases, which ran
   on the former fork (https://github.com/Beneficial-AI-Foundation/curve25519-dalek-fork, in

@@ -335,9 +335,9 @@ printer into it, is the CompCert-style endgame and is listed last.
 M.0 is worth doing on its own and first. M.1 to M.4 are about two months and make the
 printer's rendering of memory a theorem up to the C correspondence.
 
-M.1 to M.3 were done on 2026-12-14, with a smaller design than the one above (memory values
+M.1 to M.4 were done on 2026-12-14, with a smaller design than the one above (memory values
 flat by default, read-back as a function): see the log, "M.1 to M.3 The memory semantics of
-the views and its simulation".
+the views and its simulation" and "M.4 The printer on the memory semantics".
 
 ### Risks
 
@@ -3446,3 +3446,92 @@ calls are not compiled, or refused.
   function: a view of a local array which escapes is a dangling pointer in the C, which M.0's
   `escape` check excludes and the model does not see.
 - *M.5*: views inside values held by value.
+
+### M.4 The printer on the memory semantics (2026-12-14)
+
+The C printer renders `Stmt.execM` and runs the proved discipline: `Own.check` (M.0) is out
+of the printer. What it took is the list of the places where the C the printer wrote was not
+what `execM` does, each closed on the side where it was cheapest (the model, the printer, or
+a check), and a check for what the model does not see.
+
+**The model: `lift` on a view.** `lift` (`toResult`) fell back to the function of the model:
+its value was held by value, a snapshot of the slice, where the C returns the pointer. dalek
+lifts a slice 53 times (`↑(Array.to_slice a)`). `primM` now gives the memory value itself,
+`ownCall` the roots of the argument, and `callStmt_ok` has the case (`primShape_lift`).
+
+**The printer: the order of the operands.** `execM` evaluates the operands of an operation in
+order, each having its value before the stores of the next ones; the printer built one C
+expression, evaluated after the statements of all its operands, in an order C does not fix.
+Two programs the discipline accepts (rightly: `execM` agrees with `execU` on them) and the
+printer got wrong: `(f(s), g(s))` when `g` stores into `s` and `f` only reads it, if C runs
+`g` first; `(a, back x)` when `back` stores into the cell of the array variable `a`, whose
+first component is a copy of `a` *before* the store in the model, and was read after it in
+the C. So: a call to the crate inside an expression is a statement of its own, and an operand
+is bound to a variable before the statements of the operands after it (`hold`: unless it is a
+constant, or a variable which is not an array, since the variables of the C are assigned
+once and only the storage of an array variable is stored into).
+
+**The printer: `as_mut_slice`.** The backward function is `Array.from_slice a` on the array
+of the borrow, held by value. The C wrote the slice back into the *current* copy without
+looking at its length; it now keeps the array of the borrow and copies the slice when it has
+the length of the array.
+
+**A check: the types.** The model holds by value a structure, the elements of a container and
+the values of the type of a type parameter: a view there is a snapshot, and a pointer in the
+C. The printer refuses, where it defines the C types (`needType`, `noViewIn`): a structure
+with a field, an array, a slice or a vector with elements, holding a slice, a vector or an
+iterator; a type argument and a global holding one. A tuple and a `ControlFlow` hold views as
+they are. This replaces `nested` of M.0, and is where M.5 starts.
+
+**A check: the lifetime of the locals** (`MemLife.lean`, `Mem.lifeFn`, not proved). `execM`
+frees no cell; a C local dies with its block. M.0 looked at the value of the function
+(`escape`) and nothing looked at the blocks: a view of an array declared in a branch or in a
+loop body and assigned to a variable outside is a dangling pointer the printer wrote without
+a word (and M.0 did not see the temporary an array which is not a variable is viewed
+through). `lifeFn` gives every value a level, the depth of the deepest block one of whose
+locals it may be a view of, and refuses a value which leaves a block of its level: the
+branches, the loop bodies (run on the level of the states they give, which must not deepen),
+the function. A total function, by structural recursion, with the summaries of the callees
+for the arguments a result may refer to.
+
+**The driver.** `printFunction`: `compile`, `Mem.ownFn` on the generic body (what `fnM_ok` is
+about; the instances only differ by flat type arguments), `Mem.lifeFn`, then the printer.
+`memOracle` computes the summaries as a fixpoint of `ownFn` over the bodies, each compiled
+once (an empty table, nothing known of anyone, when none is reached in 64 rounds). `#deep_c`
+reports the refusals of the two checks apart.
+
+**Tests.** `Tests/Mem.lean`: `lifeFn` on the hand-written terms and on two statements (a view
+of a local of a branch which leaves it, refused although the function returns a scalar; the
+same on a parameter, accepted), `holdsView`. Two deep terms in the differential test of the C
+(`Tests/C/harness.c`): `arr_hold` (the array of the pair is the one before the store) and
+`arr_from_slice` (a slice of another length gives the array back). The harness had not run
+since the tests of the compiler to L joined the crate: `run.sh` now names the crate (the
+models of `Tests/Model.lean` are another one) and `harness.c` defines the two functions which
+have no deep term. 37 checks, and the 9 of the `loops` crate, pass.
+
+**On curve25519-dalek** (run M4; `c/dalek-M4.c`). 1,313 of the 1,616 instances print, to
+23,831 lines which `cc -Wall` compiles without a warning; they were 1,391 under M.0. The 78:
+
+- 50 more refused by the discipline (55, for the 5 of M.0, which it refuses too): the 32
+  loops whose body function has no IR, and the 18 loops whose state holds two views (M.1 to
+  M.3 above);
+- 28 for a type: the functions of `VartimePrecomputedStraus`, a structure holding a vector.
+
+None is refused by `lifeFn`, on the instances or on the 1,378 generic bodies the discipline
+accepts. The L program is unchanged (1,396).
+
+**What is trusted now** (the header of `CPrint.lean`): the correspondence between the heap of
+`execM` and the memory of the C, of which the lifetime of the locals (checked by `lifeFn`),
+the types (checked by `noViewIn`) and the order of evaluation (by construction of the C) are
+the parts made explicit here; the rendering of the types and of the primitives, as before.
+The in-place stores are no longer in it.
+
+**Left.**
+- *The crate level*, as after M.3: `CallOK` across the crate (the induction over the calls,
+  `compile_execU`, the instantiation).
+- *Roots by position*: the 18 loops.
+- *The lifetimes in the model*: cells of locals freed at the end of their block in `execM`,
+  and `lifeFn` (or the levels in the discipline) proved sufficient. The printer could then
+  lose the copy of `as_mut_slice` (a view of the array variable itself), which needs the
+  borrow to be a view of the cell of the variable in the model.
+- *M.5*: the views inside the values held by value (the 28 instances).

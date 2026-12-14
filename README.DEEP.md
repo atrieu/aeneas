@@ -34,19 +34,20 @@
    model returns a value, the unchecked run returns it. `execU` is the contract shared by the
    two back ends below.
 4. **The C printer** (`CPrint.lean`, `CDriver.lean`, `#deep_c`; `#deep_l` prints L), *trusted*, checked by
-   differential testing against Lean's values (`Aeneas/Deep/Tests/C/run.sh`). Prints
-   `execU`. `Own.lean` is a conservative ownership check which licenses in-place updates of
-   arrays and vectors (refuses the program otherwise). **The in-place stores have a model**
+   differential testing against Lean's values (`Aeneas/Deep/Tests/C/run.sh`). It stores in
+   place through slices and vectors, and **the in-place stores have a model and a theorem**
    (phase M, `Mem.lean`, `MemExec.lean`, `MemOwn.lean`, `MemCorrect.lean`): `Stmt.execM` is
    `execU` over a heap of buffers, with the slices, vectors and slice iterators as views and
    the stores through them in place, and `Mem.execM_of_execU` proves that on a body which
-   passes an ownership discipline (`Mem.ownStmt`, a total function, stricter than `Own.lean`
-   where the proof found it too lenient), a run of `execU` which returns a value is a run of
-   `execM` which returns a memory value reading back to it. `Mem.fnM_ok` is the same for a
-   function, with its summary: the arguments it may store into, those its value may refer to.
-   On curve25519-dalek the discipline accepts 1,378 of the 1,433 bodies compiled to the IR
-   (`Own.lean`: 1,428). The printer does not go through it yet (it runs `Own.lean`; phase
-   M.4), and the contract of a callee is not tied to its body across the crate.
+   passes an ownership discipline (`Mem.ownFn`, a total function), a run of `execU` which
+   returns a value is a run of `execM` which returns a memory value reading back to it.
+   `Mem.fnM_ok` is the same for a function, with its summary: the arguments it may store
+   into, those its value may refer to. The printer renders `execM` and runs the discipline on
+   every body (phase M.4); what it is trusted for is the correspondence between the heap of
+   `execM` and the memory of the C, with two checks of its own: the lifetime of the C locals
+   (`MemLife.lean`, not proved) and the types whose values the model holds by value (no view
+   inside a structure or a container). Not a theorem yet: the contract of a callee across the
+   crate. `Own.lean` is the former, unproved check (phase M.0), kept for comparison.
 5. **The compiler to L** (`CompileL.lean`), *verified* against the vendored semantics of
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
@@ -106,8 +107,11 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
   repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
   `curve25519-dalek/lean`, at `0040d7b0`): 1,431/1,926 terms compile,
-  1,391/1,616 functions (20 of them models of `subtle`) print to clang-clean C (24,799 lines),
-  5 ownership refusals.
+  1,313/1,616 functions (20 of them models of `subtle`) print to clang-clean C (23,831 lines)
+  under the proved ownership discipline, which refuses 55 instances (32 loops over a body
+  with no IR, 18 loops whose state holds two views, and the 5 the former check refused);
+  28 more use a structure holding a vector. The unproved check of phase M.0 let 1,391
+  through.
 - **External code, from its Lean models** (`Model.lean`). An external type whose Lean model
   is a definition of a scalar type has the descriptor of that type (`subtle::Choice` is a
   `u8`); one whose Lean model is a structure or an enumeration with fields of parameter,
@@ -240,7 +244,7 @@ uint64_t pow_mod_loop(uint64_t p0, uint64_t p1, uint64_t p2) {
 **A mutable borrow becomes an in-place store.** Aeneas translates `a[i] += 1` to a call of
 `index_mut` returning the element and a *backward function*, applied to the new value to
 rebuild the array. The compiler recognises the idiom (phase C) and prints the store; the
-ownership check (M.0) guarantees the array it stores into is not read again elsewhere.
+ownership discipline (phase M) guarantees the buffer it stores into is not read again elsewhere.
 Arrays are structs holding a C array (so the copy `r6 = c0` is a copy of the data; the
 printer keeps it, a C compiler elides it), slices a pointer and a length, vectors a pointer,
 a length and a capacity.

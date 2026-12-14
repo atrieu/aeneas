@@ -254,7 +254,7 @@ elab_rules : command
           instantiateMVars v
         | none => mkAppOptM ``List.nil #[entElt]
       let app := mkAppN (Lean.mkConst ``CPrint.program)
-        #[N, F, G, instN, dF, dG, pk.reprN, pk.reprF, pk.reprG, fns, externals, entries]
+        #[N, F, G, instN, dF, dG, pk.reprN, pk.reprF, pk.reprG, pk.decEqN, fns, externals, entries]
       let r ← unsafe evalExpr' Report ``Aeneas.Deep.CPrint.Report app (safety := .unsafe)
       pure (r, skipped, nc)
     let (report, skipped, nc) := report
@@ -265,7 +265,10 @@ elab_rules : command
       s!"\nnoncomputable deep terms (not evaluable): {nc.size}"
     let ownMsg := if report.ownRefused == 0 then "" else
       s!"\nrefused by the ownership discipline: {report.ownRefused}"
-    logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}{ownMsg}\n{"\n".intercalate report.failures.toList}"
+    let lifeMsg := if report.lifeRefused == 0 then "" else
+      s!"\nrefused by the check of the lifetime of the locals: {report.lifeRefused}"
+    let notesMsg := if report.notes.isEmpty then "" else s!"\n{"\n".intercalate report.notes.toList}"
+    logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}{ownMsg}{lifeMsg}{notesMsg}\n{"\n".intercalate report.failures.toList}"
 
 syntax (name := deepL) "#deep_l" str (ident)? : command
 

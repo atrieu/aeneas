@@ -10,6 +10,10 @@
 
 /* `incr` is in the closed world of the tests but has no deep term: the shallow `x + 1` */
 uint32_t incr(uint32_t x) { return x + 1; }
+/* so are `arr_mk` and `arr2_set` (callees of the tests of the compiler to L): the shallow
+   `a.update 1 9` and `a.update 1 b` */
+arr_u32_4 arr_mk(arr_u32_4 a) { a.data[1] = 9; return a; }
+arr_arr_u32_4_2 arr2_set(arr_arr_u32_4_2 a, arr_u32_4 b) { a.data[1] = b; return a; }
 
 static int failures = 0;
 #define CHECK(cond, name) \
@@ -83,6 +87,19 @@ int main(void) {
   CHECK(sn.f0.tag == 1 && sn.f0.u.v1.f0 == 9 && sn.f1.f0.f0 == 10, "step_by_next = some 9, start bounded by the end");
   sn = step_by_next(sn.f1);
   CHECK(sn.f0.tag == 0, "step_by_next exhausted");
+  /* the order of the operands: the array of the pair is the one before the store of the
+     second operand, which is into the storage of the parameter (phase M.4) */
+  arr_u32_4 ha = { { 1, 2, 3, 4 } };
+  tup2_arr_u32_4_usize hr = Mem_arr_hold(ha, 9);
+  CHECK(hr.f0.data[0] == 1 && hr.f0.data[1] == 2 && hr.f1 == 4,
+        "Mem_arr_hold: the array read before the store, length 4");
+  /* `Array.from_slice`: the slice when it has the length of the array, the array otherwise */
+  uint32_t fbuf[4] = { 5, 6, 7, 8 };
+  slice_u32 f4 = { fbuf, 4 }, f2 = { fbuf, 2 };
+  arr_u32_4 fr = Mem_arr_from_slice(ha, f4);
+  CHECK(fr.data[0] == 5 && fr.data[3] == 8, "Mem_arr_from_slice: a slice of the length of the array");
+  fr = Mem_arr_from_slice(ha, f2);
+  CHECK(fr.data[0] == 1 && fr.data[3] == 4, "Mem_arr_from_slice: a slice of another length, the array");
   printf("%d failure(s)\n", failures);
   return failures;
 }

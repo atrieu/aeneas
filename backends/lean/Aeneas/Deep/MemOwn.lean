@@ -168,6 +168,7 @@ def primShape (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (inputs : Lis
     (match inputs with | [v, x] => isVecOf τ v && Ty.beq x τ | _ => false) &&
       isVecOf τ output && cargs.isEmpty
   | .vecNew, [τ] => inputs.isEmpty && isVecOf τ output && cargs.isEmpty
+  | .lift, [τ] => (match inputs with | [x] => Ty.beq x τ | _ => false) && Ty.beq output τ && cargs.isEmpty
   | _, _ => false
 
 /-- The descriptors of a borrow on a view have the shape of its signature: the container and
@@ -272,6 +273,10 @@ def ownCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List VInfo) (held :
     | .vecNew =>
       if !primShape p targs cargs inputs output || fallible then throw (.shape (reprStr p))
       else pure ⟨[n], S, n + 1⟩
+    -- the value itself: a view stays a view
+    | .lift =>
+      if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
+      else pure ⟨rss.headD [], S, n⟩
     | _ => pure ⟨[], S, n⟩
 
 mutual

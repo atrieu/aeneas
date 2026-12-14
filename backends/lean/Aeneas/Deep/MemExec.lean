@@ -160,6 +160,8 @@ def primM (σ : TyEnv) (p : Prim) (targs inputs : List (Ty N)) (ent : Option MVa
         (h.alloc ⟨τx.denote σ, xs ++ [x]⟩).put ℓ none))
   | .vecNew, _, _, [] =>
     some (some (.vec h.length 0 0, h.alloc ⟨(targs.headD .unit).denote σ, []⟩))
+  -- `lift` (a value as a `Result`): the value itself, a view as it is
+  | .lift, _, _, [m] => some (some (m, h))
   | _, _, _, _ => none
 
 /-- The borrows on views: the element of a slice or of a vector with its setter, an array as a

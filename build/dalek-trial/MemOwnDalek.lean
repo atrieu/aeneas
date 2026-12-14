@@ -3,46 +3,13 @@ import Aeneas.Deep.MemCorrect
 import Curve25519Dalek.SubtleModels
 
 /-! The ownership discipline of the memory semantics (`Mem.ownFn`, proved sufficient by
-`Mem.execM_of_execU`) against the discipline of the C printer (`Own.check`, phase M.0), on the
-generic bodies of a crate: how many bodies each accepts, and the bodies the printer accepts
-which the proved one refuses. -/
+`Mem.execM_of_execU`; the C printer runs it since phase M.4) against the former discipline of
+the printer (`Own.check`, phase M.0), on the generic bodies of a crate: how many bodies each
+accepts, the bodies the former accepts which the proved one refuses, and the bodies the check
+of the lifetime of the locals (`Mem.lifeFn`) refuses. -/
 
 namespace MemOwn
 open Lean Meta Elab Command Aeneas.Deep Aeneas.Deep.CPrint Aeneas.Deep.Compile
-
-/-- The summary of a function in a table: nothing is known of a function which is not there -/
-def summaryOf {F : Type} [Repr F] (table : List (String × List Bool × List Bool)) (f : F) :
-    Mem.Summary :=
-  match table.lookup (ctorName f) with
-  | some sm => ⟨fun i => sm.1.getD i true, fun i => sm.2.getD i true⟩
-  | none => Mem.Summary.any
-
-/-- The summaries of the functions, by the proved discipline (the arguments each may store
-into, those its value may refer to): a fixpoint over the bodies, from the summary which stores
-into nothing and refers to nothing. Nothing is known of a function without a compiled body,
-or whose body is refused. With: was the fixpoint reached? -/
-partial def oracleM {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr F]
-    [DecidableEq N] (fns : List (AnyDeep N F G)) : List (String × List Bool × List Bool) × Bool :=
-  Id.run do
-  let all (f : AnyDeep N F G) : List Bool × List Bool := (f.Γ.map fun _ => true, f.Γ.map fun _ => true)
-  let mut table : List (String × List Bool × List Bool) :=
-    fns.map fun f => (f.name, f.Γ.map fun _ => false, f.Γ.map fun _ => false)
-  let mut stable := false
-  for _ in [0:32] do
-    let mut next : List (String × List Bool × List Bool) := []
-    for f in fns do
-      let sm := match compile f.e with
-        | .error _ => all f
-        | .ok s =>
-          match Mem.ownFn (summaryOf table) s with
-          | .ok sm => sm
-          | .error _ => all f
-      next := next ++ [(f.name, sm)]
-    if next == table then
-      stable := true
-      break
-    table := next
-  pure (table, stable)
 
 def run {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
     [DecidableEq N] (fns : List (AnyDeep N F G)) : String := Id.run do
@@ -51,7 +18,8 @@ def run {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [R
     | some flags => flags.getD i true
     | none => true
   let t0 := ownOracle fns
-  let (tM, stable) := oracleM fns
+  -- the summaries of the proved discipline: the fixpoint the printer computes
+  let (tM, stable) := memOracle fns
   let mut compiled := 0
   let mut ok0 := 0
   let mut okM := 0
@@ -62,6 +30,8 @@ def run {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [R
   let mut acc0 : List String := []
   let mut accM : List String := []
   let mut callsOf : List (String × List String) := []
+  -- among the bodies the proved discipline accepts: a view of a local outlives it
+  let mut dead : List String := []
   for f in fns do
     match compile f.e with
     | .error _ => pure ()
@@ -74,6 +44,7 @@ def run {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [R
       if bok then okM := okM + 1
       if a then acc0 := acc0 ++ [f.name]
       if bok then accM := accM ++ [f.name]
+      if bok && !Mem.lifeFn (summaryOf tM) s then dead := dead ++ [f.name]
       callsOf := callsOf ++ [(f.name, (s.calls.filterMap fun c =>
         match c.f with
         | .crate fn => some (ctorName fn)
@@ -102,6 +73,8 @@ def run {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [R
     s!"accepted with every function of the crate they call, transitively: M.0 {cl0}, proved {clM}\n" ++
     s!"accepted by Mem.ownFn (proved): {okM}\naccepted by both: {both}\n" ++
     s!"the summaries of the proved discipline are a fixpoint: {stable}\n" ++
+    s!"accepted by Mem.ownFn, refused by Mem.lifeFn (the lifetime of the locals): {dead.length}\n" ++
+    "\n".intercalate dead ++ (if dead.isEmpty then "" else "\n") ++
     s!"--- accepted by M.0 only ({only0.length}):\n" ++ "\n".intercalate only0 ++
     s!"\n--- accepted by the proved discipline only ({onlyM.length}):\n" ++ "\n".intercalate onlyM ++
     s!"\n--- called by an accepted body, with a deep term, not accepted ({blocking.length}):\n" ++

@@ -4,6 +4,8 @@ public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Own
 public import Aeneas.Deep.Compile
+public import Aeneas.Deep.MemOwn
+public import Aeneas.Deep.MemLife
 @[expose] public section
 
 /-! # The trusted C printer
@@ -13,17 +15,52 @@ is the trusted part of the pipeline of `PLAN-compiler.md` (section 7), kept smal
 written as plainly as possible so that it can be reviewed, and checked by differential
 testing.
 
-**The contract.** The printer renders the *unchecked* semantics of the IR,
-`Stmt.execU` (`Aeneas.Deep.Unchecked`), clause for clause: on an environment where
-`s.execU env = some v`, the C function returns `v`. The checks of the model (overflow,
-bounds, assertions, failures) are not rendered: on a run where the model fails, `execU` is
-`none` and the C computes anything. The theorems `Stmt.execU_of_exec` and
-`Compile.compile_execU` relate this to the model: a run of the Rust model which returns a
-value is a run of the C which returns it, which is what the specifications proven about
-the model guarantee. Consequently a panic of the Rust source is a bug the proof excludes,
-not a way to validate an input: an input validation returns a value (`Option`, `Result`).
+**The contract.** The printer renders the *memory* semantics of the IR, `Stmt.execM`
+(`Aeneas.Deep.MemExec`), clause for clause: the unchecked semantics `Stmt.execU`
+(`Aeneas.Deep.Unchecked`) over a heap of buffers, in which a slice, a vector and a slice
+iterator are views of a buffer and the stores through them are in place. On a body which
+passes the ownership discipline `Mem.ownFn` (`Aeneas.Deep.MemOwn`), which the printer runs on
+every body, the two agree (`Mem.execM_of_execU`, and `Mem.fnM_ok` for a function): when
+`s.execU env = some v`, the memory semantics returns a memory value which reads back to `v`,
+and the C function returns `v`. The checks of the model (overflow, bounds, assertions,
+failures) are not rendered: on a run where the model fails, `execU` is `none` and the C
+computes anything. The theorems `Stmt.execU_of_exec` and `Compile.compile_execU` relate this
+to the model: a run of the Rust model which returns a value is a run of the C which returns
+it, which is what the specifications proven about the model guarantee. Consequently a panic
+of the Rust source is a bug the proof excludes, not a way to validate an input: an input
+validation returns a value (`Option`, `Result`).
 
-What the printer decides, and is trusted for:
+**The memory of the C and the heap of the memory semantics.** The correspondence the printer
+is trusted for:
+
+- *Cells.* A cell of the heap is the storage of a C local of array type (a variable of array
+  type, a parameter of array type, which the callee holds a copy of, the temporary an array
+  which is not a variable is viewed through, the copy of `as_mut_slice`), or the `malloc`ed
+  buffer of a vector. A view (`view`, `vec`, `iter`, the setter of a borrow) is a pointer into
+  it with a length (and a capacity, an index); a store of the heap is an assignment through
+  the pointer; every other memory value is a C value (`val`), copied on assignment.
+- *Lifetimes.* The memory semantics frees no cell but the buffer a full vector leaves; a C
+  local dies with its block. The printer runs `Mem.lifeFn` (`Aeneas.Deep.MemLife`, not
+  proved) on every body: no view of a local leaves the block which declares it (a branch, a
+  loop body, the function). The buffers of the vectors are never freed.
+- *The types.* The memory semantics holds a structure, the elements of a container and the
+  values of the type of a type parameter *by value*: a view there would be a snapshot in the
+  model and a pointer in the C. The printer refuses the types which hold one there
+  (`noViewIn`: a structure with a field, an array, a slice or a vector with elements, a type
+  argument, a global holding a slice, a vector or an iterator); a tuple and a `ControlFlow`
+  hold views as they are. With `lift` on a view the view itself, every value of a slice, vector
+  or iterator type is then a view in the model, as it is in the C.
+- *The order.* The memory semantics evaluates the operands of an operation in order, each
+  having its value before the stores of the next. C does not order them: a call to the crate
+  in an expression is a statement of its own, and an operand is bound to a variable before
+  the statements of the operands after it (`hold`).
+- *The callees.* The discipline knows a callee by its summary (the arguments it may store
+  into, those its value may refer to), computed as a fixpoint of `Mem.ownFn` over the bodies
+  of the crate (`memOracle`); nothing is assumed of a function without an accepted body. The
+  theorem of a function assumes the contract of its callees (`Mem.CallOK`), which `Mem.fnM_ok`
+  proves on their bodies: the induction over the calls of the crate is not a theorem yet.
+
+What else the printer decides, and is trusted for:
 
 - **Types.** Scalars to the `<stdint.h>` types (`usize` to `size_t`, `isize` to
   `ptrdiff_t`, 128-bit scalars to the `__int128` extension); `Bool` to `bool`; `Unit` to
@@ -37,7 +74,8 @@ What the printer decides, and is trusted for:
 - **Instances.** A generic function is printed once per instance reachable from the
   closed functions (and the requested entries): the type and const-generic parameters
   (`Ty.var i`, `CArg.var i`) are resolved through the environment of the instance, and the
-  instance is named after its arguments (`list_nth__u32`).
+  instance is named after its arguments (`list_nth__u32`). The discipline is checked on the
+  generic body, which is what the theorem is about.
 - **Calling convention.** A function returns its value (`Ty.value` of its type: the
   value of a `Result τ` function is a `τ`); a `Result Unit` function returns a `unit_t`.
   Globals are nullary functions.
@@ -52,13 +90,10 @@ What the printer decides, and is trusted for:
   iterators (`iter`, `into_iter`, `Iter::next`) are the slice view and an index.
 - **Borrows.** A `borrow` reads the element and records the container and the index; the
   application of the backward function (`appVar`) copies the container (arrays) and stores
-  the new element, or stores in place (slices and vectors, whose old value is then updated
-  too). The in-place stores are justified by the ownership discipline of `Aeneas.Deep.Own`,
-  which the printer checks on every body (with a crate-wide fixpoint for the arguments the
-  callees store into, `ownOracle`): a variable aliasing a stored buffer is never read after
-  the store, and a view of a local array never leaves its function. The borrow of a whole
-  array as a slice (`as_mut_slice`) is a view into a copy of the array, and its backward
-  function copies the slice back.
+  the new element, or stores in place (slices and vectors: `Mem.applyM`). The borrow of a
+  whole array as a slice (`as_mut_slice`) is a view of a copy of the array, and its backward
+  function is `Array.from_slice` on the array of the borrow: the elements of the slice when
+  it has the length of the array.
 - **Memory.** Vectors grow with `realloc` (`abort()` when it fails) and are never freed.
 
 The driver (`#deep_c`, `Aeneas.Deep.CDriver`) packages the deep terms of a crate
@@ -300,6 +335,29 @@ def isIdent (e : String) : Bool :=
 section
 variable {N : Type} [TypeNames N] [Repr N]
 
+/-- May a value of this type hold a view (a slice, a vector, a slice iterator; a closure, a
+type parameter)? `fuel` bounds the nesting of the structures: a type too deep is taken to
+hold one. -/
+partial def holdsView (t : Ty N) (fuel : Nat := 32) : M N Bool := do
+  match ← resolve t with
+  | .slice _ | .arrow _ _ | .var _ => pure true
+  | .adt (.builtin .vec) _ _ | .adt (.builtin .sliceIter) _ _ => pure true
+  | .tuple tys => tys.anyM (holdsView · fuel)
+  | .array τ _ => holdsView τ fuel
+  | .controlFlow a b => do pure ((← holdsView a fuel) || (← holdsView b fuel))
+  | .result τ => holdsView τ fuel
+  | .adt T targs cargs =>
+    if fuel = 0 then pure true
+    else (TypeRef.variants T).anyM (·.anyM fun f => holdsView (subst targs cargs f) (fuel - 1))
+  | _ => pure false
+
+/-- The types the memory model (`Aeneas/Deep/Mem.lean`) holds by value must hold no view: a
+view inside a structure, or an element of a container, would be a value of the model there
+(a snapshot), and a pointer in the C -/
+def noViewIn (what : String) (t : Ty N) : M N Unit := do
+  if ← holdsView t then
+    throw s!"{what} holding a view (a slice, a vector, an iterator) is not supported"
+
 mutual
   /-- The C type of a descriptor (resolved at the instance); the struct types are defined
   on demand -/
@@ -328,10 +386,15 @@ mutual
         match T with
         | .builtin .vec => do
           let e ← cType (targs.getD 0 .unit)
+          noViewIn "a vector of elements" (targs.getD 0 .unit)
           pure s!"struct {m} \{ {e} *ptr; size_t len; size_t cap; };"
         | _ => do
           let variants := (TypeRef.variants T).map (·.map (subst targs cargs))
-          match variants with
+          -- a slice iterator is a view; any other structure is held by value
+          match T with
+          | .builtin .sliceIter => noViewIn "a slice iterator on elements" (targs.getD 0 .unit)
+          | _ => pure ()
+          let body ← match variants with
           | [] =>
             match (← get).externals.lookup m with
             | some d => pure d
@@ -342,13 +405,20 @@ mutual
             for h : i in [0:variants.length] do
               vs := vs.push s!"struct \{ {← fields variants[i]} } v{i};"
             pure s!"struct {m} \{ uint32_t tag; union \{ {" ".intercalate vs.toList} } u; };"
+          -- (after the fields are defined: the type is not recursive)
+          match T with
+          | .builtin .sliceIter => pure ()
+          | _ => for fs in variants do for f in fs do noViewIn s!"the structure {m}, with a field" f
+          pure body
       | .array τ n => do
         let e ← cType τ
+        noViewIn "an array of elements" τ
         match n with
         | .lit k _ => pure s!"struct {m} \{ {e} data[{max k 1}]; };"
         | .var i => throw s!"unresolved const-generic variable N{i}"
       | .slice τ => do
         let e ← cType τ
+        noViewIn "a slice of elements" τ
         pure s!"struct {m} \{ {e} *ptr; size_t len; };"
       | .controlFlow a b => do
         let a ← cType a
@@ -409,6 +479,8 @@ def crateFun (f : F) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (T
   pure (funName base targs cargs)
 
 def crateGlobal (g : G) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N) : M N String := do
+  -- the value of a global is a value of the model
+  noViewIn "a global" τ
   let targs ← targs.mapM resolve
   let cargs ← cargs.mapM resolveCArg
   let base := ctorName g
@@ -423,6 +495,28 @@ def atom (ty : Ty N) (e : String) : M N String := do
     let x ← fresh "a"
     emit s!"{← cType ty} {x} = {e};"
     pure x
+
+/-- A literal: its C expression is a constant -/
+def isLit {Γ : List (Ty N)} {τ : Ty N} : IExpr N F G σ Γ τ → Bool
+  | .uscalarLit .. | .iscalarLit .. | .boolLit _ | .unitLit => true
+  | _ => false
+
+/-- The value `e` of an operand, kept while the statements `later` of the operands after it
+run (the model evaluates the operands in order, `IExprs.evalMs`: an operand has its value
+before the stores of the next ones). Bound to a variable before them, unless it is a constant,
+or a variable which is not an array: the variables of the C are assigned once, but the storage
+of an array variable is stored into through the views of it. -/
+def hold (ty : Ty N) (lit : Bool) (e : String) (later : Array String) : M N String := do
+  if later.isEmpty || lit then pure e
+  else
+    let isArr := match ← resolve ty with
+      | .array _ _ => true
+      | _ => false
+    if isIdent e && !isArr then pure e
+    else
+      let x ← fresh "a"
+      emit s!"{← cType ty} {x} = {e};"
+      pure x
 
 def lookup (ctx : Ctx) {Γ : List (Ty N)} {τ : Ty N} (v : Var N Γ τ) : M N VarInfo :=
   match ctx.vars[v.toNat]? with
@@ -508,10 +602,11 @@ mutual
       emit s!"{b.contTy} {r} = {b.cont};"
       match b.kind with
       | .arraySlice =>
-        -- the slice written back into (a copy of) the array
+        -- `Array.from_slice a s`: the elements of the slice when it has the length of the
+        -- array, the array `a` of the borrow otherwise
         let xs ← fresh "s"
         emit s!"{b.sliceTy} {xs} = {x};"
-        emit s!"memmove({r}.data, {xs}.ptr, {b.len} * sizeof({b.elemTy}));"
+        emit s!"if ({xs}.len == {b.len}) memmove({r}.data, {xs}.ptr, {b.len} * sizeof({b.elemTy}));"
       | _ => emit s!"{r}.{if b.kind == .array then "data" else "ptr"}[{b.idx}] = {x};"
       pure r
     | .uscalarLit ty n _ => pure (uLit ty n)
@@ -519,16 +614,14 @@ mutual
     | .boolLit b => pure (if b then "true" else "false")
     | .unitLit => pure "((unit_t)0)"
     | .scalarBitop op ty a b => do
-      let a ← expr ctx a
-      let b ← expr ctx b
+      let (a, b) ← expr2 ctx a b
       let sym := match op with | .and => "&" | .or => "|" | .xor => "^"
       pure s!"(({cNameScalar ty})({a} {sym} {b}))"
     | .bitNot ty a => do pure s!"(({cNameScalar ty})(~{← expr ctx a}))"
     | .cast _ tgt a => do pure s!"(({cNameScalar tgt}){← expr ctx a})"
     | .castFromBool tgt a => do pure s!"(({cNameScalar tgt})({← expr ctx a} ? 1 : 0))"
     | .boolBinop op a b => do
-      let a ← expr ctx a
-      let b ← expr ctx b
+      let (a, b) ← expr2 ctx a b
       pure (match op with
         | .and => s!"({a} && {b})"
         | .or => s!"({a} || {b})"
@@ -536,7 +629,8 @@ mutual
     | .boolNot a => do pure s!"(!{← expr ctx a})"
     | .bne (α := α) (inst := _) a b => do
       unless isComparable (← resolve α) do throw "`!=` on a non-scalar type"
-      pure s!"({← expr ctx a} != {← expr ctx b})"
+      let (a, b) ← expr2 ctx a b
+      pure s!"({a} != {b})"
     | .decide c => cond ctx c
     | .ite (τ := τ) c t e => do
       let c ← cond ctx c
@@ -575,7 +669,11 @@ mutual
       let as ← exprs ctx args
       match f with
       | .crate fn => do
-        pure s!"{← crateFun fn targs cargs inputs output}({", ".intercalate as})"
+        -- a statement of its own: C does not order the calls of an expression
+        let name ← crateFun fn targs cargs inputs output
+        let x ← fresh "a"
+        emit s!"{← cType output} {x} = {name}({", ".intercalate as});"
+        pure x
       | .prim p => purePrim p inputs output as
     | .continue_ α β e => do
       let ty ← cType (.controlFlow α β)
@@ -584,32 +682,50 @@ mutual
       let ty ← cType (.controlFlow α β)
       pure s!"(({ty})\{ .tag = 1, .u.done = {← expr ctx e} })"
 
+  /-- The C expressions of the operands of an operation, evaluated in order: an operand is
+  held (`hold`) while the statements of the next ones run -/
   partial def exprs {Γ : List (Ty N)} {tys : List (Ty N)} (ctx : Ctx) :
       IExprs N F G σ Γ tys → M N (List String)
     | .nil => pure []
-    | .cons e es => do
-      let e ← expr ctx e
-      let es ← exprs ctx es
-      pure (e :: es)
+    | .cons (τ := τ) e es => do
+      let v ← expr ctx e
+      let (later, vs) ← capture (exprs ctx es)
+      let v ← hold τ (isLit e) v later
+      replay later
+      pure (v :: vs)
+
+  /-- Two operands, in order -/
+  partial def expr2 {Γ : List (Ty N)} {α β : Ty N} (ctx : Ctx) (a : IExpr N F G σ Γ α)
+      (b : IExpr N F G σ Γ β) : M N (String × String) := do
+    let va ← expr ctx a
+    let (later, vb) ← capture (expr ctx b)
+    let va ← hold α (isLit a) va later
+    replay later
+    pure (va, vb)
 
   partial def cond {Γ : List (Ty N)} (ctx : Ctx) : ICond N F G σ Γ → M N String
     | .bool b => expr ctx b
     | .not c => do pure s!"(!{← cond ctx c})"
     | .eq (α := α) (inst := _) a b => do
       unless isComparable (← resolve α) do throw "`==` on a non-scalar type"
-      pure s!"({← expr ctx a} == {← expr ctx b})"
+      let (a, b) ← expr2 ctx a b
+      pure s!"({a} == {b})"
     | .lt (α := α) (ord := _) (inst := _) a b => do
       unless isComparable (← resolve α) do throw "`<` on a non-scalar type"
-      pure s!"({← expr ctx a} < {← expr ctx b})"
+      let (a, b) ← expr2 ctx a b
+      pure s!"({a} < {b})"
     | .le (α := α) (ord := _) (inst := _) a b => do
       unless isComparable (← resolve α) do throw "`<=` on a non-scalar type"
-      pure s!"({← expr ctx a} <= {← expr ctx b})"
+      let (a, b) ← expr2 ctx a b
+      pure s!"({a} <= {b})"
     | .gt (α := α) (ord := _) (inst := _) a b => do
       unless isComparable (← resolve α) do throw "`>` on a non-scalar type"
-      pure s!"({← expr ctx a} > {← expr ctx b})"
+      let (a, b) ← expr2 ctx a b
+      pure s!"({a} > {b})"
     | .ge (α := α) (ord := _) (inst := _) a b => do
       unless isComparable (← resolve α) do throw "`>=` on a non-scalar type"
-      pure s!"({← expr ctx a} >= {← expr ctx b})"
+      let (a, b) ← expr2 ctx a b
+      pure s!"({a} >= {b})"
 
   /-- The pure primitives -/
   partial def purePrim (p : Prim) (inputs : List (Ty N)) (output : Ty N) (as : List String) :
@@ -773,7 +889,7 @@ def bindBorrowPat : {α : Ty N} → {Δ : List (Ty N)} → Pat N α Δ → Strin
   | _, _, _, _, _ => throw "unexpected pattern for a borrow"
 
 mutual
-  /-- Print a statement, its value going to `d` (`Stmt.execU`, clause for clause) -/
+  /-- Print a statement, its value going to `d` (`Stmt.execM`, clause for clause) -/
   partial def stmt {Γ : List (Ty N)} {τ : Ty N} (ctx : Ctx) (d : Dest) :
       Stmt N F G σ Γ τ → M N Unit
     | .pure e => do yield d (← expr ctx e)
@@ -805,8 +921,7 @@ mutual
       let name ← crateGlobal g targs cargs (.result τ)
       yield d s!"{name}()"
     | .scalarBinop op ty a b => do
-      let a ← expr ctx a
-      let b ← expr ctx b
+      let (a, b) ← expr2 ctx a b
       yield d (uncheckedOp op ty a b)
     | .neg ty a => do
       let a ← expr ctx a
@@ -853,17 +968,20 @@ mutual
       let as ← exprs ctx args
       match m, as, inputs with
       | .arraySlice, [a], [at_] => do
-        -- the whole array as a slice: a view into a copy of the array
+        -- the whole array as a slice (`borrowM`): a view of a new cell holding a copy of the
+        -- array; the backward function holds the array itself, by value
         let contTy ← cType at_
+        let a0 ← fresh "c"
+        emit s!"{contTy} {a0} = {a};"
         let cv ← fresh "c"
-        emit s!"{contTy} {cv} = {a};"
+        emit s!"{contTy} {cv} = {a0};"
         let n ← lenOf at_ cv
         let e ← elemOf at_
         let elemTy ← cType e
         let sliceTy ← cType (.slice e)
         let x ← fresh "x"
         emit s!"{sliceTy} {x} = (({sliceTy})\{ {cv}.data, {n} });"
-        let vs ← bindBorrowPat p x { kind := m, cont := cv, contTy, len := n, elemTy, sliceTy }
+        let vs ← bindBorrowPat p x { kind := m, cont := a0, contTy, len := n, elemTy, sliceTy }
         stmt (ctx.extend vs) d k
       | _, [c, i], [ct, _] => do
         let contTy ← cType ct
@@ -908,6 +1026,8 @@ structure FnOut (N : Type) where
 /-- The definition of the function `name` with the compiled body `s` -/
 def functionText {Γ : List (Ty N)} {τ : Ty N} (name : String) (s : Stmt N F G σ Γ τ) :
     M N (String × String) := do
+  -- a value of the type of a type parameter is a value of the model
+  for t in (← get).tenv do noViewIn "a type argument" t
   let mut ps := #[]
   let mut vars := []
   for h : i in [0:Γ.length] do
@@ -923,17 +1043,23 @@ def functionText {Γ : List (Ty N)} {τ : Ty N} (name : String) (s : Stmt N F G 
 
 /-- Compile and print one function instance: `e` is the deep term, `tenv`/`cenv` the
 interpretation of its type and const-generic parameters, `externals` the C definitions
-of the opaque types, `oracle` the arguments the functions of the crate may store into
-(`ownOracle`). A body failing the ownership discipline (`Own.check`) is not printed. -/
-def printFunction {Γ : List (Ty N)} {τ : Ty N} (oracle : F → Nat → Bool) (tenv : List (Ty N))
-    (cenv : List CArg) (externals : List (String × String)) (name : String)
+of the opaque types, `summ` the summaries of the functions of the crate (`memOracle`). A body
+is not printed when it fails the ownership discipline of the memory semantics (`Mem.ownFn`,
+on the generic body: what the theorem `Mem.fnM_ok` is about) or the check of the lifetime of
+its locals (`Mem.lifeFn`), or when a type it uses is not one the memory model renders. -/
+def printFunction [DecidableEq N] {Γ : List (Ty N)} {τ : Ty N} (summ : F → Mem.Summary)
+    (tenv : List (Ty N)) (cenv : List CArg) (externals : List (String × String)) (name : String)
     (e : Expr N F G σ Γ τ) : FnOut N :=
   match compile e with
   | .error u => { name, text := s!"/* {name}: not compiled ({reprStr u}) */", ok := false }
   | .ok s =>
-    match Own.check oracle (subst tenv cenv) s with
+    match Mem.ownFn summ s with
     | .error v => { name, text := s!"/* {name}: not printed (ownership: {reprStr v}) */", ok := false }
     | .ok _ =>
+    if !Mem.lifeFn summ s then
+      { name, text := s!"/* {name}: not printed (lifetime: a view of a local outlives it) */",
+        ok := false }
+    else
     match (functionText name s).run { tenv, cenv, externals } with
     | .ok ((text, proto), st) =>
       { name, text, proto, types := st.types, protos := st.protos, instances := st.instances,
@@ -952,10 +1078,43 @@ structure AnyDeep (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] w
   τ : Ty N
   e : Expr N F G σ Γ τ
 
-/-- The arguments each function of the crate may store into (by C base name), a fixpoint
-over the generic bodies: a function stores into an argument if its body stores into a
-buffer the argument aliases, directly or through a callee. Functions outside the table
-(no deep term) may store into every argument. -/
+/-- The summary of a function in a table (by C base name): nothing is known of a function
+which is not there -/
+def summaryOf (table : List (String × List Bool × List Bool)) (f : F) : Mem.Summary :=
+  match table.lookup (ctorName f) with
+  | some sm => ⟨fun i => sm.1.getD i true, fun i => sm.2.getD i true⟩
+  | none => Mem.Summary.any
+
+/-- The summaries of the functions of the crate for the ownership discipline of the memory
+semantics (`Mem.ownFn`): the arguments each may store into, and those its value may refer to.
+A fixpoint over the generic bodies (each body, checked against the table, has the summary the
+table gives it), iterated from the summary which stores into nothing and refers to nothing.
+Nothing is known of a function without a compiled body, or whose body is refused. When no
+fixpoint is reached (the second component), the table is empty: nothing is known of any
+function. -/
+def memOracle [DecidableEq N] (fns : List (AnyDeep N F G)) :
+    List (String × List Bool × List Bool) × Bool := Id.run do
+  -- the check of each body, compiled once
+  let checks : List ((F → Mem.Summary) → List Bool × List Bool) := fns.map fun f =>
+    let all := (f.Γ.map fun _ => true, f.Γ.map fun _ => true)
+    match compile f.e with
+    | .error _ => fun _ => all
+    | .ok s => fun o =>
+      match Mem.ownFn o s with
+      | .ok sm => sm
+      | .error _ => all
+  let mut table : List (String × List Bool × List Bool) :=
+    fns.map fun f => (f.name, f.Γ.map fun _ => false, f.Γ.map fun _ => false)
+  for _ in [0:64] do
+    let next := (fns.zip checks).map fun (f, c) => (f.name, c (summaryOf table))
+    if next == table then return (table, true)
+    table := next
+  pure ([], false)
+
+/-- The oracle of the former check of the printer (`Own.check`, phase M.0), kept to compare
+the two disciplines: the arguments each function of the crate may store into (by C base
+name), a fixpoint over the generic bodies. Functions outside the table (no deep term) may
+store into every argument. -/
 partial def ownOracle (fns : List (AnyDeep N F G)) : List (String × List Bool) := Id.run do
   let lookup (table : List (String × List Bool)) (f : F) (i : Nat) : Bool :=
     match table.lookup (ctorName f) with
@@ -982,15 +1141,17 @@ structure Report where
   printed : Nat
   total : Nat
   failures : Array String
-  /-- The instances refused by the ownership discipline (`Own`) -/
+  /-- The instances refused by the ownership discipline (`Mem.ownFn`) -/
   ownRefused : Nat := 0
+  /-- The instances refused by the check of the lifetime of the locals (`Mem.lifeFn`) -/
+  lifeRefused : Nat := 0
   /-- Summary lines for the log -/
   notes : Array String := #[]
 
 /-- Print the instances of the functions of the crate reachable from the closed ones and
 from `entries` (base name, arguments), with the external types `externals`, and
 assemble the translation unit -/
-partial def program (fns : List (AnyDeep N F G)) (externals : List (String × String))
+partial def program [DecidableEq N] (fns : List (AnyDeep N F G)) (externals : List (String × String))
     (entries : List (String × List (Ty N) × List CArg)) : Report := Id.run do
   let closed := fns.filter fun f => f.nTypes == 0 && f.nConsts == 0
   let mut work : List (Instance N) :=
@@ -998,11 +1159,8 @@ partial def program (fns : List (AnyDeep N F G)) (externals : List (String × St
   let mut seen : List String := []
   let mut outs : Array (FnOut N) := #[]
   let mut failures : Array String := #[]
-  let table := ownOracle fns
-  let oracle (f : F) (i : Nat) : Bool :=
-    match table.lookup (ctorName f) with
-    | some flags => flags.getD i true
-    | none => true
+  let (table, stable) := memOracle fns
+  let summ : F → Mem.Summary := summaryOf table
   repeat
     match work with
     | [] => break
@@ -1016,7 +1174,7 @@ partial def program (fns : List (AnyDeep N F G)) (externals : List (String × St
       if inst.targs.length != f.nTypes || inst.cargs.length != f.nConsts then
         failures := failures.push s!"/* {key}: wrong number of arguments for {f.name} */"
         continue
-      let o := printFunction oracle inst.targs inst.cargs externals key f.e
+      let o := printFunction summ inst.targs inst.cargs externals key f.e
       outs := outs.push o
       if o.ok then work := work ++ o.instances.toList
       else failures := failures.push o.text
@@ -1036,7 +1194,11 @@ partial def program (fns : List (AnyDeep N F G)) (externals : List (String × St
   text := text ++ "\n/* Prototypes */\n" ++ "\n".intercalate (protos.map (·.2)).toList ++ "\n"
   text := text ++ "\n/* Functions */\n" ++ "\n".intercalate (outs.map (·.text)).toList
   let ownRefused := (failures.filter fun f => (f.splitOn "(ownership:").length > 1).size
-  pure { text, printed := (outs.filter (·.ok)).size, total := outs.size, failures, ownRefused }
+  let lifeRefused := (failures.filter fun f => (f.splitOn "(lifetime:").length > 1).size
+  let notes := if stable then #[] else
+    #["the summaries of the functions reached no fixpoint: nothing is assumed of the callees"]
+  pure { text, printed := (outs.filter (·.ok)).size, total := outs.size, failures, ownRefused,
+         lifeRefused, notes }
 
 end
 
