@@ -20,8 +20,8 @@ model of the instance follows by its denotation theorem (`rec_inst_correct`, the
 gathered in `Inst.recOK`). A group of mutually recursive instances is correct the same way,
 the approximants of all its functions read at once (`FunNames.overrideBy`, `group_correct`,
 the hypotheses gathered in `GroupOK`; self-recursion is a group of one). A crate whose
-instances call only earlier ones, or are self-recursive, or belong to such groups, is correct
-(`crate_correct_rec`). -/
+definitions (functions and globals, of any type, `DefInst`) call only earlier ones, or are
+self-recursive, or belong to such groups, is correct (`crate_correct_rec`). -/
 
 namespace Aeneas.Deep
 
@@ -117,6 +117,20 @@ theorem CalleeOKR_iff {inputs : List (Ty N)} {τ : Ty N} (name : String) (sm : S
     cases hls'; cases hl'
     exact h
   · exact fun h => ⟨ls, l, hls, hl, h⟩
+
+omit [Repr F] [Repr G] [DecidableEq F] [inst : FunNames F N] [GlobalNames G N] in
+/-- The specification of a callee holds of any model equal to its model -/
+theorem CalleeOKV.congr {inputs : List (Ty N)} {τ : Ty N} {name : String} {sm : Summ}
+    {impl impl' : Env N (W₀.instW R C).env inputs → τ.denote (W₀.instW R C).env} (he : ∀ xs, impl xs = impl' xs)
+    (h : CalleeOKV W₀ R C prog name sm impl) : CalleeOKV W₀ R C prog name sm impl' := by
+  rwa [show impl' = impl from funext fun xs => (he xs).symm]
+
+omit [Repr F] [Repr G] [DecidableEq F] [inst : FunNames F N] [GlobalNames G N] in
+/-- The same, for a pure callee -/
+theorem CalleeOK.congr {inputs : List (Ty N)} {output : Ty N} {name : String}
+    {impl impl' : Env N (W₀.instW R C).env inputs → output.denote (W₀.instW R C).env} (he : ∀ xs, impl xs = impl' xs)
+    (h : CalleeOK W₀ R C prog name impl) : CalleeOK W₀ R C prog name impl' := by
+  rwa [show impl' = impl from funext fun xs => (he xs).symm]
 
 omit [DecidableEq F] in
 /-- A compiled function has layouts for its parameters -/
@@ -311,30 +325,69 @@ theorem group_correct (hdiv : DivOK prog) (summ : Summs) (ms : List (RecMember (
     (hcal g (fun m'' hm'' => (hQ m'' hm'' _).mpr (hg m'' hm'')) m' hm' s hc) fd calls out m'.I.name hfn hlook l hl
   exact (hQ m' hm' _).mp hfn'
 
+/-! ## The crate: definitions of any type (phase L.6) -/
+
+/-- A definition of the crate compiled into the program: a function or a global, its term of
+any type (`Inst` for a term in `Result`) -/
+structure DefInst (W₀ : WEnv N) where
+  name : String
+  R : List (Ty N)
+  C : List CArg
+  Γ : List (Ty N)
+  τ : Ty N
+  e : Expr N F G (W₀.instW R C).env Γ τ
+
+/-- The model of a definition: the denotation of its term -/
+noncomputable def DefInst.model {W₀ : WEnv N} (d : DefInst (F := F) (G := G) W₀) :
+    Env N (W₀.instW d.R d.C).env d.Γ → d.τ.denote (W₀.instW d.R d.C).env :=
+  fun xs => d.e.denote xs
+
+/-- A definition compiled into the program with the summaries `summ` (`InstOK`) -/
+def DefOK (summ : Summs) (d : DefInst (F := F) (G := G) W₀) : Prop :=
+  ∃ (s : Stmt N F G (W₀.instW d.R d.C).env d.Γ d.τ) (fd : L.FunDecl)
+    (insts : List (String × List (Ty N) × List CArg)) (out : Out) (l : Layout),
+    compile d.e = .ok s ∧ s.std ∧ compileFn summ d.name (subst d.R d.C) (substCArg d.C) s = .ok (fd, insts, out) ∧
+    prog.lookup d.name = some fd ∧ layoutAt (layoutF (maxDepth - 1)) (subst d.R d.C d.τ.value) = .ok l
+
+/-- The callees of the IR of a definition are correct at their summaries -/
+def DefInst.callees (summ : Summs) (d : DefInst (F := F) (G := G) W₀) : Prop :=
+  ∀ s, compile d.e = .ok s → s.callees W₀ d.R d.C prog summ
+
+/-- An instance in `Result` as a definition -/
+def Inst.toDef {W₀ : WEnv N} (I : Inst (F := F) (G := G) W₀) : DefInst (F := F) (G := G) W₀ :=
+  ⟨I.name, I.R, I.C, I.Γ, .result I.τ, I.e⟩
+
 include hplat hW hal in
-/-- The crate theorem with self-recursive instances: the instances of a program in an order
-where the callees of each precede it, but for its recursive calls, are all correct, provided
-each has its callees correct from the correctness of the earlier instances (`crate_correct`)
-or is self-recursive with its callees but itself correct from them (`Inst.recOK`) -/
-theorem crate_correct_rec (hdiv : DivOK prog) (summ : Summs) (insts : List (Inst (F := F) (G := G) W₀))
-    (hok : ∀ I ∈ insts, InstOK W₀ prog summ I)
-    (hcal : ∀ (i : Nat) (hi : i < insts.length),
+/-- The crate theorem: the definitions of a program (functions and globals, of any type) in an
+order where the callees of each precede it, but for the recursive calls, are all correct
+(`CalleeOKV`: `CalleeOKR` for a function in `Result`, and `CalleeOK` for the others, by
+`CalleeOKV.pure`), provided each has its callees correct from the correctness of the earlier
+definitions, or is self-recursive (`Inst.recOK`) or in a group of mutually recursive
+instances (`GroupOK`) with its callees but those correct from them -/
+theorem crate_correct_rec (hdiv : DivOK prog) (summ : Summs) (ds : List (DefInst (F := F) (G := G) W₀))
+    (hok : ∀ d ∈ ds, DefOK W₀ prog summ d)
+    (hcal : ∀ (i : Nat) (hi : i < ds.length),
       (∀ (j : Nat) (hj : j < i),
-        CalleeOKR W₀ insts[j].R insts[j].C prog insts[j].name (summ insts[j].name) insts[j].model) →
-      insts[i].callees W₀ prog summ ∨ insts[i].recOK W₀ prog summ ∨
-        ∃ ms : List (RecMember (F := F) (G := G) W₀), (∃ m ∈ ms, m.I = insts[i]) ∧
+        CalleeOKV W₀ ds[j].R ds[j].C prog ds[j].name (summ ds[j].name) ds[j].model) →
+      ds[i].callees W₀ prog summ ∨ (∃ I : Inst (F := F) (G := G) W₀, I.toDef = ds[i] ∧ I.recOK W₀ prog summ) ∨
+        ∃ ms : List (RecMember (F := F) (G := G) W₀), (∃ m ∈ ms, m.I.toDef = ds[i]) ∧
           (∀ m ∈ ms, InstOK W₀ prog summ m.I) ∧ GroupOK W₀ prog summ ms) :
-    ∀ (i : Nat) (hi : i < insts.length),
-      CalleeOKR W₀ insts[i].R insts[i].C prog insts[i].name (summ insts[i].name) insts[i].model := by
+    ∀ (i : Nat) (hi : i < ds.length),
+      CalleeOKV W₀ ds[i].R ds[i].C prog ds[i].name (summ ds[i].name) ds[i].model := by
   intro i
   induction i using Nat.strongRecOn with
   | ind i ih =>
     intro hi
-    rcases hcal i hi (fun j hj => ih j hj (by omega)) with hcs | hrec | ⟨ms, ⟨m, hm, hmI⟩, hok', hgrp⟩
-    · obtain ⟨s, fd, calls, out, l, hc, hstd, hfn, hlook, hl⟩ := hok insts[i] (List.getElem_mem hi)
-      exact fn_correct W₀ _ _ prog hW hal hplat hdiv summ insts[i].e s hc hstd (hcs s hc) fd calls out
-        insts[i].name hfn hlook l hl
-    · exact rec_inst_correct W₀ prog hW hal hplat hdiv summ insts[i] (hok _ (List.getElem_mem hi)) hrec
+    rcases hcal i hi (fun j hj => ih j hj (by omega)) with hcs | ⟨I, hI, hrec⟩ | ⟨ms, ⟨m, hm, hmI⟩, hok', hgrp⟩
+    · obtain ⟨s, fd, calls, out, l, hc, hstd, hfn, hlook, hl⟩ := hok ds[i] (List.getElem_mem hi)
+      exact fn_correctV W₀ _ _ prog hW hal hplat hdiv summ ds[i].e s hc hstd (hcs s hc) fd calls out
+        ds[i].name hfn hlook l hl
+    · have hokI : InstOK W₀ prog summ I := by
+        have h := hok ds[i] (List.getElem_mem hi)
+        rw [← hI] at h
+        exact h
+      rw [← hI]
+      exact rec_inst_correct W₀ prog hW hal hplat hdiv summ I hokI hrec
     · rw [← hmI]
       exact group_correct W₀ prog hW hal hplat hdiv summ ms hok' hgrp m hm
 

@@ -3013,3 +3013,71 @@ side: `subtle::Choice` (85, deferred: where its shape comes from), `RangeInclusi
 `core::result::Result` and `slice::IterMut` (9, opaque to the printer), closures as
 parameters (6).
 
+### L.6 The crate theorem, instantiated; the x64 step (2026-12-14)
+
+**Definitions of any type** (`CompileLCrate.lean`, `CompileLRec.lean`). The function theorem
+holds of a term of any type: `fn_correctV`, on the specification `CalleeOKV` (on the value of
+the model: the value of a `Result` which returns, the value itself otherwise), `fn_correct`
+its case on `Result` (`CalleeOKV` is `CalleeOKR` there, by definition); `CalleeOKV.pure`, the
+specification of a pure callee (`CalleeOK`) for a global or a pure function consuming nothing
+(the call sites of a global read it so). `crate_correct_rec` now takes `DefInst`s (functions
+and globals of any type; `Inst.toDef` for an instance in `Result`), with the three
+justifications (callees earlier, self-recursion, a group).
+
+**The checks** (`CompileLAuto.lean`). `DefInst.fd?` (the compiled function), `defsProg` (the
+compiled functions of the definitions, then the routines), `defsProg_lookup`,
+`defsProg_divIn`, `defsProg_allocOK` (the names distinct, none a routine's), `DefOK.of_check`
+(the IR, its standard comparisons, the compilation succeeding, the lookup, the layout),
+`CalleeOKV.congr`, `CalleeOK.congr`, `CalleeOKV.toR`. The tactics: `l_site ih` (one call site:
+the callee is the definition whose name has the same constructor, `ctorName`, compared
+syntactically; its specification moved to the call site's model by its denotation theorem
+`foo.deep_eq` for the term `foo.deep`, through `CalleeOKV.toR` or `CalleeOKV.pure` by the
+head of the goal), `l_callees ih` (one definition: its IR by `rfl`, its callees unfolded),
+`l_defs_ok hlook hcomp` and `l_crate_callees` (all the definitions). Lessons: in a quotation,
+`obtain rfl` names a hypothesis `rfl✝` (use `subst`), and the lemmas of `simp only` need
+`mkIdent`; `trivial` on a specification tries `decide` and blows the heartbeats; `refine ⟨?_,
+?_⟩` unfolds a definition to an `∃` (use `apply And.intro`); `IExpr.denote` of a global needs
+`simp only [IExpr.denote]` before `exact` (the elaborator does not unfold it).
+
+**The driver** (`LDriver.lean`). `#deep_l_theorem crate`: the closed definitions compiled to L
+and not recursive (from `compileCrate`, the others and their callers reported), callees first
+(from the constructors of the crate's enumerations each deep term uses), and in the crate's
+namespace `lDefs`, `lSumm` (the summaries `compileCrate` infers; `consumed := []` literally
+when no definition consumes, so that a pure callee consumes nothing by `rfl`), `lProg`,
+`l_correct_of`, `l_compiled`, `l_names`, `l_correct`. The functions' `DecidableEq` (the
+recursion of the crate theorem overrides them) is derived when missing.
+
+**What is evaluated by the compiled code.** `l_compiled` (each definition compiles) and
+`l_names` (the names distinct) are `native_decide`: the kernel evaluates the compilation of a
+small function but the six of modinv together reach 21 GB and are killed (the loop body
+alone about a minute), and the elaborator's `rfl` on `compileFn` is killed too; the names,
+built from the derived `Repr` (`ctorName` through `reprStr`, `Format.pretty`,
+`String.splitOn`), reduce neither in the kernel nor in the elaborator. `l_correct_of`
+depends only on the axioms of the compiler's theorems (those of `crate_correct`); `l_correct`
+adds the two `native_decide` axioms. A table of names given by the crate (literal strings per
+constructor) would make the names reduce.
+
+**Tests.** `tests/lean/Modinv/ExampleL.lean`: `#deep_l_theorem modinv` (6 definitions: `P`,
+`mul_mod`, the loop body and the loop, `pow_mod`, `inv_mod`, in about 5 s) and `inv_mod_l`,
+`inv_mod_l_correct` without hypotheses but the platform; a guard that `lProg` has the
+functions of `compileCrate`'s program at every name. `Aeneas/Deep/Tests/LCrate.lean`: the
+test crate (`mul2_add1`, the loop body and the loop of `sum`; `i32_id`, `is_even`, `is_odd`
+left out as recursive).
+
+**The x64 step** (`tests/lean/Modinv/L/run.sh`, `harness.c`). The samples of modinv (the
+values of `Example.lean`, as `C/harness.c` checks): the program `#deep_l` prints with a `main`
+calling the function on constants, run by con-agua's interpreter (`e2e-l run`: 8/8), compiled
+to x86-64 by con-agua's verified compiler (`e2e-l asm`, the assembly checked by
+`clang --target=x86_64-unknown-linux-gnu`: x86-64 ELF objects), and the executables (the
+entry `ca_start` with a lazily reserved region of 2^36 bytes, the verdict `ok R`) built and
+run on x86-64 Linux (natively, or `RUNNER=docker` in a linux/amd64 container); on this
+machine (arm64 macOS, no Docker daemon) the runs are skipped.
+
+**Validation.** `Aeneas` builds, no `sorry`; the axioms as above; `tests/lean` builds; dalek
+builds, its L output unchanged.
+
+**Next.** The x86-64 runs of `Modinv/L/run.sh` on an x86-64 Linux machine (natively: `E2E_L=…
+sh Modinv/L/run.sh`); the same for the test crate and dalek's functions; a table of names given
+by the crate, so that the name checks reduce in the kernel; `#deep_l_theorem` for the
+recursive definitions (their groups) and the generic instances.
+

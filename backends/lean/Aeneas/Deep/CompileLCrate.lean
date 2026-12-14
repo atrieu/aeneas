@@ -145,21 +145,55 @@ theorem range_slice_map (ws : List L.Word) (o k : Nat) (h : o + k ≤ ws.length)
     simp [L.Locals.init, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show o + j < ws.length by omega)]
   · rfl
 
+/-- The specification of a callee whose model has any type (phase L.6): on each value of the
+model (the value of a `Result` which returns, the value itself otherwise), the run of
+`CalleeOKR`; it is `CalleeOKR` on a `Result` (by definition), and gives `CalleeOK` on any other
+type when no parameter is consumed (`CalleeOKV.pure`) -/
+def CalleeOKV {inputs : List (Ty N)} {τ : Ty N} (name : String) (sm : Summ)
+    (impl : Env N (W₀.instW R C).env inputs → τ.denote (W₀.instW R C).env) : Prop :=
+  ∃ ls l, layoutsAt (layoutF (maxDepth - 1)) (substs R C inputs) = .ok ls ∧
+    layoutAt (layoutF (maxDepth - 1)) (subst R C τ.value) = .ok l ∧
+    ∀ (xs : Env N (W₀.instW R C).env inputs) (v : τ.value.denote (W₀.instW R C).env),
+      Ty.toValue (impl xs) = some v → ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word), ArenaOK mem →
+      (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls inputs xs ws →
+      ArgsOwned mem (.tuple ls) ws (outP (consumedPos ls sm.consumed)) → Nb ≤ free mem →
+      ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧
+        MemExtW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) mem mem' ∧ top mem' ≤ top mem + Nb ∧
+        RepF (W₀.instW R C) fr mem' l τ.value v ws' ∧
+        OutW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) (top mem) mem' l ws' sm.owned
+
+omit [Repr F] [Repr G] [FunNames F N] [GlobalNames G N] in
+/-- A callee with a model of a type which is not a `Result`, consuming no parameter: the
+specification of a pure callee -/
+theorem CalleeOKV.pure {inputs : List (Ty N)} {τ : Ty N} (hτ : τ.isResult = false) (name : String) (sm : Summ)
+    (hsm : sm.consumed = []) (impl : Env N (W₀.instW R C).env inputs → τ.denote (W₀.instW R C).env)
+    (h : CalleeOKV W₀ R C prog name sm impl) : CalleeOK W₀ R C prog name impl := by
+  obtain ⟨ls, l, hls, hl, hrun⟩ := h
+  rw [hsm, consumedPos_nil] at hrun
+  cases τ
+  all_goals first | (simp [Ty.isResult] at hτ; done) | skip
+  all_goals exact ⟨ls, l, hls, hl, fun xs => by
+    obtain ⟨Nb, hNb⟩ := hrun xs (impl xs) rfl
+    refine ⟨Nb, fun fr mem ws hok hfrb hrep hfree => ?_⟩
+    obtain ⟨n, mem', ws', hrun', hext, htop, hrep', -⟩ :=
+      hNb fr mem ws hok hfrb hrep (ArgsOwned_none outP_nil _ _ _) hfree
+    exact ⟨n, mem', ws', hrun', hext.mono fun _ h => ownW_none outP_nil _ _ _ h, htop, hrep'⟩⟩
+
 include hplat hW hal in
 /-- The function theorem: a function of the program compiled from the deep term of an
 instance `name` (its callees correct at their summaries) computes, on words representing any
 arguments whose consumed positions are owned, in a well-formed arena with enough free words,
-words representing the result of the term whenever it returns, writing below the old top only
-into the consumed blocks, its result owning the positions of its summary in those or fresh
-blocks (phase L.5d G4) -/
-theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
-    (e : Expr N F G (W₀.instW R C).env Γ (.result τ)) (s : Stmt N F G (W₀.instW R C).env Γ (.result τ))
+words representing the value of the term (the value of its result when it returns, phase
+L.6), writing below the old top only into the consumed blocks, its result owning the
+positions of its summary in those or fresh blocks (phase L.5d G4) -/
+theorem fn_correctV (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
+    (e : Expr N F G (W₀.instW R C).env Γ τ) (s : Stmt N F G (W₀.instW R C).env Γ τ)
     (hc : compile e = .ok s) (hstd : s.std) (hcal : s.callees W₀ R C prog summ) (fd : L.FunDecl)
     (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
     (hfn : compileFn summ name (subst R C) (substCArg C) s = .ok (fd, insts, out))
     (hlook : prog.lookup name = some fd) (l : Layout)
-    (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l) :
-    CalleeOKR W₀ R C prog name (summ name) (fun xs => e.denote xs) := by
+    (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ.value) = .ok l) :
+    CalleeOKV W₀ R C prog name (summ name) (fun xs => e.denote xs) := by
   simp only [compileFn, Bind.bind, Except.bind] at hfn
   generalize hpc : paramCtx (subst R C) Γ = pc at hfn
   cases pc with
@@ -181,11 +215,11 @@ theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : T
     let st₀ : St N := { next := Layout.sizes ls, resolve := subst R C, resolveC := substCArg C }
     set own₀ := consumedPos ls (summ name).consumed with hown₀
     refine ⟨ls, l, hls', hl, fun xs v hv => ?_⟩
-    have hl' : layout st₀.resolve (Ty.result τ).value = .ok l := hl
+    have hl' : layout st₀.resolve τ.value = .ok l := hl
     have hS := stmt_correctO W₀ R C prog hW hal hplat hdiv (st := st₀) rfl rfl (fieldLocals_range_below _ _ _)
       own₀ (d := .ret) (l := l) trivial (fun _ h => by cases h) s hstd hcal body st out' hb hl'
     have hv' : s.execU xs = some v :=
-      Stmt.execU_of_exec_ok s xs v (by rw [compile_correct e s hc xs]; exact (ofResult_eq_some _ _).mp hv)
+      Stmt.execU_of_exec s xs v (by rw [compile_correct e s hc xs]; exact hv)
     obtain ⟨Nb, hS'⟩ := hS.2 xs v hv'
     refine ⟨Nb, fun fr mem ws hok hfrb hrep hargs hfree => ?_⟩
     -- the frame of the call holds the words of the arguments
@@ -276,6 +310,19 @@ theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : T
     unfold L.run
     rw [hinv]
     simp only [Except.map, L.Sig.retVal, L.Sig.retOr]
+
+include hplat hW hal in
+/-- The function theorem on a term in `Result`: its callees correct at their summaries, the
+function computes the words of the result of the term whenever it returns -/
+theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
+    (e : Expr N F G (W₀.instW R C).env Γ (.result τ)) (s : Stmt N F G (W₀.instW R C).env Γ (.result τ))
+    (hc : compile e = .ok s) (hstd : s.std) (hcal : s.callees W₀ R C prog summ) (fd : L.FunDecl)
+    (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
+    (hfn : compileFn summ name (subst R C) (substCArg C) s = .ok (fd, insts, out))
+    (hlook : prog.lookup name = some fd) (l : Layout)
+    (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l) :
+    CalleeOKR W₀ R C prog name (summ name) (fun xs => e.denote xs) :=
+  fn_correctV W₀ R C prog hW hal hplat hdiv summ e s hc hstd hcal fd insts out name hfn hlook l hl
 
 /-! ## The crate -/
 

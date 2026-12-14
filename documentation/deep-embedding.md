@@ -486,7 +486,10 @@ end-to-end theorems (`inv_mod_c_correct` for the IR and the C, `inv_mod_l_correc
 the L function, by `fn_correct`) and the sample values, `Modinv/GenC.lean` prints the C
 and `Modinv/C/run.sh` runs it against the harness; `Modinv/GenL.lean` prints the L
 program (`build/examples/modinv.l`, all six functions, which the vendored interpreter
-runs).
+runs). `Modinv/ExampleL.lean` proves that program correct with no hypothesis but the
+platform (`#deep_l_theorem modinv`, `inv_mod_l`), and `Modinv/L/run.sh` runs its samples on
+con-agua's interpreter and compiles them to x86-64 with con-agua's `e2e-l asm` (the executables,
+`Modinv/L/harness.c`, run on an x86-64 Linux runner).
 
 The printer is checked by differential testing: `Aeneas/Deep/Tests/C/run.sh` generates
 the C of the hand-written terms of `Tests.lean`, compiles it with `harness.c` and runs the
@@ -674,6 +677,30 @@ once (`FunNames.overrideBy`, `group_correct`, the hypotheses in `GroupOK`): the 
 induction of a `mutual` block has a step per function assuming only the functions it calls,
 the others read as an approximant which never returns, whose postcondition holds vacuously
 (`Tests/LRec.lean`, `is_even` and `is_odd`).
+
+**The crate theorem, instantiated** (phase L.6, `CompileLAuto.lean`, `LDriver.lean`). The
+function theorem holds of a term of any type (`fn_correctV`, the specification `CalleeOKV` on
+the value of the model, the value of a `Result` or the value itself): `CalleeOKR` on a
+`Result`, and the specification of a pure callee (`CalleeOK`) for a global or a pure function
+consuming nothing (`CalleeOKV.pure`). `crate_correct_rec` takes the definitions of a crate
+(`DefInst`, functions and globals of any type), callees first. For a crate, its program is the
+compiled functions of its definitions followed by the routines (`defsProg`), and the
+hypotheses reduce to checks: the IR of each definition (evaluated by `rfl`), its standard
+comparisons (`simp`), its compilation to L (`DefInst.fd?`) and its layout (`DefOK.of_check`),
+the lookups of the program (comparisons of names, `defsProg_lookup`), and the callees of each,
+the earlier definitions whose models are the call sites' by the denotation theorems
+(`CalleeOKV.congr`). The tactics `l_defs_ok` and `l_crate_callees` (and `l_callees`, `l_site`
+for one definition, one call site: the callee is the definition of the same name, its
+denotation theorem `foo.deep_eq` for the term `foo.deep`) discharge them, and
+`#deep_l_theorem crate` states and proves the whole: for the closed definitions compiled to L
+and not recursive (callees first, the others reported), `lDefs`, `lSumm` (the summaries
+`compileCrate` infers), `lProg` (the program `#deep_l` prints), `l_correct_of` (any program
+holding the compiled functions) and `l_correct` (in `lProg`). Two checks are evaluated by the
+compiled code (`native_decide`: `l_compiled`, each definition compiles; `l_names`, the names
+are distinct): the kernel can evaluate the compilation of a small function but runs out of
+memory (over 20 GB) on the six of modinv, and the names of the functions, built from their
+`Repr` (`ctorName`), do not reduce; `l_correct_of` itself depends only on the axioms of the
+compiler's theorems.
 
 ## Performance
 

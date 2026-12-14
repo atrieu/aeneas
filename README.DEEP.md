@@ -105,7 +105,17 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   theorem by fixpoint induction: `Tests/LRec.lean` proves `i32_id`, and `is_even`/`is_odd`,
   end to end). Not yet: 128-bit division and shifts by a variable amount. The modinv example compiles 6/6 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
-  `build/examples/modinv.l`); `inv_mod_l_correct` instantiates `fn_correct`.
+  `build/examples/modinv.l`). **The crate theorem, instantiated** (phase L.6):
+  `#deep_l_theorem crate` (`LDriver.lean`) states and proves, for the closed definitions of a
+  crate compiled to L and not recursive, callees first, that they are correct in their program
+  (`l_correct`, no hypothesis but the platform; `l_correct_of` for any program holding the
+  compiled functions), by the tactics `l_defs_ok` and `l_crate_callees` (`CompileLAuto.lean`)
+  and the denotation theorems; that each definition compiles and that the names are distinct
+  are evaluated by the compiled code (`native_decide`). `Modinv/ExampleL.lean` does it for the
+  six definitions of modinv (`inv_mod_l`: the L function `inv_mod` returns the word of the
+  result); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
+  x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
+  runner.
   Dalek: 1,207/1,582 instances, including the field and scalar multiplications of the
   64-bit backend; of the others, 275 do not compile to the IR, 85 use the opaque
   `subtle::Choice`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the

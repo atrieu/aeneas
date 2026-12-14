@@ -23,6 +23,8 @@ exponentiation. This file walks through the pipeline of `PLAN-compiler.md` on it
    to `build/examples/modinv.l`; the vendored interpreter returns the same values, and
    the function theorem `fn_correct`, instantiated: the L function `inv_mod` returns the
    word of the result whenever the model returns, in any arena with enough free words.
+   `ExampleL.lean` proves the whole program correct with no hypothesis but the platform
+   (`#deep_l_theorem modinv`, phase L.6).
 -/
 
 open Aeneas Aeneas.Std Aeneas.Deep

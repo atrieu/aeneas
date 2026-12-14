@@ -23,6 +23,8 @@ public import Aeneas.Deep.CompileLInPlace
 public import Aeneas.Deep.CompileLDiv
 public import Aeneas.Deep.CompileLCrate
 public import Aeneas.Deep.CompileLRec
+public import Aeneas.Deep.CompileLAuto
+public import Aeneas.Deep.LDriver
 public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics
 public import Aeneas.Deep.L.Ser
@@ -31,3 +33,4 @@ public import Aeneas.Deep.Tests.L
 public import Aeneas.Deep.CDriver
 public import Aeneas.Deep.Tests
 public import Aeneas.Deep.Tests.LRec
+public import Aeneas.Deep.Tests.LCrate
