@@ -140,6 +140,20 @@ type closed_type_info = {
           parameters, for instance the allocator of [Vec]) *)
 }
 
+(** Is the descriptor of the type read from its Lean model? An opaque type of
+    the crate's enumeration (the type of another crate, which the user defines
+    in Lean) without parameters: its descriptor is the constant [TypeName.X.ty],
+    defined with [deep_model_ty%] ([Aeneas/Deep/Model.lean]) as the descriptor
+    of the model when the model is a definition of a described type (a tuple
+    struct with one field, which Aeneas translates to an alias of the field's
+    type), and as the opaque type otherwise. *)
+let type_has_model_ty (info : closed_type_info) : bool =
+  (not info.is_builtin)
+  && info.decl.kind = Opaque
+  && info.decl.builtin_info = None
+  && info.decl.generics.types = []
+  && info.decl.generics.const_generics = []
+
 (** The closed world of the crate being extracted, computed by
     {!extract_type_names} at the beginning of the deep section (the printer is
     not reentrant, like the shallow printer's global configuration). *)
@@ -472,6 +486,7 @@ let rec deep_ty (span : Meta.span) (ctx : extraction_ctx) (tenv : deep_tyenv)
   | TAdt (TAdtId id, generics) -> (
       match closed_type_info id with
       | None -> escape_ty tenv ty
+      | Some info when type_has_model_ty info -> Some (info.ctor_name ^ ".ty")
       | Some info -> (
           let types = filter_type_args info.keep_types generics.types in
           match
@@ -756,6 +771,29 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
   F.pp_print_string fmt "deriving Repr, DecidableEq";
   F.pp_close_box fmt ();
   F.pp_print_break fmt 0 0;
+  (* The descriptors of the external types without parameters, read from their
+     Lean models (see {!type_has_model_ty}) *)
+  List.iter
+    (fun (id, info, _) ->
+      if type_has_model_ty info then (
+        let span = info.decl.item_meta.span in
+        let name = ctx_get_type (Some span) (TAdtId id) ctx in
+        F.pp_print_break fmt 0 0;
+        F.pp_print_string fmt
+          ("/-- The descriptor of the external type `" ^ name
+         ^ "`: that of its Lean model when the model is a definition of a \
+            described type, the opaque type otherwise -/");
+        F.pp_print_break fmt 0 0;
+        F.pp_open_hovbox fmt ctx.indent_incr;
+        F.pp_print_string fmt
+          ("@[reducible] def " ^ info.ctor_name ^ ".ty : " ^ deep_prefix
+         ^ "Ty " ^ type_name_enum ^ " :=");
+        F.pp_print_space fmt ();
+        F.pp_print_string fmt
+          ("deep_model_ty% " ^ name ^ " (.adt " ^ info.ref ^ " [] [])");
+        F.pp_close_box fmt ();
+        F.pp_print_break fmt 0 0))
+    infos;
   (* The [TypeNames] instance *)
   F.pp_print_break fmt 0 0;
   F.pp_open_vbox fmt ctx.indent_incr;
@@ -2025,12 +2063,25 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
     F.pp_print_string fmt ")";
     F.pp_close_box fmt ()
   in
-  let eta_leaf (q : qualif) : unit =
+  let eta_leaf ?(unfold = false) (q : qualif) : unit =
     let mk_shallow (args : texpr list) : texpr =
       [%add_loc] mk_apps span app args
     in
-    extract_deep_eta_leaf span ctx tenv fresh env fmt (qualif_tag ctx q)
+    extract_deep_eta_leaf span ctx tenv fresh env fmt ~unfold (qualif_tag ctx q)
       mk_shallow args expected
+  in
+  (* A call to a function with trait clauses at trait instances (no trait
+     clause of the enclosing definition): the Lean model of the function may
+     unfold, at these instances, to calls of the closed world
+     ([deep_unfold%], [Aeneas/Deep/Model.lean]) *)
+  let at_trait_instances (generics : generic_args) : bool =
+    generics.trait_refs <> []
+    && List.for_all
+         (fun (tr : trait_ref) ->
+           match tr.trait_id with
+           | TraitImpl _ -> true
+           | _ -> false)
+         generics.trait_refs
   in
   match (app.e, args) with
   | Qualif { id = LoopOp; _ }, [ _; _ ] -> print_simple ".loop" args
@@ -2213,7 +2264,7 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
                 && deep_ty_def span ctx tenv isig.output = output
             | _ -> true
           in
-          if not sig_ok then eta_leaf q
+          if not sig_ok then eta_leaf ~unfold:(at_trait_instances generics) q
           else
             let targs = filter_type_args info.keep_fun_types generics.types in
             (* The primitives at fixed trait instances keep only the type
@@ -2225,7 +2276,7 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
             in
             extract_deep_call span ctx tenv fresh env fmt info.fun_ref targs
               generics.const_generics isig.inputs isig.output args
-      | _ -> eta_leaf q)
+      | _ -> eta_leaf ~unfold:(at_trait_instances generics) q)
   | ( Qualif { id = FunOrOp (Fun (Pure ToResult)); _ },
       [
         {
@@ -2343,11 +2394,16 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
     ]}
     [mk_shallow] builds the shallow expression from the (fresh) variables
     standing for the arguments. [expected] is the type of the whole application,
-    if known. *)
+    if known. With [unfold], the same through the elaborator [deep_unfold%],
+    which tries the Lean model of the function first:
+    {[
+      (deep_unfold% TAG TY (fun (x : T1) (y : T2) => (SHALLOW : T)) [x', y'])
+    ]} *)
 and extract_deep_eta_leaf (span : Meta.span) (ctx : extraction_ctx)
     (tenv : deep_tyenv) (fresh : unit -> fvar_id) (env : denv)
-    (fmt : F.formatter) (tag : string) (mk_shallow : texpr list -> texpr)
-    (args : texpr list) (expected : ty option) : unit =
+    (fmt : F.formatter) ?(unfold = false) (tag : string)
+    (mk_shallow : texpr list -> texpr) (args : texpr list)
+    (expected : ty option) : unit =
   (* Fresh variables for the arguments *)
   let vars =
     List.map
@@ -2368,10 +2424,11 @@ and extract_deep_eta_leaf (span : Meta.span) (ctx : extraction_ctx)
   in
   let leaf_ty = mk_arrows (List.map (fun (v : fvar) -> v.ty) vars) shallow.ty in
   F.pp_open_hovbox fmt ctx.indent_incr;
-  List.iter (fun _ -> F.pp_print_string fmt "(.app ") args;
+  if not unfold then List.iter (fun _ -> F.pp_print_string fmt "(.app ") args;
   (* The leaf *)
   F.pp_open_hovbox fmt ctx.indent_incr;
-  F.pp_print_string fmt ("(.leaf " ^ tag);
+  F.pp_print_string fmt
+    ((if unfold then "(deep_unfold% " else "(.leaf ") ^ tag);
   F.pp_print_space fmt ();
   F.pp_print_string fmt (deep_ty_def span ctx tenv leaf_ty);
   F.pp_print_space fmt ();
@@ -2391,15 +2448,26 @@ and extract_deep_eta_leaf (span : Meta.span) (ctx : extraction_ctx)
     F.pp_print_space fmt ());
   extract_annotated_shallow span ctx' fmt shallow;
   if args <> [] then F.pp_print_string fmt ")";
-  F.pp_print_string fmt ")";
+  if not unfold then F.pp_print_string fmt ")";
   F.pp_close_box fmt ();
   (* The arguments *)
-  List.iter
-    (fun arg ->
-      F.pp_print_space fmt ();
-      extract_deep_texpr span ctx tenv fresh env fmt arg;
-      F.pp_print_string fmt ")")
-    args;
+  if unfold then (
+    F.pp_print_space fmt ();
+    F.pp_print_string fmt "[";
+    Collections.List.iter_link
+      (fun () ->
+        F.pp_print_string fmt ",";
+        F.pp_print_space fmt ())
+      (fun arg -> extract_deep_texpr span ctx tenv fresh env fmt arg)
+      args;
+    F.pp_print_string fmt "])")
+  else
+    List.iter
+      (fun arg ->
+        F.pp_print_space fmt ();
+        extract_deep_texpr span ctx tenv fresh env fmt arg;
+        F.pp_print_string fmt ")")
+      args;
   F.pp_close_box fmt ()
 
 (** {1 Declarations} *)

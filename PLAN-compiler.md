@@ -3118,3 +3118,72 @@ The stores in place are unchanged (306/331 by the analysis). The outputs are kep
 Not done: building the repository's `ForHumans` and `Proofs` against the development Aeneas
 (the trial builds `Curve25519Dalek.Deep` and what it imports).
 
+### External code from its Lean models: `subtle` (2026-12-14)
+
+**The problem.** The largest blockers left on dalek were `subtle`: the opaque type `Choice`
+(85 functions with no layout in L), and the leaves `Into::into` (32, all conversions between
+`Choice`, `u8` and `bool`), `conditional_negate` (22), dalek's `is_identity` (12),
+`conditional_swap` (4). The printer knows these by name: Charon gives `subtle::Choice` as
+opaque, and a call to a function with trait clauses is a shallow leaf. The Lean side knows
+more: the repository defines `subtle.Choice` as `U8`, the default methods and the blanket
+implementations are Lean definitions (the user's faithful bodies, the library's
+`core.convert.IntoFrom.into`, the generated `is_identity`), and the trait instances are
+structure values. So the generated file reads them when it is elaborated.
+
+**The elaborators** (`Aeneas/Deep/Model.lean`), untrusted: the denotation theorem of each
+function, checked by the kernel, covers what they produce. `deep_model_ty% T fallback`: the
+descriptor of the Lean model `T` when it is a definition of a scalar or boolean type,
+`fallback` otherwise. `deep_unfold% tag ty f [args]`: the shallow function `f` (`fun x y => g
+inst x y`) is unfolded (`headNorm`: β, `let`, the projections of the structure values the
+instances are, the definitions, up to the monadic operations and the functions of the closed
+world, `closedFun?`: the constructor of `FunName` named after the constant, relative to some
+enclosing namespace, whose entry in the table is checked to be the constant) and reified
+(`reifyM`: `bind`, `ok`, calls of the closed world; `reifyPure`: variables and tuples); the
+deep arguments must be variables or literals (substituted, shifted under the binders); on any
+failure, the leaf as before.
+
+**The printer** (`ExtractDeep.ml`). An opaque type of the crate without parameters
+(`type_has_model_ty`) has a descriptor constant `TypeName.T.ty` defined with
+`deep_model_ty%`, used at every occurrence. A call to a function not in the closed world whose
+trait arguments are all instances is printed through `deep_unfold%` (`at_trait_instances`,
+`extract_deep_eta_leaf ~unfold`).
+
+**The opaque functions.** The 17 scalar operations of `subtle` dalek calls (the operators and
+conversions of `Choice`, `ct_eq` on `u8`/`u16`, `conditional_select`/`assign`/`swap` on
+`u8`/`u32`/`u64`) are opaque constants with contracts in the repository: no definition to
+translate. `build/dalek-trial/SubtleModels.lean` (copied into the clone by `pipeline.sh`)
+gives each a Lean model, branch-free (`conditional_select a b c` is `a ^ (m & (a ^ b))` with
+`m = c * MAX`, which does not overflow on a valid choice; `ct_eq` is the comparison cast to
+`u8`), its deep term (named `f.deep`, so the drivers take it as the body of `f`), `model_eq`
+(by `deep_rfl`), the check that it has the signature of the table (`rfl`), `model_spec` (the
+model meets the contract; the mask identities by `bv_tac`), and the assumption
+`subtle.Models` (each opaque function is its model) from which the repository's 16
+contracts on these functions are derived (`subtle.Models.*_contract`, stated on the
+repository's own `…Contract` definitions).
+
+**Numbers** (dalek, `pipeline.sh S4 --translate`; before in parentheses). IR: 1,415/1,926 terms
+of the crate compile (1,349), and the 17 models. C: 1,371/1,613 functions (1,284/1,596),
+24,481 lines, no warning, 5 ownership refusals (9). L: 1,376/1,613 (1,209/1,596): 1,211 of the
+1,212 functions of the last run are identical (`FieldElement51::to_bytes` now copies its
+argument before `reduce`: with more compiled callers the summaries do not make it consume its
+parameter), 150 functions of the crate are new, and the 17 models, none with a branch. Of the
+237 others: 221 do not compile to the IR, 10 use types with no layout, 6 take closures.
+Stores in place: 358/391 by the analysis (306/331).
+
+**Tests.** `Aeneas/Deep/Tests/Model.lean` (the descriptor of a model, of a structure, of an
+unknown name; a generic function through a default method unfolded to three calls, with the
+exact term; an opaque function and a body with a scalar operation left as leaves).
+`tests/src/deep-models.rs` (new, Lean only): a provided method and a generic function at an
+instance unfold and compile, a body with an `if` stays a leaf. The regenerated tests
+(`Closures`, `Scalars`, `Traits`: the calls at instances now through `deep_unfold%`) compile
+the same terms as before.
+
+**Left.** `ct_eq` on slices (7 leaves, and the `ct_eq` of the field elements, points and
+scalars which call it), `conditional_select` on arrays and `CtOption` (an opaque generic
+function has no definition to unfold: it needs an entry of the closed world per instance,
+and a model with a loop); the generic functions of the crate with loops or matches
+(`LookupTable::select`, 72 leaves) and the clause methods of the iterators; the reifier
+handles calls, `bind`, `ok`, variables and tuples only (no scalar operation, so
+`u64::from(u32)` stays a leaf). The local ocamlformat (0.29) is not the project's (0.27):
+`ExtractDeep.ml` is formatted by hand.
+

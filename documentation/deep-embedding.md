@@ -271,6 +271,51 @@ builtins of the translation (`@assert`, `@toResult`, `@arrayIndex`, …).
 Helper abbreviations keep hand-written terms short: `.lit τ c`, `.call name τ f`,
 `.pair a b`, `.app2`, `.app3`.
 
+### What is read from the Lean models
+
+The printer sees the crate it translates. Of what is outside (the types and functions of
+other crates, which the user defines in Lean; the models of the standard library) it knows
+the names only. Two elaborators (`Aeneas/Deep/Model.lean`) read the Lean definitions when the
+generated file is elaborated, and are what the printer emits at these places. Neither is
+trusted: the result is a deep term like any other, and the theorem `f.deep_eq` of the function
+it belongs to, checked by the kernel, states that it denotes the shallow code (whose
+definitions the kernel unfolds as the elaborator did).
+
+- **External types.** For an opaque type of the crate's enumeration without parameters, the
+  deep section defines its descriptor,
+  `@[reducible] def TypeName.T.ty : Ty TypeName := deep_model_ty% T (.adt (.crate TypeName.T) [] [])`,
+  and uses `TypeName.T.ty` wherever the type occurs. When the Lean model `T` is a definition
+  of a scalar or boolean type (`def subtle.Choice : Type := U8`, as Aeneas translates a tuple
+  struct with one field), the descriptor is the descriptor of that type: a value of the type
+  is a value of its model for the compilers too (a `u8`, one word). Otherwise (an axiom, a
+  structure) it is the opaque type, as before.
+- **Calls at trait instances.** A call to a function with trait clauses whose trait arguments
+  are all instances (no clause of the enclosing definition) is printed
+  `(deep_unfold% TAG TY (fun (x : T₁) (y : T₂) => (f inst x y : T)) [x', y'])`. The elaborator
+  unfolds the Lean definition of `f` at the instances: β, `let`, the projections of the
+  instances (structure values) and the definitions in between, down to the monadic operations
+  and to the functions of the closed world (those whose entry in the table `FunNames` is the
+  constant). When the result is made of calls to closed functions sequenced by `bind` and
+  returning variables or tuples of variables, it is the deep term of that code, the calls
+  being `.call (.crate …)` nodes (the deep arguments, variables or literals, are substituted
+  and shifted under the binders); otherwise the leaf
+  `(.app (.app (.leaf TAG TY (fun …)) x') y')`, as before. So a default method of a trait, a
+  blanket implementation or a small generic function called at an instance compiles like its
+  body written out: `x.into()` at an instance of `From` is the call of the `from` of the
+  instance (`core.convert.IntoFrom.into inst x` is `inst.from x`), `subtle`'s
+  `conditional_negate` at a field element is its negation then its `conditional_assign`.
+  Tests: `Aeneas/Deep/Tests/Model.lean`, `tests/src/deep-models.rs`.
+
+A function of the closed world which is *opaque* in Lean (an external function declared with
+a contract) has no definition to unfold and no deep term: the compiled program calls it by
+name. A crate can give it a body by defining, next to the generated file, a deep term of the
+same name (`subtle.Choice.unwrap_u8.deep` in the namespace of the crate, picked up by
+`#deep_c` and `#deep_l` like the generated ones): a *model* of the function, related to the
+opaque constant by an assumption (the function is its model). The dalek trial does it for
+the scalar operations of `subtle` (`build/dalek-trial/SubtleModels.lean`: the models are
+written without a branch on the secret, each is proved to meet the contract the repository
+declares, and the repository's contracts follow from the assumption).
+
 ## The tactics
 
 - `deep_rfl` closes `lhs = rhs` with `Eq.refl lhs` and lets the **kernel** check the
@@ -429,12 +474,14 @@ import MyCrate.Deep
 set_option maxRecDepth 1000000 in
 set_option maxHeartbeats 0 in
 #deep_c "mycrate.c" MyCrate
-  externals := [("subtle_Choice", "struct subtle_Choice { uint8_t f0; };")]
+  externals := [("other_Handle", "struct other_Handle { uint64_t f0; };")]
   entries := [("list_nth", [.scalar (.u .U32)], [])]
 ```
 
 `externals` gives the C definitions of the opaque types of the closed world (external
-types, by C name), `entries` asks for instances of generic functions which no closed
+types, by C name; an external type whose Lean model is a scalar type needs none, its
+descriptor is the scalar's, see "What is read from the Lean models"), `entries` asks for
+instances of generic functions which no closed
 function reaches. The command evaluates the printer with the Lean interpreter
 (`evalExpr`), which needs the generated enumerations to derive `Repr` (the printer
 derives the C names of the functions, globals and types from the names of their

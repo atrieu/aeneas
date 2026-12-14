@@ -1351,11 +1351,11 @@ def test_question_mark_ok.deep :
             (core.result.Result.is_ok r1 : Result Bool))) (.var .zero)) .var
   (.bind (.assert (.bool (.var .zero))) .ignore
   (.bind
-    (.app (.leaf (.fn "core::result::{core::result::Result<T, E>}::unwrap")
-            (.arrow (.adt (.crate TypeName.core_result_Result) [(.scalar (.u .U32)), .unit] []) (.result (.scalar (.u .U32))))
-            (fun (r1 : core.result.Result Std.U32 Unit) =>
-            (core.result.Result.unwrap core.fmt.DebugUnit r1 : Result Std.U32)))
-      (.var (.succ .zero))) .var
+    (deep_unfold% (.fn "core::result::{core::result::Result<T, E>}::unwrap")
+      (.arrow (.adt (.crate TypeName.core_result_Result) [(.scalar (.u .U32)), .unit] []) (.result (.scalar (.u .U32))))
+      (fun (r1 : core.result.Result Std.U32 Unit) =>
+      (core.result.Result.unwrap core.fmt.DebugUnit r1 : Result Std.U32))
+      [(.var (.succ .zero))]) .var
   (.assert (.eq (.var .zero) (.uscalarLit .U32 6 (by decide))))))))
 
 theorem test_question_mark_ok.deep_eq :

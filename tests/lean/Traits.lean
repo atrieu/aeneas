@@ -982,11 +982,11 @@ def h1.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.adt (.crate TypeName.Wrapper) [(.scalar (.u .U64))] [])]
     (.result (.scalar (.u .U64))) :=
-  (.app (.leaf (.fn "traits::{impl traits::ToU64 for traits::Wrapper<T>}::to_u64")
-          (.arrow (.adt (.crate TypeName.Wrapper) [(.scalar (.u .U64))] []) (.result (.scalar (.u .U64))))
-          (fun (w : Wrapper Std.U64) =>
-          (Wrapper.Insts.TraitsToU64.to_u64 U64.Insts.TraitsToU64 w : Result
-            Std.U64))) (.var .zero))
+  (deep_unfold% (.fn "traits::{impl traits::ToU64 for traits::Wrapper<T>}::to_u64")
+    (.arrow (.adt (.crate TypeName.Wrapper) [(.scalar (.u .U64))] []) (.result (.scalar (.u .U64))))
+    (fun (w : Wrapper Std.U64) =>
+    (Wrapper.Insts.TraitsToU64.to_u64 U64.Insts.TraitsToU64 w : Result Std.U64))
+    [(.var .zero)])
 
 theorem h1.deep_eq (x : Wrapper Std.U64) :
   h1 x = Aeneas.Deep.Expr.denote (h1.deep) (x ::ₑ Aeneas.Deep.Env.nil)
