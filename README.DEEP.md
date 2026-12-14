@@ -95,18 +95,24 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
 - **IR and C.** The deep test crate (`Aeneas/Deep/Tests`): 40/43 terms compile (the 3
   refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
   repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
-  `curve25519-dalek/lean`, at `0040d7b0`): 1,415/1,926 terms compile,
-  1,371/1,613 functions (17 of them models of `subtle`) print to clang-clean C (24,481 lines),
+  `curve25519-dalek/lean`, at `0040d7b0`): 1,431/1,926 terms compile,
+  1,391/1,616 functions (20 of them models of `subtle`) print to clang-clean C (24,799 lines),
   5 ownership refusals.
 - **External code, from its Lean models** (`Model.lean`). An external type whose Lean model
   is a definition of a scalar type has the descriptor of that type (`subtle::Choice` is a
-  `u8`); a call to a function with trait clauses at trait instances is unfolded to the calls
-  its Lean definition makes when it is made of calls only (`Into::into`, `subtle`'s
-  `conditional_negate` and `conditional_swap`, dalek's `is_identity`: 70 leaves of dalek). The
+  `u8`); one whose Lean model is a structure or an enumeration with fields of parameter,
+  scalar or boolean types is described like a type of the crate (`subtle::CtOption<T>`: its
+  variants, eliminator, constructor and projectors, so it has a layout); a call to a function
+  with trait clauses at trait instances is unfolded to the calls its Lean definition makes
+  when it is made of calls only (`Into::into`, `subtle`'s `conditional_negate` and
+  `conditional_swap`, dalek's `is_identity`: 70 leaves of dalek), and, when the function has
+  no body, is the call of a function of the closed world for this instance
+  (`f__types__instances`: `ct_eq` on `[u8]`, `conditional_select` on `[u8; 32]`). The
   opaque external functions get a body from a model given next to the crate: for dalek,
-  `build/dalek-trial/SubtleModels.lean` models the 17 scalar operations of `subtle`
-  (branch-free, each proved to meet the repository's contract, under the assumption that the
-  opaque function is its model).
+  `build/dalek-trial/SubtleModels.lean` models the 20 operations of `subtle` the crate calls
+  (the scalar operations, the two instances above, with a loop each, and `CtOption::new`;
+  branch-free in the secrets, each proved to meet the repository's contract, under the
+  assumption that the opaque function is its model).
 - **L.** Scalars, tuples, ADTs, control flow, calls, division via two routines (`__udiv64`,
   `__urem64`, binary long division, proved: `DivIn.divOK`; the signed divisions on the
   magnitudes), arrays,
@@ -128,10 +134,11 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   result); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
-  Dalek: 1,376/1,613 functions (the 1,596 instances of the crate and 17 models of `subtle`),
-  including the field and scalar multiplications of the 64-bit backend and the constant-time
-  selections; of the others, 221 do not compile to the IR, 10 use types with no layout
-  (`RangeInclusive`, `core::result::Result`, `IterMut`, `CtOption`), 6 take closures. (Dalek's crate tables are noncomputable: the
+  Dalek: 1,396/1,616 functions (the 1,596 instances of the crate and 20 models of `subtle`),
+  including the field and scalar multiplications of the 64-bit backend, the constant-time
+  selections and comparisons and the Montgomery ladder; of the others, 205 do not compile to
+  the IR, 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),
+  6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
   The stores in place are done and proved (phases L.5c, L.5d G3 to G6):
   `Array.update` on an array (of any element) the function owns (a fresh array, a copy, the

@@ -3187,3 +3187,84 @@ handles calls, `bind`, `ok`, variables and tuples only (no scalar operation, so
 `u64::from(u32)` stays a leaf). The local ocamlformat (0.29) is not the project's (0.27):
 `ExtractDeep.ml` is formatted by hand.
 
+
+### External code from its Lean models: instances, structures, loops (2026-12-14)
+
+The three items left by the previous entry: `ct_eq` on slices, `conditional_select` on arrays,
+`CtOption`.
+
+**Functions without a body at trait instances.** `subtle`'s `ct_eq` on `[T]` and
+`conditional_select` on `[T; N]` are generic with a trait clause, and opaque constants in the
+repository: not in the closed world (the clauses are not described), nothing for
+`deep_unfold%` to unfold, so their calls were leaves. The printer now gives the closed world
+one function per *instance* of such a function: a callee without a body, not builtin, with
+trait clauses, called with all its arguments at closed types and at trait implementations
+without arguments (`register_instance`, a pass over the bodies before the enumeration is
+printed). The constructor is `FunName.f__TYPES__IMPLS`
+(`Slice_Insts_SubtleConstantTimeEq_ct_eq__u8__U8_Insts_SubtleConstantTimeEq`,
+`Array_Insts_SubtleConditionallySelectable_conditional_select__u8_32__U8_Insts_SubtleConditionallySelectable`),
+its entry `⟨⟨inputs, output⟩, fun _ => fun (x : T₁) … => (f inst x … : T)⟩` at the instantiated
+signature, and the call site passes the constructor to `deep_unfold%` as a last argument:
+when the definition does not unfold, the elaborator produces the call of this function
+(`funEntry?` reads its signature off the table) in place of the leaf. An instance of a
+function which does unfold (`conditional_negate` at a field element) also gets an entry,
+which no term calls.
+
+**External structures.** `CtOption<T>` is opaque for Charon and a Lean structure in the
+repository (`value : T`, `is_some : subtle.Choice`). For every opaque type of the crate's
+enumeration the printer writes the entries of `TypeNames` and the instances as elaborators
+(`type_has_model_variants`): `deep_model_variants% T`, `deep_model_elim% T` and the command
+`deep_model_instances% TypeName (.crate TypeName.T) T` (`Model.lean`, `modelVariants?`). When
+the Lean model is an inductive type without indices, not recursive, with type parameters and
+fields which are parameters, scalars or booleans (up to definitions: `subtle.Choice`), they
+produce what the printer writes for a type of the crate (`[[.var 0, .scalar (.u .U8)]]`,
+`some (fun x alts => T.casesOn x alts.1)`, the `ElimFn`/`CtorFn`/`ProjFn` instances);
+otherwise `[]`, `none` and no instance, the opaque type as before. The laws of the table and
+of the instances (`elim_some`, `elim_map`, `elim_canon`, `elim_ctor`, `proj_elim`) are proved
+by their default proofs, as for a generated type: a wrong description would not typecheck.
+
+**The models** (`build/dalek-trial/SubtleModels.lean`, now 20). `ct_eq` on `[u8]`: the lengths
+(public) are compared, then a loop reads every byte and accumulates the comparisons,
+`x &= (a[i] == b[i]) as u8`. `conditional_select` on `[u8; 32]`: the mask of the choice, then
+a loop storing `a[i] ^ (m & (a[i] ^ b[i]))`; the initial state of the loop is a tuple of
+variables, which is what the compiler asks for to own the array across the iterations
+(`init.isMove`, L.5d G5: with the literal `0` in the tuple the loop copied the array at each
+iteration). `CtOption::new`, generic: the constructor of the structure. Each with `model_eq`
+(`deep_rfl`, the loops inline in the terms), the signature check against the table, and
+`model_spec`: the two loops by `loop.spec_decr_nat` (the invariants: the accumulator is `1`
+exactly when the bytes read agree; the bytes written are those of the selected array). The
+contracts of the repository for the two generic functions quantify over the instance; what
+follows from `subtle.Models` (extended: each of the two is its model at the instance the crate
+calls) is the contract at that instance (`subtle.Models.slice_u8_ct_eq_spec`,
+`array_u8_32_conditional_select_spec`), and the contract of `CtOption::new` as stated
+(`ctOption_new_contract`).
+
+**Numbers** (dalek, `pipeline.sh S6`; the previous run in parentheses). IR: 1,431/1,926 terms
+of the crate compile (1,415), and the 20 models. C: 1,391/1,616 functions (1,371/1,613),
+24,799 lines, no warning, 5 ownership refusals. L: 1,396/1,616 (1,376/1,613): every function
+of the last run is identical, and 20 are new, the 3 models (`CtOption::new` at `Scalar`) and
+17 functions of the crate: `ct_eq` on the field elements of both backends, on the scalars, on
+the compressed Edwards and Ristretto points, `is_zero`, `Scalar::from_canonical_bytes`,
+`MontgomeryPoint::conditional_select`, and, in the four configurations, the Montgomery ladder
+(`&MontgomeryPoint * &Scalar`) and `decompress_nist_full`. Of the 220 others: 205 do not
+compile to the IR, 9 use types with no layout, 6 take closures. The calls of `zeroize` on
+`bool` and on `IterMut` are calls of instance functions too (without a model: 4 leaves less).
+
+**Tests.** `Aeneas/Deep/Tests/Model.lean`: a closed world written as the printer writes it,
+with an external structure (`[[.var 0, u8]]`, through the definition `Choice`), an external
+enumeration (`[[.var 0], [.var 1, .bool]]`), an axiom and a structure with a field of
+another type (both opaque: `[]`, no eliminator); the call of an instance function (the exact
+term, its denotation theorem, it compiles); a model building the structure and a projection,
+with their denotations by `rfl`; the layout of the structure at an instance (2 words) and
+none for the opaque type. `tests/src/deep-models.rs`: an opaque function with a trait clause
+called at `u32` (one instance function, called three times) and an opaque type (an axiom in
+the generated file: the elaborators leave it opaque). The other 16 deep tests regenerate
+unchanged.
+
+**Left.** An instance function is created for the callees without a body only: a generic
+function of the crate which does not unfold (a loop, a match: `LookupTable::select`, 34
+leaves) still is a leaf, and would need its body instantiated, not only its signature. The
+described fields of a model are parameters, scalars and booleans: no array, no other type of
+the crate (the layout of `core::result::Result`, `RangeInclusive` and `IterMut`, builtin types
+with a Lean model, could come the same way). `MontgomeryPoint::ct_eq` goes through
+`<[u8; 32] as Deref>::deref` (`@getTarget`), not through the slice instance.

@@ -154,6 +154,21 @@ let type_has_model_ty (info : closed_type_info) : bool =
   && info.decl.generics.types = []
   && info.decl.generics.const_generics = []
 
+(** Are the variants of the type read from its Lean model? An opaque type of the
+    crate's enumeration (the type of another crate, which the user defines in
+    Lean): its variants, its eliminator and its instances are printed as the
+    elaborators [deep_model_variants%], [deep_model_elim%] and
+    [deep_model_instances%] ([Aeneas/Deep/Model.lean]), which describe the type
+    from its model when the model is an inductive type with described fields (a
+    structure with named fields), and leave it opaque otherwise. The terms of
+    the crate never build or match a value of such a type: the models of the
+    external functions do. *)
+let type_has_model_variants (info : closed_type_info) : bool =
+  (not info.is_builtin)
+  && info.decl.kind = Opaque
+  && info.decl.builtin_info = None
+  && info.decl.generics.const_generics = []
+
 (** The closed world of the crate being extracted, computed by
     {!extract_type_names} at the beginning of the deep section (the printer is
     not reentrant, like the shallow printer's global configuration). *)
@@ -376,6 +391,93 @@ let fun_world_key (id : FunDeclId.id) (lp : (LoopId.id * bool) option) :
 let closed_fun_info (id : FunDeclId.id) (lp : (LoopId.id * bool) option) :
     closed_fun_info option =
   Hashtbl.find_opt fun_world (fun_world_key id lp)
+
+(** An instance of the closed world: an opaque function with trait clauses (a
+    function of another crate, which the user declares in Lean), at type
+    arguments and trait instances without parameters. It is a constructor of
+    [FunName] of its own, named after the function and the arguments, whose
+    implementation is the function at these arguments; its body, if any, is a
+    model given by the user (a deep term of that name). The call sites refer to
+    it through [deep_unfold%], after the Lean definition of the function (none
+    for an opaque function). *)
+type fun_instance = {
+  inst_ctor : string;  (** The constructor of [FunName] *)
+  inst_fid : FunDeclId.id;
+  inst_generics : generic_args;
+  inst_inputs : ty list;  (** The signature at the arguments *)
+  inst_output : ty;
+}
+
+(** The instances, by constructor, and in order of discovery *)
+let fun_instances : (string, fun_instance) Hashtbl.t = Hashtbl.create 16
+
+let fun_instances_order : fun_instance list ref = ref []
+
+(** A short name of a closed type, for the name of an instance *)
+let rec instance_ty_name (span : Meta.span) (ctx : extraction_ctx) (ty : ty) :
+    string option =
+  match ty with
+  | TLiteral ((TInt _ | TUInt _) as lty) ->
+      Some (String.lowercase_ascii (int_name (literal_as_integer lty)))
+  | TLiteral TBool -> Some "bool"
+  | TAdt
+      ( TBuiltin TArray,
+        { types = [ elem ]; const_generics = [ CgValue (VScalar n) ]; _ } ) ->
+      Option.map
+        (fun e -> "array" ^ Z.to_string (Scalars.get_val n) ^ "_" ^ e)
+        (instance_ty_name span ctx elem)
+  | TAdt (TBuiltin TSlice, { types = [ elem ]; _ }) ->
+      Option.map (fun e -> "slice_" ^ e) (instance_ty_name span ctx elem)
+  | TAdt
+      (TAdtId id, { types = []; const_generics = []; trait_refs = []; _ }) -> (
+      try Some (ctx_get_type (Some span) (TAdtId id) ctx)
+      with Errors.CFailure _ -> None)
+  | _ -> None
+
+(** The constructor of [FunName] of the instance of a function at generic
+    arguments, if the arguments have names: closed types, literal const
+    generics, trait instances without arguments. *)
+let fun_instance_ctor (span : Meta.span) (ctx : extraction_ctx)
+    (fid : FunDeclId.id) (generics : generic_args) : string option =
+  let name =
+    try Some (ctx_get_local_function span fid None ctx)
+    with Errors.CFailure _ -> None
+  in
+  let types = list_map_opt (instance_ty_name span ctx) generics.types in
+  let cgs =
+    list_map_opt
+      (fun (cg : const_generic) ->
+        match cg with
+        | CgValue (VScalar n) -> Some (Z.to_string (Scalars.get_val n))
+        | _ -> None)
+      generics.const_generics
+  in
+  let impls =
+    list_map_opt
+      (fun (tr : trait_ref) ->
+        match tr.trait_id with
+        | TraitImpl (id, { types = []; const_generics = []; trait_refs = [] })
+          -> (
+            try Some (ctx_get_trait_impl span id ctx)
+            with Errors.CFailure _ -> None)
+        | _ -> None)
+      generics.trait_refs
+  in
+  match (name, types, cgs, impls) with
+  | Some name, Some types, Some cgs, Some (_ :: _ as impls) ->
+      let args = types @ cgs in
+      Some
+        (name_ctor fun_name_enum
+           (name
+           ^ (if args = [] then "" else "__" ^ String.concat "_" args)
+           ^ "__" ^ String.concat "_" impls))
+  | _ -> None
+
+(** The instance of the closed world a call refers to, if any *)
+let fun_instance_of (span : Meta.span) (ctx : extraction_ctx)
+    (fid : FunDeclId.id) (generics : generic_args) : fun_instance option =
+  Option.bind (fun_instance_ctor span ctx fid generics) (fun c ->
+      Hashtbl.find_opt fun_instances c)
 
 (** A global of the closed world (a constructor of [GlobalName]) *)
 type closed_global_info = { global_ctor : string; global : global_decl }
@@ -839,12 +941,16 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
     F.pp_open_vbox fmt ctx.indent_incr;
     F.pp_print_string fmt "variants";
     List.iter
-      (fun (_, info, variants) ->
+      (fun (id, info, variants) ->
         F.pp_print_cut fmt ();
         F.pp_open_hovbox fmt ctx.indent_incr;
         F.pp_print_string fmt ("| " ^ info.ctor_name ^ " =>");
         F.pp_print_space fmt ();
-        F.pp_print_string fmt (list (List.map list variants));
+        (if type_has_model_variants info then
+           let span = info.decl.item_meta.span in
+           let name = ctx_get_type (Some span) (TAdtId id) ctx in
+           F.pp_print_string fmt ("deep_model_variants% " ^ name)
+         else F.pp_print_string fmt (list (List.map list variants)));
         F.pp_close_box fmt ())
       infos;
     F.pp_close_box fmt ();
@@ -862,6 +968,9 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
             let span = info.decl.item_meta.span in
             let name = ctx_get_type (Some span) (TAdtId id) ctx in
             "some (" ^ elim_body name info.decl ^ ")"
+          else if type_has_model_variants info then
+            let span = info.decl.item_meta.span in
+            "deep_model_elim% " ^ ctx_get_type (Some span) (TAdtId id) ctx
           else "none"
         in
         F.pp_print_string fmt ("| " ^ info.ctor_name ^ ", _ => " ^ body);
@@ -873,7 +982,15 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
   (* The instances *)
   List.iter
     (fun (id, info, _) ->
-      if info.has_variants && not info.is_builtin then (
+      if type_has_model_variants info then (
+        (* The instances of an external type, from its Lean model *)
+        let span = info.decl.item_meta.span in
+        let name = ctx_get_type (Some span) (TAdtId id) ctx in
+        F.pp_print_break fmt 0 0;
+        F.pp_print_string fmt
+          ("deep_model_instances% " ^ type_name_enum ^ " " ^ info.ref ^ " "
+         ^ name))
+      else if info.has_variants && not info.is_builtin then (
         let span = info.decl.item_meta.span in
         let name = ctx_get_type (Some span) (TAdtId id) ctx in
         let variants = type_decl_variants_fields info.decl in
@@ -1003,6 +1120,68 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
               | _ -> None))
       (FunDeclId.Map.bindings ctx.trans_funs)
   in
+  (* The instances: the calls, in the bodies of the crate, to opaque functions
+     with trait clauses (not in the closed world above) at closed types and
+     trait instances, when the signature at these arguments can be described *)
+  Hashtbl.reset fun_instances;
+  fun_instances_order := [];
+  let closed_tenv = mk_deep_tyenv empty_generic_params false in
+  let register_instance (span : Meta.span) (fid : FunDeclId.id)
+      (generics : generic_args) : unit =
+    match FunDeclId.Map.find_opt fid ctx.trans_funs with
+    | Some { f = decl; _ }
+      when decl.body = None && decl.builtin_info = None
+           && decl.signature.generics.trait_clauses <> []
+           && closed_fun_info fid None = None -> (
+        match fun_instance_ctor span ctx fid generics with
+        | Some ctor when not (Hashtbl.mem fun_instances ctor) -> (
+            let subst =
+              make_subst_from_generics decl.signature.generics generics
+            in
+            let isig = fun_sig_substitute subst decl.signature in
+            match
+              ( list_map_opt (deep_ty span ctx closed_tenv) isig.inputs,
+                deep_ty span ctx closed_tenv isig.output )
+            with
+            | Some _, Some _ ->
+                let inst =
+                  {
+                    inst_ctor = ctor;
+                    inst_fid = fid;
+                    inst_generics = generics;
+                    inst_inputs = isig.inputs;
+                    inst_output = isig.output;
+                  }
+                in
+                Hashtbl.add fun_instances ctor inst;
+                fun_instances_order := !fun_instances_order @ [ inst ]
+            | _ -> ())
+        | _ -> ())
+    | _ -> ()
+  in
+  List.iter
+    (fun (_, (trans : TranslateCore.fun_and_loops)) ->
+      List.iter
+        (fun (decl : fun_decl) ->
+          match decl.body with
+          | None -> ()
+          | Some body ->
+              let span = decl.item_meta.span in
+              let visitor =
+                object
+                  inherit [_] iter_expr as super
+
+                  method! visit_Qualif env q =
+                    (match q.id with
+                    | FunOrOp (Fun (FromLlbc (FunId fid, None))) ->
+                        register_instance span fid q.generics
+                    | _ -> ());
+                    super#visit_Qualif env q
+                end
+              in
+              visitor#visit_texpr () body.body)
+        ((trans.f :: trans.loops) @ trans.bodies))
+    (FunDeclId.Map.bindings ctx.trans_funs);
   (* The interpretation of the parameters of a declaration, as arguments:
      [(Aeneas.Deep.tyAt ρ.types 0) ... (ρ.consts.getD 0 (Std.Usize.ofNat 0))] *)
   let print_params (generics : generic_params) : unit =
@@ -1037,6 +1216,11 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
       F.pp_print_cut fmt ();
       F.pp_print_string fmt ("| " ^ strip fun_name_enum info.fun_ctor))
     funs;
+  List.iter
+    (fun (inst : fun_instance) ->
+      F.pp_print_cut fmt ();
+      F.pp_print_string fmt ("| " ^ strip fun_name_enum inst.inst_ctor))
+    !fun_instances_order;
   F.pp_print_cut fmt ();
   F.pp_print_string fmt "deriving Repr";
   F.pp_close_box fmt ();
@@ -1060,7 +1244,8 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
     print_params generics;
     F.pp_close_box fmt ()
   in
-  if funs = [] then F.pp_print_string fmt "defs f := nomatch f"
+  if funs = [] && !fun_instances_order = [] then
+    F.pp_print_string fmt "defs f := nomatch f"
   else (
     F.pp_open_vbox fmt ctx.indent_incr;
     F.pp_print_string fmt "defs";
@@ -1078,6 +1263,80 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
         F.pp_print_string fmt "⟩";
         F.pp_close_box fmt ())
       funs;
+    (* The instances: the function at its arguments, eta-expanded with the
+       types of the signature *)
+    List.iter
+      (fun (inst : fun_instance) ->
+        let decl =
+          ([%silent_unwrap_opt_span] None
+             (FunDeclId.Map.find_opt inst.inst_fid ctx.trans_funs))
+            .f
+        in
+        let span = decl.item_meta.span in
+        let _, fresh = FVarId.fresh_stateful_generator () in
+        let vars =
+          List.map
+            (fun ty -> { id = fresh (); basename = None; ty })
+            inst.inst_inputs
+        in
+        let ctx', names = ctx_add_vars span vars ctx in
+        let head =
+          {
+            e =
+              Qualif
+                {
+                  id = FunOrOp (Fun (FromLlbc (FunId inst.inst_fid, None)));
+                  generics = inst.inst_generics;
+                };
+            ty = mk_arrows inst.inst_inputs inst.inst_output;
+          }
+        in
+        let shallow =
+          [%add_loc] mk_apps span head (List.map mk_texpr_from_fvar vars)
+        in
+        let shallow = { shallow with ty = inst.inst_output } in
+        F.pp_print_cut fmt ();
+        F.pp_open_hovbox fmt ctx.indent_incr;
+        F.pp_print_string fmt ("| " ^ inst.inst_ctor ^ " =>");
+        F.pp_print_space fmt ();
+        F.pp_print_string fmt
+          ("⟨⟨"
+          ^ list (List.map (deep_ty_def span ctx closed_tenv) inst.inst_inputs)
+          ^ ",");
+        F.pp_print_space fmt ();
+        F.pp_print_string fmt
+          (deep_ty_def span ctx closed_tenv inst.inst_output ^ "⟩,");
+        F.pp_print_space fmt ();
+        F.pp_open_hovbox fmt ctx.indent_incr;
+        F.pp_print_string fmt "fun _ =>";
+        if vars <> [] then (
+          F.pp_print_space fmt ();
+          F.pp_print_string fmt "fun";
+          List.iter2
+            (fun name (v : fvar) ->
+              F.pp_print_space fmt ();
+              F.pp_print_string fmt ("(" ^ name ^ " : ");
+              extract_ty span ctx' fmt TypeDeclId.TreeSet.empty ~inside:false
+                v.ty;
+              F.pp_print_string fmt ")")
+            names vars;
+          F.pp_print_space fmt ();
+          F.pp_print_string fmt "=>");
+        F.pp_print_space fmt ();
+        F.pp_open_hovbox fmt ctx.indent_incr;
+        F.pp_print_string fmt "(";
+        extract_texpr span ctx' fmt ~inside:false ~inside_do:false shallow;
+        F.pp_print_space fmt ();
+        F.pp_print_string fmt ":";
+        F.pp_print_space fmt ();
+        extract_ty span ctx' fmt TypeDeclId.TreeSet.empty ~inside:false
+          shallow.ty;
+        F.pp_print_string fmt ")";
+        F.pp_close_box fmt ();
+        F.pp_close_box fmt ();
+        F.pp_print_string fmt "⟩";
+        F.pp_close_box fmt ())
+      !fun_instances_order;
     F.pp_close_box fmt ());
   F.pp_close_box fmt ();
   F.pp_print_break fmt 0 0;
@@ -2063,12 +2322,21 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
     F.pp_print_string fmt ")";
     F.pp_close_box fmt ()
   in
-  let eta_leaf ?(unfold = false) (q : qualif) : unit =
+  let eta_leaf ?(unfold = false) ?(inst : fun_instance option) (q : qualif) :
+      unit =
     let mk_shallow (args : texpr list) : texpr =
       [%add_loc] mk_apps span app args
     in
-    extract_deep_eta_leaf span ctx tenv fresh env fmt ~unfold (qualif_tag ctx q)
-      mk_shallow args expected
+    (* The instance of the closed world the call refers to, when it is applied
+       to all its arguments *)
+    let inst =
+      match inst with
+      | Some i when List.length i.inst_inputs = List.length args ->
+          Some i.inst_ctor
+      | _ -> None
+    in
+    extract_deep_eta_leaf span ctx tenv fresh env fmt ~unfold ?inst
+      (qualif_tag ctx q) mk_shallow args expected
   in
   (* A call to a function with trait clauses at trait instances (no trait
      clause of the enclosing definition): the Lean model of the function may
@@ -2276,7 +2544,11 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
             in
             extract_deep_call span ctx tenv fresh env fmt info.fun_ref targs
               generics.const_generics isig.inputs isig.output args
-      | _ -> eta_leaf ~unfold:(at_trait_instances generics) q)
+      | _ ->
+          let inst =
+            if lp = None then fun_instance_of span ctx fid generics else None
+          in
+          eta_leaf ~unfold:(at_trait_instances generics) ?inst q)
   | ( Qualif { id = FunOrOp (Fun (Pure ToResult)); _ },
       [
         {
@@ -2395,14 +2667,15 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
     [mk_shallow] builds the shallow expression from the (fresh) variables
     standing for the arguments. [expected] is the type of the whole application,
     if known. With [unfold], the same through the elaborator [deep_unfold%],
-    which tries the Lean model of the function first:
+    which tries the Lean model of the function first, then the instance [inst]
+    of the closed world (see {!fun_instance}), if any:
     {[
-      (deep_unfold% TAG TY (fun (x : T1) (y : T2) => (SHALLOW : T)) [x', y'])
+      (deep_unfold% TAG TY (fun (x : T1) (y : T2) => (SHALLOW : T)) [x', y'] FunName.INST)
     ]} *)
 and extract_deep_eta_leaf (span : Meta.span) (ctx : extraction_ctx)
     (tenv : deep_tyenv) (fresh : unit -> fvar_id) (env : denv)
-    (fmt : F.formatter) ?(unfold = false) (tag : string)
-    (mk_shallow : texpr list -> texpr) (args : texpr list)
+    (fmt : F.formatter) ?(unfold = false) ?(inst : string option)
+    (tag : string) (mk_shallow : texpr list -> texpr) (args : texpr list)
     (expected : ty option) : unit =
   (* Fresh variables for the arguments *)
   let vars =
@@ -2460,7 +2733,13 @@ and extract_deep_eta_leaf (span : Meta.span) (ctx : extraction_ctx)
         F.pp_print_space fmt ())
       (fun arg -> extract_deep_texpr span ctx tenv fresh env fmt arg)
       args;
-    F.pp_print_string fmt "])")
+    F.pp_print_string fmt "]";
+    (match inst with
+    | Some ctor ->
+        F.pp_print_space fmt ();
+        F.pp_print_string fmt ctor
+    | None -> ());
+    F.pp_print_string fmt ")")
   else
     List.iter
       (fun arg ->

@@ -9,7 +9,7 @@ The printer of the deep terms (`aeneas -deep`) sees the crate it translates. Wha
 of it (the types and functions of other crates, which the user gives a Lean model of; the
 models of the standard library) it knows by name only: an external type is opaque, and a call
 to a function with trait clauses is a shallow leaf (`Expr.leaf`), which the compiler does not
-compile. The two elaborators of this file read the Lean models at the elaboration of the
+compile. The elaborators of this file read the Lean models at the elaboration of the
 generated file, and are what the printer emits at these places:
 
 - `deep_model_ty% T fallback`, the descriptor of an external type without parameters: when
@@ -17,12 +17,20 @@ generated file, and are what the printer emits at these places:
   Aeneas translates a tuple struct with one field), the descriptor of that type, so that a
   value of the type is a value of its model for the compiler too; `fallback` (the opaque type
   of the crate's enumeration) otherwise.
-- `deep_unfold% tag ty f [args]`, a call to a function with trait clauses at trait instances:
-  when the Lean model of the function is a definition which unfolds, at these instances, to
-  calls to functions of the closed world sequenced by `bind` (the default methods and the
-  blanket implementations of a trait: `Into::into` at an instance of `From`, `subtle`'s
-  `conditional_negate`), the deep term of the unfolded definition, the calls being calls of the
-  closed world; the leaf `(.app … (.app (.leaf tag ty f) arg₁) … argₙ)` otherwise.
+- `deep_model_variants% T`, `deep_model_elim% T` and the command `deep_model_instances% N R T`,
+  the description of an external type whose Lean model `T` is an inductive type (a structure
+  with named fields, `subtle.CtOption`): its variants, its eliminator and the instances of its
+  constructors and projectors, as the printer writes them for the types of the crate; nothing
+  otherwise (the type is opaque).
+- `deep_unfold% tag ty f [args] inst?`, a call to a function with trait clauses at trait
+  instances: when the Lean model of the function is a definition which unfolds, at these
+  instances, to calls to functions of the closed world sequenced by `bind` (the default
+  methods and the blanket implementations of a trait: `Into::into` at an instance of `From`,
+  `subtle`'s `conditional_negate`), the deep term of the unfolded definition, the calls being
+  calls of the closed world; otherwise the call of `inst`, the entry the printer gives the
+  closed world for an opaque function at these instances (which has no definition to unfold;
+  its body, if any, is a model the user gives as a deep term of that name); otherwise the leaf
+  `(.app … (.app (.leaf tag ty f) arg₁) … argₙ)`.
 
 Neither is trusted: the result is a deep term like any other, and the denotation theorem of
 the function it belongs to (`deep_eq`, checked by the kernel) states that it denotes the
@@ -61,6 +69,105 @@ elab "deep_model_ty% " c:ident fallback:term:max : term <= expected => do
   | some t => elabTerm t expected
   | none => elabTerm fallback expected
 
+/-! ## The variants of the external types
+
+An external type with a Lean model which is an inductive type (a structure, for a Rust
+structure with named fields: `structure subtle.CtOption (T : Type) where value : T; is_some :
+subtle.Choice`) is described like a type of the crate, from the model: its variants (the
+descriptors of the fields of every constructor), its eliminator, and the instances of its
+constructors and projectors. The printer emits the three elaborators below for every opaque
+type of the crate's enumeration; when the model is not such a type (an axiom, a definition, a
+type with fields the elaborator does not describe), the type has no variants, no eliminator
+and no instances, as an opaque type. -/
+
+/-- The descriptor of the type of a field of a Lean model, as syntax: a parameter of the type
+(`Ty.var`), a scalar or a boolean, up to the definitions of types (`subtle.Choice`) -/
+meta partial def modelFieldTy? (params : Array Lean.Expr) (e : Lean.Expr) : MetaM (Option Term) := do
+  let e ← whnfR e
+  if let some i := params.findIdx? (· == e) then
+    return some (← `(Aeneas.Deep.Ty.var $(quote i)))
+  if let some t ← modelTy? e then return some t
+  match ← unfoldDefinition? e with
+  | some e' => modelFieldTy? params e'
+  | none => return none
+
+/-- The variants of the Lean model `n` of an external type: when it is an inductive type
+without indices, not recursive, whose parameters are types and whose fields have described
+types (`modelFieldTy?`), its constructors with the descriptors of their fields -/
+meta def modelVariants? (n : Name) : MetaM (Option (Array (Name × Array Term))) := do
+  let .inductInfo ind ← getConstInfo n | return none
+  if ind.numIndices != 0 || ind.isRec || ind.isNested || ind.ctors.isEmpty then return none
+  let mut res := #[]
+  for ctor in ind.ctors do
+    let cinfo ← getConstInfoCtor ctor
+    let fields? ← forallTelescope cinfo.type fun xs _ => do
+      let params := xs.extract 0 ind.numParams
+      for p in params do
+        unless (← whnfR (← inferType p)) == mkSort Level.one do return none
+      let mut fields := #[]
+      for x in xs.extract ind.numParams xs.size do
+        let some t ← modelFieldTy? params (← inferType x) | return none
+        fields := fields.push t
+      return some fields
+    let some fields := fields? | return none
+    res := res.push (ctor, fields)
+  return some res
+
+/-- The variants of the Lean model named by `c`, if it is found and described -/
+meta def modelVariantsOf? (c : Ident) : TermElabM (Option (Name × Array (Name × Array Term))) := do
+  try
+    let n ← realizeGlobalConstNoOverload c
+    return (← modelVariants? n).map (n, ·)
+  catch _ => return none
+
+/-- The application of the eliminator of the model `n` to the scrutinee `x` and to the
+components of the alternatives `alts` (one per variant), as syntax -/
+meta def modelCasesOn (n : Name) (numVariants : Nat) (x alts : Term) : MacroM Term := do
+  let mut args := #[]
+  let mut rest := alts
+  for _ in [0:numVariants] do
+    args := args.push (← `(Prod.fst $rest))
+    rest ← `(Prod.snd $rest)
+  `($(mkCIdent (n ++ `casesOn)) $x $args*)
+
+/-- The variants of an external type (the entry of `TypeNames.variants`): the descriptors of
+the fields of the constructors of its Lean model `c` when it is an inductive type the
+elaborator describes, no variant otherwise -/
+elab "deep_model_variants% " c:ident : term <= expected => do
+  match ← modelVariantsOf? c with
+  | some (_, vs) =>
+    let ls ← vs.mapM fun (_, fs) => `([$fs,*])
+    elabTerm (← `([$ls,*])) expected
+  | none => elabTerm (← `([])) expected
+
+/-- The eliminator of an external type (the entry of `TypeNames.elim?`): the `casesOn` of its
+Lean model `c` when the type has variants (`deep_model_variants%`), none otherwise -/
+elab "deep_model_elim% " c:ident : term <= expected => do
+  match ← modelVariantsOf? c with
+  | some (n, vs) =>
+    let body ← liftMacroM <| modelCasesOn n vs.size (← `(x)) (← `(alts))
+    elabTerm (← `(some (fun x alts => $body))) expected
+  | none => elabTerm (← `(none)) expected
+
+open Command in
+/-- The instances of an external type `T` of the enumeration `N` with variants
+(`deep_model_variants%`), from its Lean model `c`: its eliminator, its constructors, and the
+projectors of its fields when the model is a structure. Nothing when the type has no
+variants. -/
+elab "deep_model_instances% " N:term:max T:term:max c:ident : command => do
+  let some (n, vs) ← liftTermElabM (modelVariantsOf? c) | return
+  let cases ← liftMacroM <| modelCasesOn n vs.size (← `(x)) (← `(alts))
+  elabCommand (← `(instance : Aeneas.Deep.ElimFn $N $T := { elim := fun _ => fun x alts => $cases }))
+  for (ctor, fields) in vs, v in [0:vs.size] do
+    let as : Array Ident := (Array.range fields.size).map fun i => mkIdent (Name.mkSimple s!"a{i}")
+    let body ← if as.isEmpty then `($(mkCIdent ctor)) else `(fun $as* => $(mkCIdent ctor) $as*)
+    elabCommand (← `(instance : Aeneas.Deep.CtorFn $N $T $(quote v) := { ctor := fun _ => $body }))
+  if isStructure (← getEnv) n then
+    let projs := getStructureFields (← getEnv) n
+    for f in projs, i in [0:projs.size] do
+      elabCommand (← `(instance : Aeneas.Deep.ProjFn $N $T $(quote i) :=
+        { proj := fun _ => fun x => $(mkCIdent (n ++ f)) x }))
+
 /-! ## The calls unfolded to their Lean models -/
 
 /-- A Lean name as a constructor of a generated enumeration, as `name_ctor` in
@@ -85,6 +192,18 @@ meta def isMonadOp (n : Name) : Bool :=
   n == ``Bind.bind || n == ``Pure.pure || n == ``Aeneas.Std.bind || n == ``Aeneas.Std.Result.ok ||
     n == ``Prod.mk
 
+/-- The entry of a function in the table of the closed world, `⟨⟨inputs, output⟩, impl⟩`: the
+descriptors of its inputs and of its output, and its implementation -/
+meta def funEntry? (N F funInst : Lean.Expr) (ctor : Name) :
+    MetaM (Option (Lean.Expr × Lean.Expr × Lean.Expr)) := do
+  let d ← whnfD (← mkAppOptM ``Aeneas.Deep.FunNames.defs #[F, N, none, funInst, mkConst ctor])
+  unless d.isAppOf ``Aeneas.Deep.FunDef.mk && d.getAppNumArgs ≥ 2 do return none
+  let dargs := d.getAppArgs
+  let sig ← whnfD dargs[dargs.size - 2]!
+  unless sig.isAppOf ``Aeneas.Deep.Sig.mk && sig.getAppNumArgs ≥ 2 do return none
+  let sargs := sig.getAppArgs
+  return some (sargs[sargs.size - 2]!, sargs[sargs.size - 1]!, dargs[dargs.size - 1]!)
+
 /-- The function of the closed world whose implementation is the constant `n` (a function
 without type parameters): its constructor, and the descriptors of its inputs and of its
 output. The constructor is named after the Lean name of the function, relative to some
@@ -96,17 +215,9 @@ meta def closedFun? (c : UnfoldCtx) (n : Name) : MetaM (Option (Name × Lean.Exp
     let rel := (comps.drop k).foldl (init := Name.anonymous) fun acc x => acc ++ x
     let ctor := c.Fn ++ Name.mkSimple (ctorOfLeanName (rel.toString))
     if env.contains ctor then
-      -- the entry of the table: `⟨⟨inputs, output⟩, fun _ => n⟩`
-      let d ← whnfD (← mkAppOptM ``Aeneas.Deep.FunNames.defs #[c.F, c.N, none, c.funInst, mkConst ctor])
-      unless d.isAppOf ``Aeneas.Deep.FunDef.mk && d.getAppNumArgs ≥ 2 do continue
-      let dargs := d.getAppArgs
-      let sig ← whnfD dargs[dargs.size - 2]!
-      let impl := dargs[dargs.size - 1]!
-      unless sig.isAppOf ``Aeneas.Deep.Sig.mk && sig.getAppNumArgs ≥ 2 do continue
-      let sargs := sig.getAppArgs
+      let some (inputs, output, impl) ← funEntry? c.N c.F c.funInst ctor | continue
       match impl with
-      | .lam _ _ (.const n' _) _ =>
-        if n' == n then return some (ctor, sargs[sargs.size - 2]!, sargs[sargs.size - 1]!)
+      | .lam _ _ (.const n' _) _ => if n' == n then return some (ctor, inputs, output)
       | _ => pure ()
   return none
 
@@ -203,38 +314,63 @@ meta partial def reifyM (c : UnfoldCtx) (bound : Array FVarId) (e : Lean.Expr) :
   | _ => throwError "deep_unfold: not a call{indentExpr e}"
 
 /-- A call to a function with trait clauses at trait instances, `f` being the shallow function
-of the arguments (`fun x y => (g inst x y : T)`): the deep term of its Lean model unfolded at
-the instances when it is made of calls to the closed world, the leaf
-`(.app (.app (.leaf tag ty f) arg₁) arg₂)` otherwise -/
-elab "deep_unfold% " tag:term:max ty:term:max f:term:max "[" args:term,* "]" : term <= expected => do
+of the arguments (`fun x y => (g inst x y : T)`):
+
+- the deep term of its Lean model unfolded at the instances, when it is made of calls to the
+  closed world;
+- otherwise, when the printer gives the instance `inst` of the closed world for the call (an
+  opaque function at these instances: no definition to unfold, an entry of the table of its
+  own), the call of that instance;
+- otherwise the leaf `(.app (.app (.leaf tag ty f) arg₁) arg₂)`. -/
+elab "deep_unfold% " tag:term:max ty:term:max f:term:max "[" args:term,* "]" inst:(ident)? : term <= expected => do
   let args := args.getElems
   let leaf : TermElabM Lean.Expr := do
     let mut e ← `((.leaf $tag $ty $f))
     for a in args do e ← `((.app $e $a))
     elabTerm e expected
-  -- the deep arguments must be variables or closed literals (they are duplicated and shifted)
-  let argOk (a : Term) : Bool :=
-    match a with
-    | `((.var $_)) | `((.uscalarLit $_ $_ $_)) | `((.iscalarLit $_ $_ $_)) | `((.boolLit $_)) | `(.unitLit) => true
-    | _ => false
-  unless args.all argOk do return ← leaf
   let ety ← whnfR (← instantiateMVars expected)
   let eargs := ety.getAppArgs
   unless ety.isAppOf ``Aeneas.Deep.Expr && eargs.size == 9 do return ← leaf
   let (N, F) := (eargs[0]!, eargs[1]!)
   let some Fn := F.constName? | return ← leaf
-  let s ← saveState
-  try
-    let funInst ← synthInstance (← mkAppOptM ``Aeneas.Deep.FunNames #[F, N, none])
-    let fe ← withSynthesize (elabTerm f none)
-    let fe ← instantiateMVars fe
-    let stx ← lambdaTelescope fe fun xs body => do
-      unless xs.size == args.size do throwError "deep_unfold: partial application"
-      let c : UnfoldCtx := { N, F, Fn, funInst, params := (xs.map (·.fvarId!)).zip args }
-      reifyM c #[] body
-    withoutErrToSorry <| withSynthesize (elabTermEnsuringType stx expected)
-  catch _ =>
-    s.restore
-    leaf
+  -- the unfolding: the deep arguments must be variables or closed literals (they are
+  -- duplicated and shifted)
+  let argOk (a : Term) : Bool :=
+    match a with
+    | `((.var $_)) | `((.uscalarLit $_ $_ $_)) | `((.iscalarLit $_ $_ $_)) | `((.boolLit $_)) | `(.unitLit) => true
+    | _ => false
+  let unfolded? : TermElabM (Option Lean.Expr) := do
+    unless args.all argOk do return none
+    let s ← saveState
+    try
+      let funInst ← synthInstance (← mkAppOptM ``Aeneas.Deep.FunNames #[F, N, none])
+      let fe ← withSynthesize (elabTerm f none)
+      let fe ← instantiateMVars fe
+      let stx ← lambdaTelescope fe fun xs body => do
+        unless xs.size == args.size do throwError "deep_unfold: partial application"
+        let c : UnfoldCtx := { N, F, Fn, funInst, params := (xs.map (·.fvarId!)).zip args }
+        reifyM c #[] body
+      some <$> (withoutErrToSorry <| withSynthesize (elabTermEnsuringType stx expected))
+    catch _ =>
+      s.restore
+      return none
+  if let some e ← unfolded? then return e
+  -- the instance of the closed world
+  let instCall? : TermElabM (Option Lean.Expr) := do
+    let some c := inst | return none
+    let s ← saveState
+    try
+      let funInst ← synthInstance (← mkAppOptM ``Aeneas.Deep.FunNames #[F, N, none])
+      let ctor ← realizeGlobalConstNoOverload c
+      let some (inputs, output, _) ← funEntry? N F funInst ctor | return none
+      let mut es ← `(.nil)
+      for a in args.reverse do es ← `((.cons $a $es))
+      let stx ← `((.call (.crate $c) [] [] $(← exprToSyntax inputs) $(← exprToSyntax output) rfl rfl $es))
+      some <$> (withoutErrToSorry <| withSynthesize (elabTermEnsuringType stx expected))
+    catch _ =>
+      s.restore
+      return none
+  if let some e ← instCall? then return e
+  leaf
 
 end Aeneas.Deep

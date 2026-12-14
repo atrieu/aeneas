@@ -275,11 +275,11 @@ Helper abbreviations keep hand-written terms short: `.lit τ c`, `.call name τ 
 
 The printer sees the crate it translates. Of what is outside (the types and functions of
 other crates, which the user defines in Lean; the models of the standard library) it knows
-the names only. Two elaborators (`Aeneas/Deep/Model.lean`) read the Lean definitions when the
-generated file is elaborated, and are what the printer emits at these places. Neither is
-trusted: the result is a deep term like any other, and the theorem `f.deep_eq` of the function
-it belongs to, checked by the kernel, states that it denotes the shallow code (whose
-definitions the kernel unfolds as the elaborator did).
+the names only. The elaborators of `Aeneas/Deep/Model.lean` read the Lean definitions when the
+generated file is elaborated, and are what the printer emits at these places. None is
+trusted: the result is a deep term (or a table of the closed world) like any other, and the
+theorem `f.deep_eq` of the function it belongs to, checked by the kernel, states that it
+denotes the shallow code (whose definitions the kernel unfolds as the elaborator did).
 
 - **External types.** For an opaque type of the crate's enumeration without parameters, the
   deep section defines its descriptor,
@@ -288,7 +288,22 @@ definitions the kernel unfolds as the elaborator did).
   of a scalar or boolean type (`def subtle.Choice : Type := U8`, as Aeneas translates a tuple
   struct with one field), the descriptor is the descriptor of that type: a value of the type
   is a value of its model for the compilers too (a `u8`, one word). Otherwise (an axiom, a
-  structure) it is the opaque type, as before.
+  structure) it is the type of the enumeration.
+- **External structures and enumerations.** For every opaque type of the crate's enumeration
+  (with or without parameters), the entries of the table `TypeNames` and the instances are
+  printed as `deep_model_variants% T`, `deep_model_elim% T` and the command
+  `deep_model_instances% TypeName (.crate TypeName.T) T`. When the Lean model `T` is an
+  inductive type without indices, not recursive, whose parameters are types and whose fields
+  are parameters, scalars or booleans (up to the definitions of types:
+  `structure subtle.CtOption (T : Type) where value : T; is_some : subtle.Choice`), they are
+  what the printer writes for a type of the crate: the descriptors of the fields of every
+  constructor (`[[.var 0, .scalar (.u .U8)]]`), `some (fun x alts => T.casesOn x alts.1 …)`,
+  and the `ElimFn`, `CtorFn` and (for a structure) `ProjFn` instances. The type then has a
+  layout, and a deep term can build and take apart its values (`.ctor`, `.proj`, `.match_`).
+  Otherwise (an axiom, a definition, a field of another type) the variants are `[]`, the
+  eliminator `none` and there is no instance: the type is opaque, as before. The terms of the
+  crate never build or match a value of such a type (it is opaque to them): the models of the
+  external functions do (below).
 - **Calls at trait instances.** A call to a function with trait clauses whose trait arguments
   are all instances (no clause of the enclosing definition) is printed
   `(deep_unfold% TAG TY (fun (x : T₁) (y : T₂) => (f inst x y : T)) [x', y'])`. The elaborator
@@ -304,6 +319,19 @@ definitions the kernel unfolds as the elaborator did).
   body written out: `x.into()` at an instance of `From` is the call of the `from` of the
   instance (`core.convert.IntoFrom.into inst x` is `inst.from x`), `subtle`'s
   `conditional_negate` at a field element is its negation then its `conditional_assign`.
+- **Functions without a body at trait instances.** A function with trait clauses is not a
+  function of the closed world (its clauses are not described). When it has no body (the
+  function of another crate, an opaque function) and is called with all its arguments at
+  closed types and at trait implementations without arguments, the instance is: the printer
+  adds the constructor `FunName.f__TYPES__IMPLS` (the type and const generic arguments, then
+  the implementations: `Slice_Insts_SubtleConstantTimeEq_ct_eq__u8__U8_Insts_SubtleConstantTimeEq`)
+  with the entry `⟨⟨inputs, output⟩, fun _ => fun (x : T₁) … => (f inst x … : T)⟩`, and passes
+  the constructor to `deep_unfold%` as a last argument. When the Lean definition does not
+  unfold (an opaque constant, an axiom), the elaborator produces the call of this function,
+  `.call (.crate FunName.f__TYPES__IMPLS) [] [] inputs output rfl rfl args`, in place of the
+  leaf: the caller compiles, and the function is one more function without a body of the
+  closed world, which a model can define (below).
+
   Tests: `Aeneas/Deep/Tests/Model.lean`, `tests/src/deep-models.rs`.
 
 A function of the closed world which is *opaque* in Lean (an external function declared with
@@ -312,9 +340,12 @@ name. A crate can give it a body by defining, next to the generated file, a deep
 same name (`subtle.Choice.unwrap_u8.deep` in the namespace of the crate, picked up by
 `#deep_c` and `#deep_l` like the generated ones): a *model* of the function, related to the
 opaque constant by an assumption (the function is its model). The dalek trial does it for
-the scalar operations of `subtle` (`build/dalek-trial/SubtleModels.lean`: the models are
-written without a branch on the secret, each is proved to meet the contract the repository
-declares, and the repository's contracts follow from the assumption).
+the operations of `subtle` (`build/dalek-trial/SubtleModels.lean`: the scalar operations,
+`ct_eq` on slices of bytes and `conditional_select` on arrays of 32 bytes, the two instances
+of generic functions the crate calls, with a loop each, and `CtOption::new`, the constructor
+of the structure described from its Lean model; the models are written without a branch on
+the secret, each is proved to meet the contract the repository declares, and the
+repository's contracts follow from the assumption).
 
 ## The tactics
 
