@@ -1,0 +1,90 @@
+//@ [!lean] skip
+//@ [lean] aeneas-args=-deep
+//! The deep terms of calls to functions with trait clauses at trait instances: the printer
+//! emits them through `deep_unfold%` (`Aeneas/Deep/Model.lean`), which unfolds the Lean
+//! definition of the function at the instances to calls of the closed world (a default
+//! method, a generic function calling the methods of its clause), and falls back to a
+//! shallow leaf otherwise.
+//!
+//! A function without a body and with trait clauses is not a function of the closed world
+//! (its clauses are not described); its calls at closed trait instances are: there is one
+//! function of the closed world per instance, called there.
+#![feature(register_tool)]
+#![register_tool(verify)]
+
+pub trait Bump: Sized {
+    // Required method
+    fn bump(self) -> Self;
+
+    // Provided method: unfolded at an instance to two calls of `bump`
+    fn twice(self) -> Self {
+        self.bump().bump()
+    }
+}
+
+impl Bump for u32 {
+    fn bump(self) -> u32 {
+        self + 1
+    }
+}
+
+/// A generic function: unfolded at an instance to calls of the methods of the instance
+pub fn both<T: Bump + Copy>(x: T) -> (T, T) {
+    (x.twice(), x.bump())
+}
+
+/// `both` at `u32`: three calls of `bump` at `u32`
+pub fn use_both(x: u32) -> (u32, u32) {
+    both(x)
+}
+
+/// The provided method at `u32`
+pub fn use_twice(x: u32) -> u32 {
+    x.twice()
+}
+
+/// A generic function whose body is not made of calls only: its call stays a leaf
+pub fn bump_if<T: Bump>(b: bool, x: T) -> T {
+    if b {
+        x.bump()
+    } else {
+        x
+    }
+}
+
+pub fn use_bump_if(x: u32) -> u32 {
+    bump_if(true, x)
+}
+
+/// A function without a body, with a trait clause
+#[verify::opaque]
+pub fn mystery<T: Bump>(x: T, n: u8) -> T {
+    if n == 0 {
+        x
+    } else {
+        x.bump()
+    }
+}
+
+/// `mystery` at `u32`: a call of the function of the closed world for this instance
+pub fn use_mystery(x: u32) -> u32 {
+    mystery(x, 3)
+}
+
+/// The same instance, called a second time: the same function
+pub fn use_mystery_twice(x: u32) -> u32 {
+    mystery(mystery(x, 1), 2)
+}
+
+/// A type without a definition (as the type of another crate): its variants, its eliminator
+/// and its instances are read from its Lean model when the generated file is elaborated.
+/// Here the model is an axiom, and the type is opaque.
+#[verify::opaque]
+pub struct Sealed<T> {
+    value: T,
+    flag: u8,
+}
+
+pub fn pass_sealed<T>(s: Sealed<T>) -> Sealed<T> {
+    s
+}

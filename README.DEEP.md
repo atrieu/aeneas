@@ -36,7 +36,17 @@
 4. **The C printer** (`CPrint.lean`, `CDriver.lean`, `#deep_c`; `#deep_l` prints L), *trusted*, checked by
    differential testing against Lean's values (`Aeneas/Deep/Tests/C/run.sh`). Prints
    `execU`. `Own.lean` is a conservative ownership check which licenses in-place updates of
-   arrays and vectors (refuses the program otherwise).
+   arrays and vectors (refuses the program otherwise). **The in-place stores have a model**
+   (phase M, `Mem.lean`, `MemExec.lean`, `MemOwn.lean`, `MemCorrect.lean`): `Stmt.execM` is
+   `execU` over a heap of buffers, with the slices, vectors and slice iterators as views and
+   the stores through them in place, and `Mem.execM_of_execU` proves that on a body which
+   passes an ownership discipline (`Mem.ownStmt`, a total function, stricter than `Own.lean`
+   where the proof found it too lenient), a run of `execU` which returns a value is a run of
+   `execM` which returns a memory value reading back to it. `Mem.fnM_ok` is the same for a
+   function, with its summary: the arguments it may store into, those its value may refer to.
+   On curve25519-dalek the discipline accepts 1,378 of the 1,433 bodies compiled to the IR
+   (`Own.lean`: 1,428). The printer does not go through it yet (it runs `Own.lean`; phase
+   M.4), and the contract of a callee is not tied to its body across the crate.
 5. **The compiler to L** (`CompileL.lean`), *verified* against the vendored semantics of
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in

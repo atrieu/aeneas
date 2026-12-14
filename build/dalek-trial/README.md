@@ -25,6 +25,12 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   repository, `l/dalek-S3.l` and `c/dalek-S3.c` those with the Lean models of the scalar
   operations of `subtle`, `l/dalek-S6.l` and `c/dalek-S6.c` those with all its models, kept
   to compare later runs with.
+- `MemOwnDalek.lean` (`#mem_own`): the proved ownership discipline of the memory semantics
+  (`Mem.ownFn`, phase M.3) against the one of the C printer (`Own.check`) on the generic
+  bodies, with the summaries of the functions computed as a fixpoint; output `memown.txt`
+  (the counts, the bodies only the printer's check accepts with the violation, the callees
+  which are not accepted). Run from the Lean project of the clone, after the build:
+  `lake env lean ../../../MemOwnDalek.lean`.
 - `translate-fork.sh`, the other `pipeline-*.sh`: the scripts of the earlier phases, which ran
   on the former fork (https://github.com/Beneficial-AI-Foundation/curve25519-dalek-fork, in
   `curve25519-dalek-fork/`, deleted on 2026-12-14); kept as a record, they no longer run. Its configurations were named `x86_64-tables`,

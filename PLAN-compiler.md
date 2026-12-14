@@ -335,6 +335,10 @@ printer into it, is the CompCert-style endgame and is listed last.
 M.0 is worth doing on its own and first. M.1 to M.4 are about two months and make the
 printer's rendering of memory a theorem up to the C correspondence.
 
+M.1 to M.3 were done on 2026-12-14, with a smaller design than the one above (memory values
+flat by default, read-back as a function): see the log, "M.1 to M.3 The memory semantics of
+the views and its simulation".
+
 ### Risks
 
 - **The frame condition** is where simulation proofs of this kind spend their time: every
@@ -3268,3 +3272,177 @@ described fields of a model are parameters, scalars and booleans: no array, no o
 the crate (the layout of `core::result::Result`, `RangeInclusive` and `IterMut`, builtin types
 with a Lean model, could come the same way). `MontgomeryPoint::ct_eq` goes through
 `<[u8; 32] as Deref>::deref` (`@getTarget`), not through the slice instance.
+
+### M.1 to M.3 The memory semantics of the views and its simulation (2026-12-14)
+
+Phase M for the C printer (§7b), after M.0: a heap semantics of the IR which stores in place
+through the views, as the printed C does, and the theorem that the functional semantics
+simulates it on the bodies which pass an ownership discipline. Four files,
+`Aeneas/Deep/Mem.lean` (M.1), `MemExec.lean` (M.2), `MemOwn.lean` and `MemCorrect.lean` (M.3),
+4,200 lines, no `sorry`, and the tests `Tests/Mem.lean`; `Mem.execM_of_execU` and `Mem.fnM_ok`
+depend on `propext`, `Classical.choice` and `Quot.sound`.
+
+**The design, and what changed from §7b.** §7b planned a generic memory value for every type
+(`MemVal`: a tag and fields for the ADTs, converted through `ElimFn`/`CtorFn` with two more
+laws) and a typed `Ty.denoteM`. What is implemented is smaller, because the C holds everything
+but the views *by value*:
+
+- **Flat by default.** A memory value (`MVal`) is the value of the model itself (`val x`,
+  carrying its Lean type) unless it is a view: `view ℓ off len` (a slice), `vec ℓ len cap`,
+  `iter ℓ off len i` (a slice iterator), `setter c i` (the backward function of the borrow of
+  an element of a slice or a vector), `ref ℓ` (a *variable* of array type: a C local, which
+  `arrayToSlice` views), and `pair`/`cont`/`done` for the tuples and `ControlFlow`s which hold
+  those. A structure, an array held by value, a scalar are `val`: no representation of the
+  ADTs is needed, and the eliminators of the closed world are used as they are.
+- **The heap** is a list of cells, each a buffer of values of the model of one type (the
+  storage of a vector, of an array variable, of a temporary); a freed cell is `none`.
+- **Read-back is a function**, `ofM h τ m : Option (τ.denote σ)`, by recursion on the
+  descriptor: a `val` reads back to itself at any type, a view reads its cell. `toM` is its
+  section. So the memory semantics of an operation which neither makes a view nor stores is
+  *the operation of the model on the read-back values*, and the simulation of those is by
+  construction (`ofM_toM`).
+- **Types are tested, not indexed.** A cell and a `val` carry their Lean type, and a reader
+  tests the equality with the type it expects (`castTo`, classical). So `MVal` and `Heap` do
+  not depend on the type environment: a memory value crosses a call to an instance as it is.
+  The price: `execM` is not executable, and the memory values live in `Type 1` (a `switch`
+  therefore eliminates into a small type naming the variant and its fields, `tagAlts`, and
+  runs the branch after).
+
+What the model does not represent is a view inside a value held by value (a structure with a
+slice field, a slice of slices, a type parameter instantiated with a slice): such a value is
+its functional value, a snapshot. The theorem holds on them; the *printer* must refuse these
+types for its C to be the model (M.4/M.5).
+
+**M.2 `Stmt.execM`** (`MemExec.lean`). The unchecked semantics with: variables of array type
+bound to a new cell and read by copy; `arrayToSlice`/`into_iter` on an array variable as views
+of its cell, on another array as views of a temporary cell; the slice iterators as a view and
+an index; `sliceUpdate` and the application of the setter of a slice or vector borrow as
+stores in place, their value the view; `vecPush` in place below the capacity, into a new cell
+(the old one freed) at it; `as_mut_slice` as a view of a new cell holding a copy, with the
+function writing a slice back held by value; the calls to the crate through a table of
+memory implementations (`Impl`), the views passed as they are. A primitive on a container
+held by value falls back to the primitive of the model (`primM`, `borrowM` return `none`).
+`fnM I s` is the memory implementation of the function of body `s`: the parameters bound to
+the arguments (one of array type to a cell of the callee holding a copy), then the body.
+
+**M.3 The discipline** (`MemOwn.lean`, `ownStmt`/`ownFn`). M.0's `Own.check` is a `partial`
+function in a state monad: nothing can be proved about it. The proved one is a total, pure
+function by structural recursion, with the same idea (roots, a store kills the variables which
+have its roots) and these differences:
+
+- only the types whose *memory value* may refer to a cell have roots (`viewShape`: slices,
+  vectors, iterators, arrays as variables, the closures to a slice or a vector, and
+  tuples/`ControlFlow`s of those): a structural test on the descriptor, where M.0 walks the
+  variants with a fuel. A closure to a slice or a vector may be the setter of a borrow; any
+  other one is held by value (the function writing back an array borrowed as a slice, which
+  is therefore still readable after a store through the slice);
+- within an expression, a value held while its siblings are evaluated must not have a root
+  they store into (`held`), and a sibling evaluated after a store sees the variables of the
+  store killed;
+- the arguments of a call to the crate must have pairwise disjoint roots. The callee has a
+  *summary* (`Summary`, the oracle of the check): the arguments it may store into, and those
+  its value may refer to; the value of the call has the roots of the latter, and a new one.
+  `ownFn` returns the summary of the body it accepts (an argument of array type is in
+  neither list: the callee works on a copy);
+- a loop *verifies* its guess (the roots of its state, the stores of its body): the body is
+  analysed once more on the guess and must stay within it, so the proof never looks at the
+  iteration which found the guess;
+- the descriptors of the primitives on views and of the borrows are checked to have the shape
+  of their signatures (`primShape`, `borrowShape`), from which the proof reads the casts of the
+  IR (they reduce by reflexivity at the shape).
+
+Writing the proof found four holes in M.0's check, none of which Rust-derived code reaches
+(the borrow checker excludes them) but which the check was supposed to exclude by itself:
+(1) `(s, back x)`, a view read *before* a store in the same expression and kept, is accepted
+and its first component is the updated slice in the C; (2) two applications of setters of the
+same container in one expression; (3) `f(s, s)` when `f` stores into its first argument and
+reads the second; (4) when the fuel of the loop fixpoint runs out the last guess is used
+unverified. The rule "a callee whose output holds no view stores into nothing" is an
+assumption on the callees, which the proved check does not make.
+
+**M.3 The theorem** (`MemCorrect.lean`). `execM_of_execU`: for `s` with
+`ownStmt oracle ctx n s = ok r`, environments which agree on the live variables (`Inv`), and
+`s.execU env = some v`, there are `m`, `h'` with `s.execM I me h = some (m, h')`,
+`ofM h' τ.value m = some v`, `m` rooted at `r.roots`, and a `Step` from `h` to `h'` which
+stores into `r.stored` only. The roots get a meaning from an *ownership map* `ρ` from the
+cells to the roots (a cell has one root, so values rooted at disjoint roots refer to disjoint
+cells; a fresh root of the check need not be new, only the cells are, which is what makes the
+loops go through without any freshness invariant). `Step ρ h ρ' h' S`: the heap grows, the
+cells keep their roots, the cells whose root is not in `S` are unchanged; `Valid.step` and
+`Inv.step` are the frame. The proof: the expressions by mutual structural induction
+(`evalM_ok`, with `callPure_ok` for the calls), the statements by induction on the size
+(`execM_ok_aux`, as `execU_of_exec`), the loops by `loopU.partial_correctness`, the `switch`
+by `elim_rel_cast` on the tagged alternatives, the primitives on views one by one
+(`callStmt_ok`, `borrow_ok`, `applyM_store`).
+
+**The calls** are assumed to meet a contract, `CallOK`: on arguments which read back to values
+and refer to pairwise disjoint, allocated cells, when the function of the model returns, the
+memory implementation returns a value which reads back to it, stores only into the cells of
+the arguments its summary names, and its value refers to cells of the arguments its summary
+names or to new ones (`crateCall_ok` turns it into a `Step`).
+
+**The functions** (`fnM_ok`): the contract, on the body. For `ownFn oracle s = ok (st, rf)`
+and arguments which read back to an environment and refer to pairwise disjoint, allocated
+cells: when `s.execU` returns `v`, `fnM I s` returns a memory value which reads back to `v`,
+the cells no argument of `st` refers to are unchanged, and the value refers to new cells or
+to cells of the arguments of `rf`. The ownership map it starts from gives a cell the index of
+the argument which refers to it (`paramOwn`; the disjointness makes it a function), so the
+roots of the check of the body are the parameters and `Step`, `Rooted` read as the contract.
+What separates this from `CallOK` is the link between the body and the function of the model
+(below).
+
+**Tests** (`Tests/Mem.lean`, by `#guard`: `by decide` on the check of a loop takes 20 GB in the
+kernel). The hand-written terms through `ownFn`, with the summaries (a store through the
+borrow of an element of a vector stores into the vector; an array borrowed as a slice, stored
+into and written back stores into no argument; an iterator refers to its slice); a store
+through a slice whose old value is read afterwards is refused (`useAfterStore`), the same
+with the old value dropped is accepted; a store through a view of a cell, read back through
+the cell.
+
+**On curve25519-dalek** (`build/dalek-trial/MemOwnDalek.lean`, `#mem_own`; output
+`memown.txt`). The generic bodies of the crate through both checks, the summaries of the
+proved one a fixpoint of `ownFn` over the bodies, iterated from the summary which stores into
+nothing and refers to nothing (reached; nothing is known of a function whose body is not
+compiled or is refused). Of the 1,433 bodies compiled to the IR, `Own.check` accepts 1,428 and
+`Mem.ownFn` 1,378, all among the 1,428. The 50 it refuses:
+
+- 32 loops (straus, precomputed straus, pippenger) whose body function is not compiled to the
+  IR (`LookupTable::select`, `Ord::min`, ...): nothing is known of the callee, which may then
+  store into the vectors the loop passes it at every iteration. M.0 accepts them by its
+  assumption on the callees whose output holds no view.
+- 18 loops of the batch functions (`internal_invert_batch`, `to_montgomery_batch`,
+  `compress_batch_alloc`, `double_and_compress_batch`) whose state holds *two* views (two
+  slices; an iterator on a slice and a vector). A value has one set of roots: each view of
+  the next state gets the roots of both, and the call of the body on them has aliased
+  arguments. The fix is roots by position (a tree along the tuples and the `ControlFlow`s,
+  in the check, in `Rooted` and in the summaries); not done.
+
+The measurement changed the check twice. The function writing back an array borrowed as a
+slice had the root of the cell of the slice, so was dead after a store through it (the
+hand-written `arr_slice_set`, and 6 bodies, `invert_batch`): only the closures to a slice or a
+vector have roots now. The value of a call had the roots of all the arguments (20 bodies: the
+loops whose state holds one view next to a slice they read, and two of their callers): the
+summaries now say which arguments the value may refer to. 1,352, then 1,358, then 1,378.
+
+Counting the bodies accepted *with every function of the crate they call*, transitively (what
+a theorem on the crate would cover): 679, for 693 with `Own.check`. The bound there is the
+compiler to the IR, not the discipline: 127 functions with a deep term which an accepted body
+calls are not compiled, or refused.
+
+**Left.**
+- *The crate level.* `CallOK` is still a hypothesis of `execM_of_execU`. `fnM_ok` proves it
+  on the body of the callee; closing the loop needs `compile_execU` (the body runs as the
+  function of the model), the transport of `ofM` across an instantiation (flat type
+  arguments), and the order of the calls: the summaries are a fixpoint of `ownFn` over the
+  crate, a function follows from its callees, and recursion needs a fixpoint induction, as
+  L.5.
+- *M.4, the printer on `execM`.* The proved discipline in place of `Own.check`; the check of
+  the supported types; the evaluation order of the expressions (the printer builds expression
+  strings evaluated after the statements they emitted: with the `held` rule the order does not
+  matter, but the model evaluates in order); `as_mut_slice`, whose backward function the
+  model holds by value (`Array.from_slice a`, the original array when the slice has another
+  length) where the C copies the current cell.
+- *The lifetime of the cells.* The cells of the locals are not freed at the return of a
+  function: a view of a local array which escapes is a dangling pointer in the C, which M.0's
+  `escape` check excludes and the model does not see.
+- *M.5*: views inside values held by value.

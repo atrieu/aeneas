@@ -2,6 +2,10 @@ module
 public import Aeneas.Deep.Basic
 public import Aeneas.Deep.Tactic
 public import Aeneas.Deep.Model
+public import Aeneas.Deep.Mem
+public import Aeneas.Deep.MemExec
+public import Aeneas.Deep.MemOwn
+public import Aeneas.Deep.MemCorrect
 public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Own
@@ -36,3 +40,4 @@ public import Aeneas.Deep.Tests
 public import Aeneas.Deep.Tests.LRec
 public import Aeneas.Deep.Tests.LCrate
 public import Aeneas.Deep.Tests.Model
+public import Aeneas.Deep.Tests.Mem

@@ -577,6 +577,48 @@ expected values follow the Rust source. The harnesses only check runs on which t
 returns a value (the printer's contract); that the model fails on the other inputs is a
 fact about the model, checked on the Lean side.
 
+### The memory semantics of the views (phase M)
+
+The semantics the printer renders (`execU`) is functional: a store returns a new container.
+The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
+`MemOwn.lean` and `MemCorrect.lean` give that a model and a theorem.
+
+- **Memory values** (`Mem.MVal`) are flat by default: a value which is not a view is the
+  value of the model (`val x`: a scalar, a structure, an array held by value). The views are
+  `view ℓ off len` (a slice of the cell `ℓ`), `vec ℓ len cap`, `iter ℓ off len i`, `setter c i`
+  (the backward function of the borrow of an element of a slice or a vector), and `ref ℓ`,
+  the cell of a *variable* of array type. The heap is a list of cells (buffers).
+  `ofM h τ m` reads a memory value back to a value of type `τ`; `toM` is its section.
+- **`Stmt.execM I me h`** is `execU` on these: an operation which neither makes a view nor
+  stores is the operation of the model on the read-back values; `sliceUpdate`, `vecPush` and
+  the application of a setter store in place; `arrayToSlice a` is a view of the cell of the
+  variable `a`; a call to the crate goes through the memory implementations `I`.
+- **`Mem.ownStmt`** is the ownership discipline, a total function on the IR: every value has
+  *roots* (names of the cells it may refer to), a store kills the variables which have its
+  roots, the arguments of a call have disjoint roots, a loop verifies the roots of its state.
+  A callee is known by its *summary* (`Mem.Summary`): the arguments it may store into, and
+  those its value may refer to. `Mem.ownFn` checks the body of a function and returns its
+  summary.
+- **`Mem.execM_of_execU`**: when `ownStmt` accepts `s`, the environments agree on the live
+  variables (`Mem.Inv`), the callees meet their contract (`Mem.CallOK`) and `s.execU env` is
+  `some v`, then `s.execM` returns a memory value which reads back to `v`, having stored only
+  into the roots the check names (`Mem.Step`).
+- **`Mem.fnM_ok`**: the contract, for the function of body `s` (`Mem.fnM`) and the summary
+  `ownFn` returns: on arguments which refer to disjoint cells, the function returns a value
+  which reads back to the one of `execU`, leaves the cells of the other arguments as they
+  were, and its value refers to new cells or to the arguments of the summary.
+
+```lean
+-- Aeneas/Deep/Tests/Mem.lean: the summary of `fn(s: &mut [u32], x: u32) { s[0] = x }`
+#guard (ownFn (fun _ => Summary.any) updateDrop).toOption == some ([true, false], [true, false])
+```
+
+The model does not represent a view held inside a value held by value (a structure with a
+slice field, a slice of slices): there a value is a snapshot, which a C pointer is not. A
+value has one set of roots, so a loop whose state holds two views is refused. The printer is
+not on this model yet: it runs the older check `Aeneas/Deep/Own.lean`, and the contracts of
+the callees are not tied to their bodies across a crate (`PLAN-compiler.md`, phase M).
+
 ### The L printer (the con-agua pilot)
 
 `#deep_l "file.l" crate` compiles a fragment of the IR (scalars, booleans, tuples,

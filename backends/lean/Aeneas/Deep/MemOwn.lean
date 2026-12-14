@@ -1,0 +1,502 @@
+module
+public import Aeneas.Deep.Mem
+public import Aeneas.Deep.MemExec
+@[expose] public section
+
+/-! # The ownership discipline of the memory semantics (phase M.3)
+
+The memory semantics (`Stmt.execM`) stores in place through the views. It computes what the
+functional semantics (`Stmt.execU`) computes only if no value which refers to a stored cell is
+read after the store: this file is the check, `ownStmt`, a total and pure function on the IR
+(the discipline of phase M.0, `Aeneas/Deep/Own.lean`, is a `partial` function the printer
+runs; this one is the one `Aeneas/Deep/MemCorrect.lean` proves sufficient).
+
+**Roots.** Every value gets a list of *roots*, names for the cells it may refer to: a
+parameter which may hold a view has its own root; a variable of array type has the root of
+its cell; an allocation (a temporary an array is viewed through, an empty vector, the result
+of a call) a fresh one; a value built from others the roots of what it is built from. Only the
+variables whose type may hold a view keep roots (`viewShape`: slices, vectors, slice
+iterators, the closures to a slice or a vector, which may be the setter of a borrow, and the
+tuples and `ControlFlow`s of those; everything else is held by value in the memory model, a
+structure as a type variable).
+
+**Stores.** A store (`sliceUpdate`, `vecPush`, the application of the backward function of a
+borrow on a slice or a vector, a call to a function which stores into an argument) *kills*
+the variables which have one of its roots: a killed variable can not be read. Within an
+expression, a value held while its siblings are evaluated (a component of a tuple, an
+argument of a call) must not have a root they store into.
+
+**Calls.** The arguments of a call to a function of the crate must have pairwise disjoint
+roots. The callee is known by its summary (`Summary`, from the oracle): it stores into the
+arguments the summary names, and its value may refer to the cells of those it names, or to
+new ones. `ownFn` returns the summary of the body it checks.
+
+**Loops.** The state has roots `R` and the body stores into `S`, a guess the check verifies:
+the body, analysed with its state at `R` and the variables of `S` killed from the start
+(it runs again), gives back a state within `R` and stores within `S`.
+
+The descriptors of the primitives on views are checked to have the shape of their signatures
+(`*_shape`): the proof reads the casts of the IR off them. -/
+
+namespace Aeneas.Deep.Mem
+
+open Aeneas.Std Aeneas.Deep.IR
+
+/-- Why a body fails the discipline -/
+inductive Violation where
+  /-- A variable which may refer to a stored cell is read after the store (its index) -/
+  | useAfterStore (v : Nat)
+  /-- A store into a cell a value held by the enclosing expression may refer to -/
+  | storeHeld
+  /-- Two arguments of a call may refer to the same cell -/
+  | aliasedArgs
+  /-- The descriptors of a primitive on views do not have the shape of its signature -/
+  | shape (p : String)
+  /-- The roots of the state of a loop, or its stores, are not within the guess -/
+  | loop
+  | unbound
+  deriving Repr, Inhabited
+
+/-- What the check knows about a variable -/
+structure VInfo where
+  /-- The cells its value may refer to -/
+  roots : List Nat
+  /-- A variable of array type: a cell (its root), whose value is the array -/
+  isArr : Bool := false
+  /-- Dead after a store into a cell it may refer to -/
+  killed : Bool := false
+  deriving Repr, Inhabited
+
+def inter (a b : List Nat) : Bool := a.any (b.contains ·)
+
+/-- The variables which may refer to a cell of `S` are dead -/
+def kill (S : List Nat) (ctx : List VInfo) : List VInfo :=
+  ctx.map fun i => if inter i.roots S then { i with killed := true } else i
+
+section
+variable {N : Type}
+
+mutual
+  /-- May a memory value of this type refer to a cell? A closure only as the setter of a
+  borrow of a slice or of a vector: any other one is held by value (the function writing back
+  an array borrowed as a slice, for one). -/
+  def viewShape : Ty N → Bool
+    | .slice _ | .array _ _ => true
+    | .arrow _ β => β.isSlice || β.isVec
+    | .adt T _ _ => T.isVec || T.isSliceIter
+    | .tuple tys => viewShapes tys
+    | .controlFlow a b => viewShape a || viewShape b
+    | _ => false
+  def viewShapes : List (Ty N) → Bool
+    | [] => false
+    | τ :: tys => viewShape τ || viewShapes tys
+end
+
+def isArray : Ty N → Bool
+  | .array _ _ => true
+  | _ => false
+
+/-- The information on a variable of type `α` bound to a value of roots `rs`: a variable of
+array type is a new cell, of root `n` -/
+def bindVarO (α : Ty N) (rs : List Nat) (n : Nat) : VInfo × Nat :=
+  if isArray α then ({ roots := [n], isArr := true }, n + 1)
+  else ({ roots := if viewShape α then rs else [] }, n)
+
+mutual
+  /-- The variables of a pattern matched against a value of roots `rs` -/
+  def bindPatO : {α : Ty N} → {Δ : List (Ty N)} → Pat N α Δ → List Nat → Nat → List VInfo × Nat
+    | α, _, .var, rs, n => ([(bindVarO α rs n).1], (bindVarO α rs n).2)
+    | _, _, .ignore, _, n => ([], n)
+    | _, _, .tuple ps, rs, n => bindPatsO ps rs n
+  def bindPatsO : {tys : List (Ty N)} → {Δ : List (Ty N)} → Pats N tys Δ → List Nat → Nat →
+      List VInfo × Nat
+    | _, _, .nil, _, n => ([], n)
+    | _, _, .cons p ps, rs, n =>
+      ((bindPatO p rs n).1 ++ (bindPatsO ps rs (bindPatO p rs n).2).1, (bindPatsO ps rs (bindPatO p rs n).2).2)
+end
+
+/-- The variables bound to the fields of a variant (values of the model: only the arrays,
+which are cells, have a root) -/
+def bindFieldsO : List (Ty N) → Nat → List VInfo × Nat
+  | [], n => ([], n)
+  | τ :: Δ, n => ((bindVarO τ [] n).1 :: (bindFieldsO Δ (bindVarO τ [] n).2).1, (bindFieldsO Δ (bindVarO τ [] n).2).2)
+
+/-! ## The shapes of the primitives on views -/
+
+variable [DecidableEq N]
+
+/-- `arrayToSlice` and `arrayIntoIter`: an array of `τ`, the type and const-generic arguments
+of the primitive being `τ` and the length -/
+def arrayShape (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) : Bool :=
+  match targs, cargs, inputs with
+  | [τ], [k], [.array τ' k'] => Ty.beq τ' τ && k' == k
+  | _, _, _ => false
+
+def isSliceOf (τ : Ty N) : Ty N → Bool
+  | .slice τ' => Ty.beq τ' τ
+  | _ => false
+
+def isVecOf (τ : Ty N) : Ty N → Bool
+  | .adt (.builtin .vec) [τ'] [] => Ty.beq τ' τ
+  | _ => false
+
+def isIterOf (τ : Ty N) : Ty N → Bool
+  | .adt (.builtin .sliceIter) [τ'] [] => Ty.beq τ' τ
+  | _ => false
+
+def isUsize : Ty N → Bool
+  | .scalar (.u .Usize) => true
+  | _ => false
+
+/-- The descriptors of a primitive on views have the shape of its signature -/
+def primShape (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N))
+    (output : Ty N) : Bool :=
+  match p, targs with
+  | .arrayToSlice, [τ] => arrayShape targs cargs inputs && isSliceOf τ output
+  | .arrayIntoIter, [τ] => arrayShape targs cargs inputs && isIterOf τ output
+  | .sliceIter, [τ] | .sliceIntoIter, [τ] =>
+    (match inputs with | [s] => isSliceOf τ s | _ => false) && isIterOf τ output && cargs.isEmpty
+  | .sliceIterNext, [τ] =>
+    (match inputs with | [it] => isIterOf τ it | _ => false) && cargs.isEmpty &&
+      (match output with
+        | .tuple [.adt (.builtin .option) [τ'] [], it] => Ty.beq τ' τ && isIterOf τ it
+        | _ => false)
+  | .sliceUpdate, [τ] =>
+    (match inputs with | [s, i, x] => isSliceOf τ s && isUsize i && Ty.beq x τ | _ => false) &&
+      isSliceOf τ output && cargs.isEmpty
+  | .vecPush, [τ] =>
+    (match inputs with | [v, x] => isVecOf τ v && Ty.beq x τ | _ => false) &&
+      isVecOf τ output && cargs.isEmpty
+  | .vecNew, [τ] => inputs.isEmpty && isVecOf τ output && cargs.isEmpty
+  | _, _ => false
+
+/-- The descriptors of a borrow on a view have the shape of its signature: the container and
+the index, the element and its setter -/
+def borrowShape (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N))
+    (α : Ty N) : Bool :=
+  match m, targs with
+  | .slice, [τ] =>
+    (match inputs with | [s, i] => isSliceOf τ s && isUsize i | _ => false) && cargs.isEmpty &&
+      (match α with | .tuple [e, .arrow a s] => Ty.beq e τ && Ty.beq a τ && isSliceOf τ s | _ => false)
+  | .vec, [τ] =>
+    (match inputs with | [v, i] => isVecOf τ v && isUsize i | _ => false) && cargs.isEmpty &&
+      (match α with | .tuple [e, .arrow a v] => Ty.beq e τ && Ty.beq a τ && isVecOf τ v | _ => false)
+  | .arraySlice, [τ] =>
+    arrayShape targs cargs inputs &&
+      (match α, inputs with
+        | .tuple [s, .arrow s' a], [a'] => isSliceOf τ s && isSliceOf τ s' && Ty.beq a a'
+        | _, _ => false)
+  | _, _ => false
+
+/-- The type of a closure which may be the setter of a slice or of a vector: it takes the
+element of its result -/
+def setterShape (α β : Ty N) : Bool := isSliceOf α β || isVecOf α β
+
+end
+
+/-! ## The check -/
+
+/-- The result of the check of an expression or of a statement: the roots of its value, the
+roots it stores into, the next fresh root -/
+structure Res where
+  roots : List Nat
+  stored : List Nat
+  n : Nat
+  deriving Repr, Inhabited
+
+abbrev OM := Except Violation
+
+def lookupO (ctx : List VInfo) (v : Nat) : OM VInfo :=
+  match ctx[v]? with
+  | some i => if i.killed then throw (.useAfterStore v) else pure i
+  | none => throw .unbound
+
+/-- The roots of a list of lists are pairwise disjoint -/
+def pairwiseDisjoint : List (List Nat) → Bool
+  | [] => true
+  | r :: rs => rs.all (fun r' => !inter r r') && pairwiseDisjoint rs
+
+/-- The roots of the arguments a predicate on their positions selects -/
+def argRoots (sel : Nat → Bool) : Nat → List (List Nat) → List Nat
+  | _, [] => []
+  | i, r :: rs => (if sel i then r else []) ++ argRoots sel (i + 1) rs
+
+/-- What a function of the crate may do with the cells of its arguments, by position -/
+structure Summary where
+  /-- May it store into the cells of the argument? -/
+  stores : Nat → Bool
+  /-- May its value refer to them? -/
+  refers : Nat → Bool
+
+/-- A function nothing is known about -/
+def Summary.any : Summary := ⟨fun _ => true, fun _ => true⟩
+
+section
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [DecidableEq N] {σ : TyEnv}
+  (oracle : F → Summary)
+
+/-- A call, from the roots `rss` of its arguments (already checked, their stores `S`): the
+primitives on views, the functions of the crate; any other primitive is the one of the model,
+whose value is held by value. `fallible`: the call is a statement, of a `Result` type, whose
+value has the type `output`. -/
+def ownCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List VInfo) (held : List Nat)
+    (fallible : Bool) (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg) (output : Ty N)
+    (args : IExprs N F G σ Γ inputs) (rss : List (List Nat)) (S : List Nat) (n : Nat) : OM Res :=
+  match f with
+  | .crate fn =>
+    if !pairwiseDisjoint rss then throw .aliasedArgs
+    else
+      let St := argRoots (oracle fn).stores 0 rss
+      if inter St held then throw .storeHeld
+      -- its value refers to cells of the arguments its summary names, or to new cells
+      else pure ⟨argRoots (oracle fn).refers 0 rss ++ [n], S ++ St, n + 1⟩
+  | .prim p =>
+    match p with
+    | .arrayToSlice | .arrayIntoIter =>
+      if !primShape p targs cargs inputs output || fallible != (p == .arrayIntoIter) then
+        throw (.shape (reprStr p))
+      else
+        -- an array variable is viewed in place: the view has the root of its cell
+        match args.headVar? with
+        | some j => do
+          let i ← lookupO ctx j
+          if i.isArr then pure ⟨i.roots, S, n⟩ else pure ⟨[n], S, n + 1⟩
+        | none => pure ⟨[n], S, n + 1⟩
+    | .sliceIter | .sliceIntoIter | .sliceIterNext =>
+      if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
+      else pure ⟨rss.headD [], S, n⟩
+    | .sliceUpdate | .vecPush =>
+      if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
+      else if inter (rss.headD []) held then throw .storeHeld
+      else pure ⟨rss.headD [], S ++ rss.headD [], n⟩
+    | .vecNew =>
+      if !primShape p targs cargs inputs output || fallible then throw (.shape (reprStr p))
+      else pure ⟨[n], S, n + 1⟩
+    | _ => pure ⟨[], S, n⟩
+
+mutual
+  /-- The check of a pure expression, in a context `ctx`, the enclosing expression holding
+  values of roots `held` -/
+  def ownExpr {Γ : List (Ty N)} : {τ : Ty N} → List VInfo → List Nat → Nat →
+      IExpr N F G σ Γ τ → OM Res
+    | _, ctx, _, n, .var v => do
+      let i ← lookupO ctx v.toNat
+      -- the value of an array variable is a copy of the array
+      pure ⟨if i.isArr then [] else i.roots, [], n⟩
+    | _, ctx, held, n, .appVar (α := α) (β := β) f a => do
+      let ra ← ownExpr ctx held n a
+      let i ← lookupO (kill ra.stored ctx) f.toNat
+      -- a closure with roots to a slice or a vector may be the setter of a borrow: it stores.
+      -- Any other closure is held by value and applied.
+      if i.roots.isEmpty || !(β.isSlice || β.isVec) then pure ⟨[], ra.stored, ra.n⟩
+      else if !setterShape α β then throw (.shape "appVar")
+      else if inter i.roots held then throw .storeHeld
+      else pure ⟨i.roots, ra.stored ++ i.roots, ra.n⟩
+    | _, _, _, n, .uscalarLit .. => pure ⟨[], [], n⟩
+    | _, _, _, n, .iscalarLit .. => pure ⟨[], [], n⟩
+    | _, _, _, n, .boolLit _ => pure ⟨[], [], n⟩
+    | _, _, _, n, .unitLit => pure ⟨[], [], n⟩
+    | _, ctx, held, n, .scalarBitop _ _ a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | _, ctx, held, n, .bitNot _ a => do
+      let ra ← ownExpr ctx held n a
+      pure ⟨[], ra.stored, ra.n⟩
+    | _, ctx, held, n, .cast _ _ a => do
+      let ra ← ownExpr ctx held n a
+      pure ⟨[], ra.stored, ra.n⟩
+    | _, ctx, held, n, .castFromBool _ a => do
+      let ra ← ownExpr ctx held n a
+      pure ⟨[], ra.stored, ra.n⟩
+    | _, ctx, held, n, .boolBinop _ a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | _, ctx, held, n, .boolNot a => do
+      let ra ← ownExpr ctx held n a
+      pure ⟨[], ra.stored, ra.n⟩
+    | _, ctx, held, n, .bne (inst := _) a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | _, ctx, held, n, .decide c => ownCond ctx held n c
+    | _, ctx, held, n, .ite c t e => do
+      let rc ← ownCond ctx held n c
+      let rt ← ownExpr (kill rc.stored ctx) held rc.n t
+      let re ← ownExpr (kill rc.stored ctx) held rt.n e
+      pure ⟨rt.roots ++ re.roots, rc.stored ++ (rt.stored ++ re.stored), re.n⟩
+    | _, ctx, held, n, .tuple es => do
+      let r ← ownExprs ctx held n es
+      pure ⟨r.1.flatten, r.2.1, r.2.2⟩
+    | _, ctx, held, n, .array _ _ _ es => do
+      let r ← ownExprs ctx held n es
+      pure ⟨[], r.2.1, r.2.2⟩
+    | _, ctx, held, n, .ctor _ _ (elim := _) (inst := _) _ _ _ _ args => do
+      let r ← ownExprs ctx held n args
+      pure ⟨[], r.2.1, r.2.2⟩
+    | _, ctx, held, n, .proj _ _ (elim := _) (inst := _) _ _ _ _ e => do
+      let r ← ownExpr ctx held n e
+      pure ⟨[], r.stored, r.n⟩
+    | _, _, _, n, .global .. => pure ⟨[], [], n⟩
+    | _, ctx, held, n, .call f targs cargs _ output _ _ args => do
+      if output.isResult then throw (.shape "a pure call of a Result type")
+      let r ← ownExprs ctx held n args
+      ownCall oracle (kill r.2.1 ctx) held false f targs cargs output args r.1 r.2.1 r.2.2
+    | _, ctx, held, n, .continue_ _ _ e => ownExpr ctx held n e
+    | _, ctx, held, n, .break_ _ _ e => ownExpr ctx held n e
+
+  /-- The check of a list of expressions: each is held while the next ones are evaluated.
+  The roots of each, the stores, the next fresh root. -/
+  def ownExprs {Γ : List (Ty N)} : {tys : List (Ty N)} → List VInfo → List Nat → Nat →
+      IExprs N F G σ Γ tys → OM (List (List Nat) × List Nat × Nat)
+    | _, _, _, n, .nil => pure ([], [], n)
+    | _, ctx, held, n, .cons e es => do
+      let r ← ownExpr ctx held n e
+      let rs ← ownExprs (kill r.stored ctx) (held ++ r.roots) r.n es
+      pure (r.roots :: rs.1, r.stored ++ rs.2.1, rs.2.2)
+
+  /-- The check of a condition: its operands are read, its value is a boolean -/
+  def ownCond {Γ : List (Ty N)} : List VInfo → List Nat → Nat → ICond N F G σ Γ → OM Res
+    | ctx, held, n, .bool b => do
+      let r ← ownExpr ctx held n b
+      pure ⟨[], r.stored, r.n⟩
+    | ctx, held, n, .not c => ownCond ctx held n c
+    | ctx, held, n, .eq (inst := _) a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | ctx, held, n, .lt (ord := _) (inst := _) a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | ctx, held, n, .le (ord := _) (inst := _) a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | ctx, held, n, .gt (ord := _) (inst := _) a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | ctx, held, n, .ge (ord := _) (inst := _) a b => do
+      let ra ← ownExpr ctx held n a
+      let rb ← ownExpr (kill ra.stored ctx) held ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+end
+
+/-- A guess of the roots of the state of a loop and of the stores of its body: the body is
+analysed (`fb`, on the state at the roots `R` and the variables of the stores `S` killed)
+until its state and its stores are within the guess. The check verifies the guess. -/
+def loopGuess (fb : List Nat → List Nat → OM Res) : Nat → List Nat → List Nat → List Nat × List Nat
+  | 0, R, S => (R, S)
+  | fuel + 1, R, S =>
+    match fb R S with
+    | .ok r =>
+      if r.roots.all R.contains && r.stored.all S.contains then (R, S)
+      else loopGuess fb fuel (R ++ r.roots.filter (!R.contains ·)) (S ++ r.stored.filter (!S.contains ·))
+    | .error _ => (R, S)
+
+/-- The roots of the value of a borrow (the element and its setter), from the roots `rss` of its
+arguments: those of the container for a slice or a vector; a new cell for an array viewed as a
+slice; none for an element of an array, whose setter copies. With the next fresh root. -/
+def ownBorrow {N : Type} [DecidableEq N] (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg)
+    (inputs : List (Ty N)) (α : Ty N) (rss : List (List Nat)) (n : Nat) : OM (List Nat × Nat) :=
+  match m with
+  | .slice | .vec =>
+    if borrowShape m targs cargs inputs α then pure (rss.headD [], n) else throw (.shape "borrow")
+  | .arraySlice =>
+    if borrowShape m targs cargs inputs α then pure ([n], n + 1) else throw (.shape "borrow")
+  | .array => pure ([], n)
+
+mutual
+  /-- The check of a statement -/
+  def ownStmt : {Γ : List (Ty N)} → {τ : Ty N} → List VInfo → Nat → Stmt N F G σ Γ τ → OM Res
+    | _, τ, ctx, n, .pure e => do
+      let r ← ownExpr oracle ctx [] n e
+      pure ⟨if τ.isResult then [] else r.roots, r.stored, r.n⟩
+    | _, _, ctx, n, .ret e => ownExpr oracle ctx [] n e
+    | _, _, _, n, .fail _ _ => pure ⟨[], [], n⟩
+    | _, _, ctx, n, .letVal e p k => do
+      let r ← ownExpr oracle ctx [] n e
+      let vs := bindPatO p r.roots r.n
+      let rk ← ownStmt (vs.1 ++ kill r.stored ctx) vs.2 k
+      pure ⟨rk.roots, r.stored ++ rk.stored, rk.n⟩
+    | _, _, ctx, n, .letStmt s p k => do
+      let r ← ownStmt ctx n s
+      let vs := bindPatO p r.roots r.n
+      let rk ← ownStmt (vs.1 ++ kill r.stored ctx) vs.2 k
+      pure ⟨rk.roots, r.stored ++ rk.stored, rk.n⟩
+    | _, _, ctx, n, .bindStmt s p k => do
+      let r ← ownStmt ctx n s
+      let vs := bindPatO p r.roots r.n
+      let rk ← ownStmt (vs.1 ++ kill r.stored ctx) vs.2 k
+      pure ⟨rk.roots, r.stored ++ rk.stored, rk.n⟩
+    | _, _, ctx, n, .call f targs cargs _ τ _ _ args => do
+      let r ← ownExprs oracle ctx [] n args
+      ownCall oracle (kill r.2.1 ctx) [] true f targs cargs τ args r.1 r.2.1 r.2.2
+    | _, _, _, n, .global .. => pure ⟨[], [], n⟩
+    | _, _, ctx, n, .scalarBinop _ _ a b => do
+      let ra ← ownExpr oracle ctx [] n a
+      let rb ← ownExpr oracle (kill ra.stored ctx) [] ra.n b
+      pure ⟨[], ra.stored ++ rb.stored, rb.n⟩
+    | _, _, ctx, n, .neg _ a => do
+      let ra ← ownExpr oracle ctx [] n a
+      pure ⟨[], ra.stored, ra.n⟩
+    | _, _, ctx, n, .assert c => ownCond oracle ctx [] n c
+    | _, _, ctx, n, .ite c t e => do
+      let rc ← ownCond oracle ctx [] n c
+      let rt ← ownStmt (kill rc.stored ctx) rc.n t
+      let re ← ownStmt (kill rc.stored ctx) rt.n e
+      pure ⟨rt.roots ++ re.roots, rc.stored ++ (rt.stored ++ re.stored), re.n⟩
+    | _, _, ctx, n, .switch _ (inst := _) _ _ _ _ scrut brs => do
+      let rs ← ownExpr oracle ctx [] n scrut
+      let rb ← ownBranches (kill rs.stored ctx) rs.n brs
+      pure ⟨rb.roots, rs.stored ++ rb.stored, rb.n⟩
+    | _, _, ctx, n, .loop p init body => do
+      let r0 ← ownExpr oracle ctx [] n init
+      let ctx0 := kill r0.stored ctx
+      -- the body on a state of roots `R`, the variables of `S` killed
+      let fb := fun (R S : List Nat) =>
+        ownStmt ((bindPatO p R r0.n).1 ++ kill S ctx0) (bindPatO p R r0.n).2 body
+      let g := loopGuess fb 8 r0.roots []
+      let rb ← fb g.1 g.2
+      if !(r0.roots.all g.1.contains && rb.roots.all g.1.contains && rb.stored.all g.2.contains) then
+        throw .loop
+      else pure ⟨rb.roots, r0.stored ++ g.2, rb.n⟩
+    | _, _, ctx, n, .borrow (α := α) m targs cargs inputs _ _ args p k => do
+      let r ← ownExprs oracle ctx [] n args
+      let ctx' := kill r.2.1 ctx
+      let rb ← ownBorrow m targs cargs inputs α r.1 r.2.2
+      let vs := bindPatO p rb.1 rb.2
+      let rk ← ownStmt (vs.1 ++ ctx') vs.2 k
+      pure ⟨rk.roots, r.2.1 ++ rk.stored, rk.n⟩
+
+  /-- The check of the branches of a `switch`: the fields are values of the model -/
+  def ownBranches : {Γ : List (Ty N)} → {shape : List (List (Ty N))} → {τ : Ty N} →
+      List VInfo → Nat → SBranches N F G σ Γ shape τ → OM Res
+    | _, _, _, _, n, .nil => pure ⟨[], [], n⟩
+    | _, _, _, ctx, n, .cons (Δ := Δ) b bs => do
+      let vs := bindFieldsO Δ n
+      let r ← ownStmt (vs.1 ++ ctx) vs.2 b
+      let rs ← ownBranches ctx r.n bs
+      pure ⟨r.roots ++ rs.roots, r.stored ++ rs.stored, rs.n⟩
+end
+
+/-- The parameters of a function: the parameter `j` has the root `j` (its own cell for an
+array, a local of the callee) -/
+def paramInfos : List (Ty N) → Nat → List VInfo
+  | [], _ => []
+  | τ :: Γ, j =>
+    { roots := if isArray τ || viewShape τ then [j] else [], isArr := isArray τ } :: paramInfos Γ (j + 1)
+
+/-- The check of the body of a function, and its summary: the arguments it may store into, and
+those its value may refer to (an argument of array type is copied into a local of the
+function: neither) -/
+def ownFn {Γ : List (Ty N)} {τ : Ty N} (s : Stmt N F G σ Γ τ) : OM (List Bool × List Bool) := do
+  let r ← ownStmt oracle (paramInfos Γ 0) Γ.length s
+  pure ((List.range Γ.length).map fun j => r.stored.contains j && !isArray (Γ.getD j .unit),
+    (List.range Γ.length).map fun j => r.roots.contains j && !isArray (Γ.getD j .unit))
+
+end
+
+end Aeneas.Deep.Mem
