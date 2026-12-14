@@ -707,8 +707,8 @@ compiler's theorems.
 The kernel check of a theorem is linear in the size of the body. The deep term itself is
 quadratic in the nesting depth, because every node carries its context as an implicit
 argument. On the test suite the deep sections cost a few seconds per module (the Loops
-module, 109 theorems, builds in 16 s). On curve25519-dalek (1,046 functions, 65,000 lines
-of shallow code), the deep file holds 1,912 theorems and builds in about three and a half
+module, 109 theorems, builds in 16 s). On curve25519-dalek (1,065 functions, 65,000 lines
+of shallow code), the deep file holds 1,926 theorems and builds in about three and a half
 minutes, against 46 s for the shallow definitions; the longest function body that is
 fully deep has 260 monadic binds. The mode is opt-in per test for this reason.
 

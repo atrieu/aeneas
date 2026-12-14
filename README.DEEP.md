@@ -93,8 +93,10 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   Not covered: closures (lambdas, applications of variables outside the idioms),
   recursion (loops only), traits at open instances.
 - **IR and C.** The deep test crate (`Aeneas/Deep/Tests`): 40/43 terms compile (the 3
-  refusals are closures). curve25519-dalek (`build/dalek-trial/`): 1,381/1,949 terms compile,
-  1,282/1,582 instances print to clang-clean C (22,351 lines), 9 ownership refusals.
+  refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
+  repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
+  `curve25519-dalek/lean`, at `0040d7b0`): 1,349/1,926 terms compile,
+  1,284/1,596 instances print to clang-clean C (22,417 lines), 9 ownership refusals.
 - **L.** Scalars, tuples, ADTs, control flow, calls, division via two routines (`__udiv64`,
   `__urem64`, binary long division, proved: `DivIn.divOK`; the signed divisions on the
   magnitudes), arrays,
@@ -116,8 +118,8 @@ of both back ends: the C printer renders `execU` (trusted), the L compiler is pr
   result); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
-  Dalek: 1,207/1,582 instances, including the field and scalar multiplications of the
-  64-bit backend; of the others, 275 do not compile to the IR, 85 use the opaque
+  Dalek: 1,209/1,596 instances, including the field and scalar multiplications of the
+  64-bit backend; of the others, 287 do not compile to the IR, 85 use the opaque
   `subtle::Choice`, 9 other types with no layout, 6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
   The stores in place are done and proved (phases L.5c, L.5d G3 to G6):

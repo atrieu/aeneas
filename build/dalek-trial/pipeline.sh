@@ -1,0 +1,23 @@
+#!/bin/bash
+# The dalek pipeline on the main repository (./curve25519-dalek): build its deep terms, the
+# coverage report, the C (compiled by cc) and the L program. Usage: pipeline.sh TAG [--translate]
+# (logs in *-TAG.log; --translate regenerates the Lean first with translate.sh).
+tag=${1:?usage: pipeline.sh TAG [--translate]}
+trial=/Users/alix/Documents/work/synthesis/aeneas/build/dalek-trial
+cd "$trial"
+if [ "${2:-}" = --translate ]; then
+  bash translate.sh > "translate-$tag.log" 2>&1; echo "TRANSLATE EXIT: $?"
+fi
+cd curve25519-dalek/curve25519-dalek/lean
+lake build Curve25519Dalek.Deep > "$trial/build-$tag.log" 2>&1; echo "BUILD EXIT: $?"
+tail -2 "$trial/build-$tag.log"
+lake env lean "$trial/DeepReportDalek.lean" > "$trial/report-$tag.log" 2>&1; echo "REPORT EXIT: $?"
+head -12 "$trial/report-$tag.log"
+lake env lean "$trial/GenDalek.lean" > "$trial/deepc-$tag.log" 2>&1; echo "DEEPC EXIT: $?"
+head -3 "$trial/deepc-$tag.log"
+cc -std=c11 -Wall -Wno-parentheses-equality -Wno-unused-but-set-variable -Wno-unused-variable \
+  -c "$trial/c/dalek.c" -o "$trial/c/dalek.o" > "$trial/cc-$tag.log" 2>&1; echo "CC EXIT: $?"
+wc -l "$trial/cc-$tag.log" "$trial/c/dalek.c"
+lake env lean "$trial/GenDalekL.lean" > "$trial/deepl-$tag.log" 2>&1; echo "DEEPL EXIT: $?"
+head -1 "$trial/deepl-$tag.log"; grep -c "^fn " "$trial/l/dalek.l"
+echo "ALL DONE"

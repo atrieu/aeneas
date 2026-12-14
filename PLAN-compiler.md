@@ -3081,3 +3081,40 @@ sh Modinv/L/run.sh`); the same for the test crate and dalek's functions; a table
 by the crate, so that the name checks reduce in the kernel; `#deep_l_theorem` for the
 recursive definitions (their groups) and the generic instances.
 
+### Dalek: the main repository (2026-12-14)
+
+The trial (`build/dalek-trial/`) now runs on the main repository,
+https://github.com/dalek-cryptography/curve25519-dalek (cloned in
+`build/dalek-trial/curve25519-dalek`, at `0040d7b0`), which holds the Lean project
+(`curve25519-dalek/lean`: the translation, `ForHumans`, `Proofs`) since its `Add verification
+(#927)`; the checkout of the fork (`curve25519-dalek-fork`) is deleted. The repository pins the Aeneas
+this branch is based on (`nightly-2026.11.10-0d21a9e`) and the same toolchain; the local
+change is the `require` of the development Aeneas in its `lakefile.lean` and manifest.
+
+**What changed with the repository.** The translation script (`translate.sh` replicates
+`lean/scripts/aeneas-translate.sh` with the local charon and aeneas, adding `-deep`): the
+patches moved to `lean/translation-patches`; the four configurations are named `64bit-tables`,
+`64bit-notables`, `32bit-tables`, `32bit-notables` (they were `x86_64-tables`, …,
+`i686-no-tables`), which renames the items; charon starts from the crate and excludes the
+`Debug`, `Hash` and derived `Eq` impls; the external declarations are imported from
+`ForHumans.Specs.External.Subtle.Types` and `Proofs.External.Alloc` (the `…External` modules
+are gone). The regenerated `Types.lean` and `Funs.lean` are the committed ones, byte for byte
+(the local Aeneas is the pinned one on the shallow side); `Deep.lean` is added. The Rust
+gained the RFC 8032 and NIST point validations (`decompress_rfc8032`,
+`decompress_nist_full`) and `p_times`/`P_LIMBS` for the constants of the 64-bit field.
+
+**Numbers** (`pipeline.sh U1`; the fork's last in parentheses). 1,926 deep terms (1,912),
+built in 197 s; 1,349 compile to the IR (1,347); C: 1,284/1,596 instances (1,282/1,582),
+22,417 lines, compiled by `cc -Wall` without a warning, 9 ownership refusals (9); L:
+1,209/1,596 (1,207/1,582): of the 1,210 functions of the fork's program (with the routines),
+1,207 are identical once the configurations are renamed, 3 changed with the Rust (`SIXTEEN_P`,
+now computed by `p_times`, and the two closures of the 64-bit field which read it), 2 are new
+(`p_times`, `P_LIMBS`); the 12 new instances which do not compile are the two validations and a closure,
+in the four configurations, at leaves of the front end. Of the 387 others: 287 do not
+compile to the IR, 85 use `subtle::Choice`, 9 other types with no layout, 6 take closures.
+The stores in place are unchanged (306/331 by the analysis). The outputs are kept as
+`l/dalek-U1.l` and `c/dalek-U1.c` to compare later runs with (`build/dalek-trial/README.md`).
+
+Not done: building the repository's `ForHumans` and `Proofs` against the development Aeneas
+(the trial builds `Curve25519Dalek.Deep` and what it imports).
+
