@@ -289,17 +289,31 @@ theorem l_correct
 
 -- Unfolding the contract on one function leaves no hypothesis on the compilers: they are in
 -- the definition of `lProg` (`tests/lean/Modinv/ExampleL.lean`; `inv_mod` is the translated
--- Rust function):
+-- Rust function, which computes on arrays of limbs):
 theorem inv_mod_l (hplat : System.Platform.numBits = 64) (a v : U64)
     -- when the model returns `v` on `a`,
     (hv : inv_mod a = .ok v) :
-    -- in any well-formed arena with `Nb` free words,
+    -- in any well-formed arena with `Nb` free words (the arrays live there: 256 words),
     ∃ Nb, ∀ mem : L.Mem, ArenaOK mem → Nb ≤ free mem →
-      -- some fuel runs the L function `inv_mod` (`lDefs[5].name`) on the word of `a` to the
+      -- some fuel runs the L function `inv_mod` (`lDefs[22].name`) on the word of `a` to the
       -- word of `v`,
-      ∃ n mem', L.run lProg n lDefs[5].name [UInt64.ofBitVec a.bv] mem = .ok ([UInt64.ofBitVec v.bv], mem') ∧
+      ∃ n mem', L.run lProg n lDefs[22].name [UInt64.ofBitVec a.bv] mem = .ok ([UInt64.ofBitVec v.bv], mem') ∧
         -- nothing below the old `TOP` of the arena written
         MemExt mem mem'
+
+-- And on arrays. `Limbs mem off a`: the limbs of `a` are the four words of the arena at the
+-- offset `off`, below `TOP`, which is what the representation of a `[u64; 4]` unfolds to.
+theorem mul_limbs_l (hplat : System.Platform.numBits = 64) (a b r : Array U64 4#usize)
+    -- when the model returns `r` on `a` and `b`,
+    (hv : mul_limbs a b = .ok r) :
+    -- on the offsets `pa` and `pb` of two blocks of the arena holding their limbs,
+    ∃ Nb, ∀ (mem : L.Mem) (pa pb : Nat), ArenaOK mem → Limbs mem pa a → Limbs mem pb b → Nb ≤ free mem →
+      -- the L function `mul_limbs` (`lDefs[14].name`) returns an offset `pr`:
+      ∃ n mem' pr, L.run lProg n lDefs[14].name [UInt64.ofNat pa, UInt64.ofNat pb] mem =
+          .ok ([UInt64.ofNat pr], mem') ∧
+        -- nothing below the old `TOP` is written (the blocks of `a` and `b` are as they were),
+        -- and the block at `pr`, a new one, holds the limbs of `r`
+        MemExt mem mem' ∧ Limbs mem' pr r
 ```
 
 These theorems depend on the axioms of `fn_correctU`; `l_correct` adds the two
@@ -350,7 +364,7 @@ theorem.
   `rev` and `step_by`) and the slice iterators, 128-bit scalars as two words (generic
   `n`-limb arithmetic), recursive functions, alone or in mutually recursive groups (in the
   theorem by fixpoint induction: `Tests/LRec.lean` proves `i32_id`, and `is_even`/`is_odd`,
-  end to end). Not yet: 128-bit division and shifts by a variable amount. The modinv example compiles 6/6 functions
+  end to end). Not yet: 128-bit division and shifts by a variable amount. The modinv example (multi-limb arithmetic on arrays) compiles 24/24 functions
   and the vendored interpreter agrees with the Lean model (`Modinv/GenL.lean`,
   `build/examples/modinv.l`). **The crate theorem, instantiated** (phase L.6):
   `#deep_l_theorem crate` (`LDriver.lean`) states and proves, for the closed definitions of a
@@ -359,8 +373,9 @@ theorem.
   compiled functions), by the tactics `l_defs_ok` and `l_crate_callees` (`CompileLAuto.lean`)
   and the denotation theorems; that each definition compiles and that the names are distinct
   are evaluated by the compiled code (`native_decide`). `Modinv/ExampleL.lean` does it for the
-  six definitions of modinv (`inv_mod_l`: the L function `inv_mod` returns the word of the
-  result); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
+  24 definitions of modinv (`inv_mod_l`: the L function `inv_mod` returns the word of the
+  result; `mul_limbs_l`: the L function `mul_limbs`, on the offsets of two blocks of limbs,
+  returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
   Dalek: 1,396/1,616 functions (the 1,596 instances of the crate and 20 models of `subtle`),
@@ -394,17 +409,17 @@ The snippets are lightly condensed (`...`, locals inlined into a call) for the p
 
 **Checked arithmetic becomes wrapping arithmetic.** The overflow check of the model is a
 failure, which `compile_execU` lets the C skip; the casts force the unsigned, wrapping C
-operation at the width of the type.
+operation at the width of the type. An array is a struct holding a C array, read in place.
 
 ```rust
-pub fn mul_mod(a: u64, b: u64) -> u64 { (a * b) % P }
+let p = a[i] * b[j];     // in `mul_limbs(a: &[u64; 4], b: &[u64; 4])`
 ```
 ```c
-uint64_t mul_mod(uint64_t p0, uint64_t p1) {
-  uint64_t t0 = ((uint64_t)((uint64_t)p0 * (uint64_t)p1));
-  uint64_t x1 = t0;
-  return (x1 % P());
-}
+struct arr_u64_4 { uint64_t data[4]; };
+
+  uint64_t x7 = p0.data[p2];
+  uint64_t x9 = p1.data[x5];
+  uint64_t t10 = ((uint64_t)((uint64_t)x7 * (uint64_t)x9));
 ```
 
 **Structs and enums are flat C structs**, an enum a tag and a union of its variants;
@@ -428,29 +443,34 @@ uint32_t opt_or(option__u32 p0, uint32_t p1) {
 
 **A `while` loop is a loop function.** Aeneas translates the loop to a function on its
 state; the body returns a `ControlFlow` (tag, then the next state or the result) and the
-IR runs it in a `for (;;)` over a struct of the state.
+IR runs it in a `for (;;)` over a struct of the state. The arrays of the state are in the
+struct, by value.
 
 ```rust
-while exp > 0 { if exp & 1 == 1 { result = mul_mod(result, b); } b = mul_mod(b, b); exp >>= 1; }
+while exp > 0 { if exp & 1 == 1 { result = mul_limbs(&result, &b); } b = mul_limbs(&b, &b); exp >>= 1; }
 ```
 ```c
-struct cf_tup3_u64_u64_u64_u64 { uint32_t tag; union { tup3_u64_u64_u64 cont; uint64_t done; } u; };
+struct tup3_u64_arr_u64_4_arr_u64_4 { uint64_t f0; arr_u64_4 f1; arr_u64_4 f2; };
+struct cf_tup3_u64_arr_u64_4_arr_u64_4_arr_u64_4 { uint32_t tag; union { tup3_u64_arr_u64_4_arr_u64_4 cont; arr_u64_4 done; } u; };
 
-cf_tup3_u64_u64_u64_u64 pow_mod_loop_body(uint64_t p0, uint64_t p1, uint64_t p2) {
+cf_tup3_u64_arr_u64_4_arr_u64_4_arr_u64_4 pow_limbs_loop_body(uint64_t p0, arr_u64_4 p1, arr_u64_4 p2) {
   if ((p0 > UINT64_C(0))) {
     ...
-    uint64_t t6 = (p0 >> ((int32_t)1));
-    uint64_t x7 = t6;
-    return ((cf_tup3_u64_u64_u64_u64){ .tag = 0, .u.cont = ((tup3_u64_u64_u64){ x7, x3, x5 }) });
+    arr_u64_4 t2;
+    if ((x1 == UINT64_C(1))) { t2 = mul_limbs(p1, p2); } else { t2 = p1; }
+    arr_u64_4 x3 = t2;
+    arr_u64_4 x5 = mul_limbs(p2, p2);
+    uint64_t x7 = (p0 >> ((int32_t)1));
+    return ((cf_tup3_u64_arr_u64_4_arr_u64_4_arr_u64_4){ .tag = 0, .u.cont = ((tup3_u64_arr_u64_4_arr_u64_4){ x7, x3, x5 }) });
   } else {
-    return ((cf_tup3_u64_u64_u64_u64){ .tag = 1, .u.done = p1 });
+    return ((cf_tup3_u64_arr_u64_4_arr_u64_4_arr_u64_4){ .tag = 1, .u.done = p1 });
   }
 }
 
-uint64_t pow_mod_loop(uint64_t p0, uint64_t p1, uint64_t p2) {
-  tup3_u64_u64_u64 st0 = ((tup3_u64_u64_u64){ p0, p1, p2 });
+arr_u64_4 pow_limbs_loop(uint64_t p0, arr_u64_4 p1, arr_u64_4 p2) {
+  tup3_u64_arr_u64_4_arr_u64_4 st0 = ((tup3_u64_arr_u64_4_arr_u64_4){ p0, p1, p2 });
   for (;;) {
-    cf_tup3_u64_u64_u64_u64 cf4 = pow_mod_loop_body(st0.f0, st0.f1, st0.f2);
+    cf_tup3_u64_arr_u64_4_arr_u64_4_arr_u64_4 cf4 = pow_limbs_loop_body(st0.f0, st0.f1, st0.f2);
     if (cf4.tag == 0) { st0 = cf4.u.cont; } else { return cf4.u.done; }
   }
 }
@@ -488,3 +508,66 @@ arr_u32_4 arr_incr(arr_u32_4 p0, size_t p1) {
   return r6;
 }
 ```
+
+## What the L looks like: the arrays
+
+The L program of the same example (`build/examples/modinv.l`: a function per line, indented
+and commented here). L has words, locals and word arrays. The containers of the Rust live in
+one of the arrays, `HEAP`, below a global `TOP`: an array value is *one word, the offset of
+its block*, where the C has a struct holding the elements.
+
+**An array literal is a new block.** `let mut r = [0u64; 4]` in `to_limbs`:
+
+```
+fn to_limbs 1 4                                                       # 1 parameter (v 0), 4 locals
+  (seq (call (1) __alloc ((c 4)))                                     # v1 := the offset of 4 new words (TOP moves up)
+  (seq (s64 0 (b add (b add (v 1) (b mul (c 0) (c 1))) (c 0)) (c 0))  # HEAP[v1 + 0] := 0
+  ...                                                                 # and three more stores
+  (seq (set 2 (v 1))
+  (seq (call (3) to_limbs_loop ((c 0) (c 4) (v 2) (v 0)))             # the loop over 0..4 takes the block
+       (ret (v 3)))))                                                 # the result: an offset
+```
+
+**A store into an array the function owns is in place.** `t[i] = x & 0xff` in the body of the
+loop of `carry_pass(mut t: [u64; 4])` (`v 2` is the offset of `t`, `v 13` the index, `v 3` the
+carry):
+
+```
+(set 15 (l64 0 (b add (b add (v 2) (b mul (v 13) (c 1))) (c 0))))     # HEAP[t + i]
+(set 14 (v 15))
+(set 16 (b add (v 14) (v 3)))                                         # x = t[i] + c
+(set 17 (b and (v 16) (c 255)))
+(s64 0 (b add (b add (v 2) (b mul (v 13) (c 1))) (c 0)) (v 17))       # HEAP[t + i] := x & 0xff
+(set 18 (v 2))                                                        # the updated array: the same block
+(set 19 (b shr (v 16) (c 8)))                                         # c = x >> 8
+```
+
+Whether a function owns an array is in its *summary* (phase L.5), which the compiler infers,
+callees first, and lists at the end of the file. A function which is given an array by value
+and updates it consumes it; its caller hands over a block it no longer reads, or a copy. A
+function which borrows its arguments (`mul_limbs(a: &[u64; 4], b: &[u64; 4])`) consumes
+nothing, and its result is a new block.
+
+```
+# carry_pass: consumes its parameters [0]
+# carry_pass_loop_body: consumes its parameters [1]
+# mul_limbs_loop0_loop0_body: consumes its parameters [4]
+# with loop states (L.5e): 5/5 stores in place in 4 functions (arrayUpdate 5/5; in loops 5/5); copies: none; at calls: 13 transfers, 0 copies; 12 parameters consumed
+```
+
+**The runs**, by the vendored interpreter of L inside Lean (`tests/lean/Modinv/ExampleL.lean`;
+`runL f args init` gives the results and the arena up to `TOP`, from an arena holding `init`).
+Nothing is freed: an inversion writes 64 blocks, the 256 words which are the `Nb` of
+`inv_mod_l`.
+
+```lean
+#guard runL "to_limbs" [0x01020304] [] == some ([0], [4, 3, 2, 1])               -- a new block, at 0
+#guard runL "carry_pass" [0] [300, 255, 2, 3] == some ([0, 0], [44, 0, 3, 3])    -- in place: the block at 0
+#guard runL "mul_limbs" [0, 4] [3, 0, 0, 0, 0x54, 0x55, 0x55, 0x55] ==           -- a new block, at 8
+  some ([8], [3, 0, 0, 0, 0x54, 0x55, 0x55, 0x55, 252, 255, 255, 255])
+#guard (runL "inv_mod" [3] [] 256).map (fun r => (r.1, r.2.length)) == some ([1431655764], 256)
+#guard (runL "inv_mod" [3] [] 255).isNone                                         -- a word short: the allocation aborts
+```
+
+The theorem of a function on arrays is `mul_limbs_l` above: offsets in, an offset out, the
+blocks of the arguments untouched.

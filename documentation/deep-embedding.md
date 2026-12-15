@@ -570,16 +570,20 @@ expression is a statement of its own, and an operand is bound to a variable befo
 statements of the operands after it.
 
 A complete example, from the Rust source to the C run against Lean's values, is the test
-crate `Modinv` (`tests/src/modinv.rs`, a modular inversion by Fermat's little theorem):
-`tests/lean/Modinv/Example.lean` walks through the deep terms, the compilation, the
-end-to-end theorems (`inv_mod_c_correct` for the IR and the C, `inv_mod_l_correct` for
-the L function, by `fn_correct`) and the sample values, `Modinv/GenC.lean` prints the C
-and `Modinv/C/run.sh` runs it against the harness; `Modinv/GenL.lean` prints the L
-program (`build/examples/modinv.l`, all six functions, which the vendored interpreter
-runs). `Modinv/ExampleL.lean` proves that program correct with no hypothesis but the
-platform (`#deep_l_theorem modinv`, `inv_mod_l`), and `Modinv/L/run.sh` runs its samples on
-con-agua's interpreter and compiles them to x86-64 with con-agua's `e2e-l asm` (the executables,
-`Modinv/L/harness.c`, run on an x86-64 Linux runner).
+crate `Modinv` (`tests/src/modinv.rs`, a modular inversion by Fermat's little theorem on
+residues held as arrays of four limbs, the columns of a product folded and carried as for a
+pseudo-Mersenne prime): `tests/lean/Modinv/Example.lean` walks through the deep terms, the
+compilation, the end-to-end theorems (`inv_mod_c_correct` for the IR and the C,
+`inv_mod_l_correct` for the L function, by `fn_correct`) and the sample values,
+`Modinv/GenC.lean` prints the C and `Modinv/C/run.sh` runs it against the harness;
+`Modinv/GenL.lean` prints the L program (`build/examples/modinv.l`, all 24 functions, which
+the vendored interpreter runs). `Modinv/ExampleL.lean` proves that program correct with no
+hypothesis but the platform (`#deep_l_theorem modinv`), with the theorem of a function on
+words (`inv_mod_l`) and of a function on arrays (`mul_limbs_l`: the offsets of two blocks of
+the arena in, the offset of a new block out), and runs it inside Lean to show the arrays: the
+blocks allocated, the stores in place, the 256 words of an inversion. `Modinv/L/run.sh` runs
+its samples on con-agua's interpreter and compiles them to x86-64 with con-agua's `e2e-l asm`
+(the executables, `Modinv/L/harness.c`, run on an x86-64 Linux runner).
 
 The printer is checked by differential testing: `Aeneas/Deep/Tests/C/run.sh` generates
 the C of the hand-written terms of `Tests.lean`, compiles it with `harness.c` and runs the
@@ -833,9 +837,12 @@ and not recursive (callees first, the others reported), `lDefs`, `lSumm` (the su
 holding the compiled functions) and `l_correct` (in `lProg`). Two checks are evaluated by the
 compiled code (`native_decide`: `l_compiled`, each definition compiles; `l_names`, the names
 are distinct): the kernel can evaluate the compilation of a small function but runs out of
-memory (over 20 GB) on the six of modinv, and the names of the functions, built from their
-`Repr` (`ctorName`), do not reduce; `l_correct_of` itself depends only on the axioms of the
-compiler's theorems.
+memory (over 20 GB) on the functions of modinv, and the names of the functions, built from
+their `Repr` (`ctorName`), do not reduce; `l_correct_of` itself depends only on the axioms of
+the compiler's theorems. When a definition consumes a parameter (a crate with arrays stored
+into in place, as modinv), the summaries are a table by name, and a third check is evaluated
+(`l_pure`): the globals and the functions which are not in `Result` consume none, which their
+call sites need (`CalleeOKV.pure`); `l_correct_of` then depends on it.
 
 ## Performance
 

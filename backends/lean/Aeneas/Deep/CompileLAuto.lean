@@ -128,7 +128,13 @@ the definition a numeral, `ih` the specifications of the earlier ones): it compu
 unfolds its callees, and closes each call site with `l_site`. `l_site ih` tries each earlier
 definition `j` as the callee (`CalleeOKV.congr` from `ih j`, through `CalleeOKV.toR` at a call
 in `Result`, `CalleeOKV.pure` at a pure call or a global), the models equal by the denotation
-theorem of the term of `j`, named after it (`foo.deep_eq` for the term `foo.deep`). -/
+theorem of the term of `j`, named after it (`foo.deep_eq` for the term `foo.deep`).
+
+A pure callee consumes no parameter (`CalleeOKV.pure`). This is by `rfl` when the summaries
+consume nothing, literally; when some definition consumes a parameter (a crate with arrays
+stored into in place), the summaries are a table by name, which does not reduce, and the
+tactics take the fact as a second argument `hp : ∀ j (hj : j < defs.length),
+defs[j].τ.isResult = false → (summ defs[j].name).consumed = []` (evaluated by the driver). -/
 
 open Lean Meta in
 /-- The constructor named by the first `ctorName` in `e`: the function or global a name of
@@ -168,7 +174,7 @@ open Lean Meta Elab Tactic in
 /-- Close a call-site obligation of a definition from the specifications `ih` of the earlier
 definitions: the callee is the definition of the same name, its model the call site's by its
 denotation theorem (`foo.deep_eq` for the term `foo.deep`) -/
-elab "l_site " ih:term : tactic => withMainContext do
+elab "l_site " ih:term:max hp:(ppSpace colGt term:max)? : tactic => withMainContext do
   let defs ← lDefs (← elabTerm ih none)
   let some c := lCtorOf? (← instantiateMVars (← (← getMainGoal).getType))
     | throwError "l_site: no callee name in{indentExpr (← (← getMainGoal).getType)}"
@@ -184,8 +190,12 @@ elab "l_site " ih:term : tactic => withMainContext do
   -- a call in `Result` (`CalleeOKR`) or a pure call or a global (`CalleeOK`)
   let goalTy ← whnfR (← instantiateMVars (← (← getMainGoal).getType))
   if goalTy.isAppOf ``CalleeOK then
+    -- the callee consumes no parameter: by reduction, or by the fact given
+    let hsm ← match hp with
+      | some hp => `((by first | rfl | exact $hp $jl (by decide) rfl))
+      | none => `(rfl)
     evalTactic (← `(tactic|
-      refine CalleeOK.congr _ _ _ _ (fun xs => ?_) (CalleeOKV.pure _ _ _ _ rfl _ _ rfl _ ($ih $jl (by omega)))))
+      refine CalleeOK.congr _ _ _ _ (fun xs => ?_) (CalleeOKV.pure _ _ _ _ rfl _ _ $hsm _ ($ih $jl (by omega)))))
   else
     evalTactic (← `(tactic|
       refine CalleeOKV.toR _ (CalleeOKV.congr _ _ _ _ (fun xs => ?_) ($ih $jl (by omega)))))
@@ -194,7 +204,7 @@ elab "l_site " ih:term : tactic => withMainContext do
 open Lean Meta Elab Tactic in
 /-- Close the callees of a definition of a crate (`DefInst.callees` of a definition at a numeral
 index) from the specifications `ih` of the earlier definitions -/
-elab "l_callees " ih:term : tactic => withMainContext do
+elab "l_callees " ih:term:max hp:(ppSpace colGt term:max)? : tactic => withMainContext do
   let s := mkIdent `s
   let hs := mkIdent `hs
   evalTactic (← `(tactic| intro $s:ident $hs:ident))
@@ -210,7 +220,9 @@ elab "l_callees " ih:term : tactic => withMainContext do
   let l₇ := mkIdent ``and_true
   evalTactic (← `(tactic| try simp only [$l₁:ident, $l₂:ident, $l₃:ident, $l₄:ident, $l₅:ident, $l₆:ident, $l₇:ident]))
   evalTactic (← `(tactic| repeat' apply And.intro))
-  evalTactic (← `(tactic| all_goals first | exact True.intro | l_site $ih))
+  match hp with
+  | some hp => evalTactic (← `(tactic| all_goals first | exact True.intro | l_site $ih $hp))
+  | none => evalTactic (← `(tactic| all_goals first | exact True.intro | l_site $ih))
 
 open Lean Meta Elab Tactic in
 /-- The list of definitions (a constant) and its length, from a hypothesis `i < defs.length` or
@@ -258,7 +270,7 @@ elab "l_defs_ok " hlook:term:max hcomp:term:max : tactic => withMainContext do
 open Lean Meta Elab Tactic in
 /-- Close the callees of the definitions of a crate (the second hypothesis of
 `crate_correct_rec`, `defs` a constant), none recursive: each by `l_callees` -/
-elab "l_crate_callees" : tactic => withMainContext do
+elab "l_crate_callees" hp:(ppSpace colGt term:max)? : tactic => withMainContext do
   let i := mkIdent `i
   let hi := mkIdent `hi
   let ih := mkIdent `ih
@@ -266,7 +278,9 @@ elab "l_crate_callees" : tactic => withMainContext do
   let (c, n) ← withMainContext do lDefsConst (← getLocalDeclFromUserName `hi).toExpr
   for _ in [0:n] do
     evalTactic (← `(tactic| on_goal -1 => rcases $i:ident with _ | $i:ident))
-    evalTactic (← `(tactic| on_goal -2 => exact Or.inl (by l_callees $ih)))
+    match hp with
+    | some hp => evalTactic (← `(tactic| on_goal -2 => exact Or.inl (by l_callees $ih $hp)))
+    | none => evalTactic (← `(tactic| on_goal -2 => exact Or.inl (by l_callees $ih)))
   -- past the last definition
   let defsId := mkIdent c
   let lc := mkIdent ``List.length_cons

@@ -21,7 +21,9 @@ crate:
   compiled functions at their names (`crate_correct_rec`, by `l_defs_ok` and
   `l_crate_callees`: the denotation theorems `foo.deep_eq` relate the models);
 - `l_compiled`, `l_names`: each definition compiles to L, the names of `lProg` are distinct,
-  evaluated by the compiled code (`native_decide`);
+  evaluated by the compiled code (`native_decide`); `l_pure`, when a definition consumes a
+  parameter (the summaries are then a table by name): the globals and the functions which are
+  not in `Result` consume none, evaluated too;
 - `l_correct`: the definitions are correct in `lProg`. -/
 
 namespace Aeneas.Deep
@@ -174,6 +176,21 @@ elab_rules : command
     elabCommand (← `(
       def $(id `lProg) : L.Prog :=
         Aeneas.Deep.CompileLCorrect.defsProg Aeneas.Deep.CompileLCorrect.WEnv.closed $(id `lSumm) $(id `lDefs)))
+    -- when a definition consumes a parameter, the summaries are a table by name: that the pure
+    -- definitions (the globals, the functions which are not in `Result`) consume none is
+    -- evaluated
+    unless noneConsumed do
+      elabCommand (← `(
+        theorem $(id `l_pure) : ∀ i (hi : i < ($(id `lDefs)).length),
+            ($(id `lDefs))[i].τ.isResult = false →
+              ($(id `lSumm) ($(id `lDefs))[i].name).consumed = [] := by
+          have h : ($(id `lDefs).all fun d =>
+              d.τ.isResult || ($(id `lSumm) d.name).consumed.isEmpty) = true := by native_decide
+          intro i hi hτ
+          have h' := List.all_eq_true.mp h ($(id `lDefs))[i] (List.getElem_mem hi)
+          simpa [hτ] using h'))
+    let callees ← if noneConsumed then `(tactic| l_crate_callees)
+      else `(tactic| l_crate_callees $(id `l_pure))
     -- the theorem, for any program holding the compiled functions
     elabCommand (← `(
       theorem $(id `l_correct_of) (prog : L.Prog) (hplat : System.Platform.numBits = 64)
@@ -188,7 +205,7 @@ elab_rules : command
         refine Aeneas.Deep.CompileLCorrect.crate_correct_rec Aeneas.Deep.CompileLCorrect.WEnv.closed prog
           Aeneas.Deep.CompileLCorrect.closed_mono hall hplat hdiv.divOK $(id `lSumm) $(id `lDefs) ?_ ?_
         · l_defs_ok hlook hcomp
-        · l_crate_callees))
+        · $callees:tactic))
     -- the checks, evaluated, and the theorem in the program of the definitions
     elabCommand (← `(
       theorem $(id `l_compiled) :

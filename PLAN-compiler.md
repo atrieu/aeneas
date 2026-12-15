@@ -3560,3 +3560,43 @@ the IR to L", then "Both compilers composed: from the deep terms to L"). A crate
 theorem on the IR alone would need, for the calls, that the function the table gives a callee
 computes what the IR of the callee does, which is `deep_eq` and `compile_correct` again: not
 stated.
+
+### The modinv example on arrays of limbs (2026-12-15)
+
+The worked example (`tests/src/modinv.rs`, `tests/lean/Modinv/`) computed on words. It now
+computes on arrays, to show how they are handled: the same field (`P = 2^32 - 5`, so the
+values of the harnesses are unchanged), a residue as four limbs in radix `2^8`, each in a
+`u64` (the layout of Poly1305's or Curve25519's limbs, small). `to_limbs`, `of_limbs`,
+`carry_pass` (a pass of carries on its own array, with the carry out), `carry` (the carry out
+folded back with `2^32 = 5`, until there is none), `mul_limbs` (the columns of the schoolbook
+product, folded, then carried: two nested loops over the limbs), `pow_limbs`; `mul_mod`,
+`pow_mod`, `inv_mod` on words from them. 24 definitions with the loops.
+
+**What it took.** Both back ends take all 24 as they are (C 24/24, the harness with its 8
+checks unchanged and 6 on the limbs; L 24/24). `#deep_l_theorem` did not: the crate is the
+first with *consumed parameters* (the loops own the array they update) *and a pure callee*
+(the constant `P`). The call sites of a pure callee need that it consumes nothing
+(`CalleeOKV.pure`), which was `rfl` on summaries with `consumed := []` written out, and does
+not reduce on the table by name used otherwise. The driver now evaluates it (`l_pure`, by
+`native_decide`, only when a definition consumes a parameter) and the tactics take it
+(`l_site ih hp`, `l_callees`, `l_crate_callees`: `CompileLAuto.lean`, `LDriver.lean`). The
+22 definitions on arrays, summaries and loops included, went through `l_defs_ok` and
+`l_crate_callees` unchanged.
+
+**What the example shows** (`Modinv/ExampleL.lean`).
+- `inv_mod_l`, on words, as before (through `calleeOKR_plain`: the contract of a function
+  which consumes nothing, without the conditions on the summary).
+- `mul_limbs_l`, on arrays: `Limbs mem off a` (the four words of the arena at `off`, below
+  `TOP`, are the limbs of `a`) is what `Rep` at the layout `block word 4` unfolds to
+  (`rep_limbs`), and the L function, on the offsets of two blocks holding the limbs of `a` and
+  `b`, returns the offset of a block holding those of the product, with `MemExt`: a new block.
+- The runs, by `L.run` inside Lean: `to_limbs` returns the offset of a new block; `carry_pass`
+  stores into its block and returns its offset; `mul_limbs` writes a third block; an
+  inversion takes 256 words (64 blocks: nothing is freed) and aborts in 255. The summaries
+  (`lSumm`): 12 parameters consumed, 5 of 5 stores in place, 13 transfers and no copy at the
+  calls.
+- `Modinv/L/run.sh` ran the interpreter of con-agua in an arena of 16 words: 4096 now.
+
+`README.DEEP.md` has the two theorems, the snippets of the C on the new source, and a section
+on the L of the arrays. `Aeneas` and `tests/lean` build; the C harness (14 checks) and the
+interpreter of con-agua (8 samples) agree with Lean.

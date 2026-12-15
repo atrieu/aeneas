@@ -3,7 +3,8 @@
 # with `#deep_l` (the program `l_correct` in Modinv/ExampleL.lean is about), and check each
 # sample against the values Lean computes (Modinv/Example.lean, as C/harness.c does):
 #   1. con-agua's vendored interpreter (`e2e-l run`) on the program with a `main` calling the
-#      function on constants;
+#      function on constants, in an arena of 4096 words (the arrays of limbs live there and
+#      nothing is freed: an inversion takes 256 words, see Modinv/ExampleL.lean);
 #   2. con-agua's verified compiler to x86-64 (`e2e-l asm`), the assembly checked by clang;
 #   3. the executable (harness.c), built and run on x86-64 Linux: natively, or in a linux/amd64
 #      container when docker is available (RUNNER=docker), otherwise skipped.
@@ -34,7 +35,7 @@ while IFS='|' read -r name call expected; do
   prog="$out/$name.l"
   { cat "$out/modinv.l"; echo "fn main 0 1 (seq $call (ret (v 0)))"; } > "$prog"
   # 1. the interpreter
-  got=$("$e2el" run "$prog" main /dev/null 16 100000000)
+  got=$("$e2el" run "$prog" main /dev/null 4096 100000000)
   if [ "$got" = "ok $expected" ]; then echo "ok   interpreter $name = $expected"
   else echo "FAIL interpreter $name: $got, expected $expected"; failures=$((failures + 1)); fi
   # 2. the assembly
