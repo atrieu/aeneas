@@ -577,7 +577,9 @@ compilation, the end-to-end theorems (`inv_mod_c_correct` for the IR and the C,
 `inv_mod_l_correct` for the L function, by `fn_correct`) and the sample values,
 `Modinv/GenC.lean` prints the C and `Modinv/C/run.sh` runs it against the harness;
 `Modinv/GenL.lean` prints the L program (`build/examples/modinv.l`, all 24 functions, which
-the vendored interpreter runs). `Modinv/ExampleL.lean` proves that program correct with no
+the vendored interpreter runs). `Modinv/EndToEnd.lean` is the whole way to L in one file,
+each step with what it produces (pinned by `#guard_msgs`) and its theorem: the model, the deep
+term, the IR, the L function, its runs against the model. It proves the program correct with no
 hypothesis but the platform (`#deep_l_theorem modinv`), with the theorem of a function on
 words (`inv_mod_l`) and of a function on arrays (`mul_limbs_l`: the offsets of two blocks of
 the arena in, the offset of a new block out), and runs it inside Lean to show the arrays: the

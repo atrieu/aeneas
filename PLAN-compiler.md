@@ -3583,7 +3583,7 @@ not reduce on the table by name used otherwise. The driver now evaluates it (`l_
 22 definitions on arrays, summaries and loops included, went through `l_defs_ok` and
 `l_crate_callees` unchanged.
 
-**What the example shows** (`Modinv/ExampleL.lean`).
+**What the example shows** (`Modinv/ExampleL.lean`, since folded into `Modinv/EndToEnd.lean`).
 - `inv_mod_l`, on words, as before (through `calleeOKR_plain`: the contract of a function
   which consumes nothing, without the conditions on the summary).
 - `mul_limbs_l`, on arrays: `Limbs mem off a` (the four words of the arena at `off`, below
@@ -3600,3 +3600,21 @@ not reduce on the table by name used otherwise. The driver now evaluates it (`l_
 `README.DEEP.md` has the two theorems, the snippets of the C on the new source, and a section
 on the L of the arrays. `Aeneas` and `tests/lean` build; the C harness (14 checks) and the
 interpreter of con-agua (8 samples) agree with Lean.
+
+### The example, end to end in one file (2026-12-15)
+
+`tests/lean/Modinv/EndToEnd.lean`: the modinv crate from the Rust to L in one file, which
+imports the generated translation and the library only. `inv_mod` through every step, each
+with what it produces and the theorem which relates it to the step before: the model (values
+by evaluation); the deep term (restated, `rfl`) and `deep_eq`; the IR (shown as C by the
+printer) with `compile_correct` and `compile_execU` instantiated; `#deep_l_theorem modinv` and
+the L function (printed one statement per line by a display helper of the file, `showL`),
+which is `compileFn` of the IR (`toL`, compared); the runs of `L.run` against the model on
+eight words; `l_correct` and `inv_mod_l`. Then the arrays (the L of an allocation and of a
+store in place, the summaries, the runs on the arena, `mul_limbs_l`), and the check that
+`#deep_l` prints the program of the theorem. The outputs shown are pinned (`#guard_msgs`,
+`#guard`): the file fails to build when one changes.
+
+`Modinv/ExampleL.lean` is folded into it (two files could not both run `#deep_l_theorem
+modinv` under one root: it defines `lDefs`, `lSumm`, `lProg` in the namespace of the crate);
+`Example.lean` keeps the way to the IR and to C. `tests/lean` builds.

@@ -1,7 +1,9 @@
 # The deep embedding and the compilers: state of play
 
 *2026-12-10. Details: `PLAN-compiler.md` (design and dated logs), `documentation/deep-embedding.md`
-(user documentation), `tests/lean/Modinv/Example.lean` (a worked example).*
+(user documentation), `tests/lean/Modinv/EndToEnd.lean` (a worked example, from the Rust to L in
+one file, each step with its output and its theorem) and `tests/lean/Modinv/Example.lean` (the
+same crate to the IR and to C).*
 
 ## The pipeline
 
@@ -288,7 +290,7 @@ theorem l_correct
       CalleeOKV WEnv.closed lDefs[i].R lDefs[i].C lProg lDefs[i].name (lSumm lDefs[i].name) lDefs[i].model
 
 -- Unfolding the contract on one function leaves no hypothesis on the compilers: they are in
--- the definition of `lProg` (`tests/lean/Modinv/ExampleL.lean`; `inv_mod` is the translated
+-- the definition of `lProg` (`tests/lean/Modinv/EndToEnd.lean`; `inv_mod` is the translated
 -- Rust function, which computes on arrays of limbs):
 theorem inv_mod_l (hplat : System.Platform.numBits = 64) (a v : U64)
     -- when the model returns `v` on `a`,
@@ -372,7 +374,7 @@ theorem.
   (`l_correct`, no hypothesis but the platform; `l_correct_of` for any program holding the
   compiled functions), by the tactics `l_defs_ok` and `l_crate_callees` (`CompileLAuto.lean`)
   and the denotation theorems; that each definition compiles and that the names are distinct
-  are evaluated by the compiled code (`native_decide`). `Modinv/ExampleL.lean` does it for the
+  are evaluated by the compiled code (`native_decide`). `Modinv/EndToEnd.lean` does it for the
   24 definitions of modinv (`inv_mod_l`: the L function `inv_mod` returns the word of the
   result; `mul_limbs_l`: the L function `mul_limbs`, on the offsets of two blocks of limbs,
   returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
@@ -555,7 +557,7 @@ nothing, and its result is a new block.
 # with loop states (L.5e): 5/5 stores in place in 4 functions (arrayUpdate 5/5; in loops 5/5); copies: none; at calls: 13 transfers, 0 copies; 12 parameters consumed
 ```
 
-**The runs**, by the vendored interpreter of L inside Lean (`tests/lean/Modinv/ExampleL.lean`;
+**The runs**, by the vendored interpreter of L inside Lean (`tests/lean/Modinv/EndToEnd.lean`;
 `runL f args init` gives the results and the arena up to `TOP`, from an arena holding `init`).
 Nothing is freed: an inversion writes 64 blocks, the 256 words which are the `Nb` of
 `inv_mod_l`.

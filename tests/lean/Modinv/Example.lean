@@ -27,9 +27,10 @@ and carried. This file walks through the pipeline of `PLAN-compiler.md` on it:
    to `build/examples/modinv.l`; the vendored interpreter returns the same values, and
    the function theorem `fn_correct`, instantiated: the L function `inv_mod` returns the
    word of the result whenever the model returns, in any arena with enough free words.
-   `ExampleL.lean` proves the whole program correct with no hypothesis but the platform
-   (`#deep_l_theorem modinv`, phase L.6), and shows how the arrays are handled: where they
-   live, which stores are in place, the theorem of a function on arrays.
+   `EndToEnd.lean` follows the crate to L in one file, each step with what it produces: it
+   proves the whole program correct with no hypothesis but the platform (`#deep_l_theorem
+   modinv`, phase L.6), runs it, and shows how the arrays are handled: where they live, which
+   stores are in place, the theorem of a function on arrays.
 -/
 
 open Aeneas Aeneas.Std Aeneas.Deep
@@ -126,8 +127,9 @@ top is written). For `inv_mod`, a function on `u64`, a value is one word, its bi
 the arrays of limbs it computes with live in the arena, which is what the bound `Nb` is for:
 if `inv_mod a = ok v`, then for some bound `Nb`, from any memory whose arena is well formed
 with `Nb` free words, some fuel runs the L function `inv_mod` of the program on the word of
-`a` to the word of `v`. (`ExampleL.lean` has the theorem of a function whose arguments and
-result are arrays, `mul_limbs`, and the runs which show the words allocated.)
+`a` to the word of `v`. (`EndToEnd.lean` has this theorem with no hypothesis left, the one of
+a function whose arguments and result are arrays, `mul_limbs`, and the runs which show the
+words allocated.)
 
 The hypotheses are the ones of the theorem: a 64-bit platform (`usize`), the division
 routines of the program (`DivOK`: `__udiv64`/`__urem64` compute `/` and `%` on a non-zero

@@ -1,10 +1,10 @@
 #!/bin/sh
 # The modular inversion example compiled to L (phase L.6): print the L program of its deep terms
-# with `#deep_l` (the program `l_correct` in Modinv/ExampleL.lean is about), and check each
+# with `#deep_l` (the program `l_correct` in Modinv/EndToEnd.lean is about), and check each
 # sample against the values Lean computes (Modinv/Example.lean, as C/harness.c does):
 #   1. con-agua's vendored interpreter (`e2e-l run`) on the program with a `main` calling the
 #      function on constants, in an arena of 4096 words (the arrays of limbs live there and
-#      nothing is freed: an inversion takes 256 words, see Modinv/ExampleL.lean);
+#      nothing is freed: an inversion takes 256 words, see Modinv/EndToEnd.lean);
 #   2. con-agua's verified compiler to x86-64 (`e2e-l asm`), the assembly checked by clang;
 #   3. the executable (harness.c), built and run on x86-64 Linux: natively, or in a linux/amd64
 #      container when docker is available (RUNNER=docker), otherwise skipped.
