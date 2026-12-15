@@ -53,7 +53,7 @@
    compiler to x64 (`Aeneas/Deep/L/`, `scripts/check-vendored-l.sh`). Containers live in
    an arena (a bump allocator, value semantics by copying). The proofs
    (`CompileL{Correct,Scalars,Limbs,Run,Prim,Foot,Expr,Ops,Stmt,InPlace,Div,Crate,Rec}.lean`, `IRFree.lean`, ≈ 21,000 lines, no
-   `sorry`) give `fn_correct` and `crate_correct`, and `crate_correct_rec` with recursive
+   `sorry`) give `fn_correctU` (the compiler from the IR to L alone), `fn_correct` and `crate_correct` (the two compilers composed; all stated below), and `crate_correct_rec` with recursive
    instances (by fixpoint induction, `rec_inst_correct`, `group_correct`): for a crate compiled to `prog`, if
    `f args = ok v` then, in any arena with enough free words (a bound fixed by `args`),
    some fuel runs the L function `f` on words representing `args` to words representing
@@ -93,6 +93,221 @@ theorem compile_execU {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ (.res
 So the correctness of the generated code is conditional on the model returning, which is what
 a specification of the Rust function proves under its precondition. `compile_execU` is the contract
 of both back ends: the C printer renders `execU` (trusted), the L compiler is proved against it.
+
+## Compiler correctness theorem from the IR to L
+
+The compiler to L (`CompileL.lean`) starts from the IR, and its theorem is about the IR
+alone: the L program, run by the vendored semantics of L (`L.run`,
+`Aeneas/Deep/L/Semantics.lean`, the one of con-agua), simulates the *unchecked* semantics of
+the IR, `Stmt.execU`. There is no deep term and no model in it: those come with the
+composition of the two compilers, in the next section. It is a contract, which says what it is
+for an L function to compute a partial function, and one theorem (`CompileLCrate.lean`; no
+`sorry`). The statements below are those of the sources, with their line breaks moved to make
+room for the comments.
+
+Throughout, `prog` is the L program, `R` and `C` are the type and const-generic arguments of
+the instance of the function, and `W₀` gives the representation of the values of the type
+parameters (`WEnv.closed` for a closed crate).
+
+**The contract.**
+
+```lean
+/-- The L function `name` of `prog` computes the partial function `run` -/
+def CalleeOKU {inputs : List (Ty N)} {τ : Ty N} (name : String)
+    -- the summary of the function (phase L.5): the array parameters it *consumes* (it stores
+    -- into their blocks in place) and the positions of its result which *own* their block;
+    -- with the empty summary the three conditions on it below are void
+    (sm : Summ)
+    (run : Env N (W₀.instW R C).env inputs → Option (τ.denote (W₀.instW R C).env)) : Prop :=
+  -- the types of the parameters and of the result have layouts (the function was compiled)
+  ∃ ls l, layoutsAt (layoutF (maxDepth - 1)) (substs R C inputs) = .ok ls ∧
+    layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l ∧
+    -- on any arguments `xs` on which `run` has a value `v` (where it has none, nothing is said
+    -- of the L function)
+    ∀ (xs : Env N (W₀.instW R C).env inputs) (v : τ.denote (W₀.instW R C).env),
+      run xs = some v →
+      -- there is a number of words `Nb`, which depends on `xs` and `v` only, such that
+      ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word),
+      -- in any memory whose arena is well formed (the containers live in a word array of the
+      -- memory, below a global `TOP`: a bump allocator),
+      ArenaOK mem →
+      -- for any frame `fr`, a set of addresses of the arena (the blocks the caller keeps),
+      (∀ a, fr a → a < top mem) →
+      -- on any words `ws` which represent `xs` in `mem` and do not point into `fr`. A scalar
+      -- is a word (a 128-bit one two), a tuple or a structure the words of its fields, an
+      -- enumeration its tag and the fields of its variant, an array the offset of its block
+      -- in the arena, which holds its elements, a slice or a vector the offset and the length.
+      RepEnvF (W₀.instW R C) fr mem ls inputs xs ws →
+      -- the caller owning the blocks of the consumed parameters,
+      ArgsOwned mem (.tuple ls) ws (outP (consumedPos ls sm.consumed)) →
+      -- and the arena having `Nb` free words:
+      Nb ≤ free mem →
+      -- some fuel `n` runs the function to words `ws'` and a memory `mem'` (no bound on the
+      -- fuel is given),
+      ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧
+        -- the memory is only extended: the same outside the arena, and below the old `TOP`
+        -- only the consumed blocks are written (nothing, with the empty summary: `MemExt`),
+        MemExtW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) mem mem' ∧
+        -- by `Nb` words at most,
+        top mem' ≤ top mem + Nb ∧
+        -- `ws'` represent `v` in `mem'` and do not point into the frame either (what lets a
+        -- caller keep its own blocks apart from those a call returns),
+        RepF (W₀.instW R C) fr mem' l τ v ws' ∧
+        -- and the result owns the positions of the summary, in the consumed blocks or in
+        -- fresh ones
+        OutW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) (top mem) mem' l ws' sm.owned
+```
+
+**The theorem.**
+
+```lean
+-- In a section with:
+--   (hW : W₀.mono)                          the representation of the type parameters is stable
+--                                           when the memory is extended (true of `WEnv.closed`)
+--   (hal : AllocOK prog)                    the program holds the allocation routine
+--   (hplat : System.Platform.numBits = 64)  `usize` is 64 bits
+
+/-- The L function compiled from a statement of the IR computes the value of the unchecked
+semantics of the statement, whenever it has one -/
+theorem fn_correctU
+    -- the two division routines of the program are correct (`DivIn.divOK` proves it of the
+    -- ones the compiler emits: a binary long division)
+    (hdiv : DivOK prog)
+    -- the summaries of the functions of the crate
+    (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
+    -- a statement of the IR, the body of the function
+    (s : Stmt N F G (W₀.instW R C).env Γ τ)
+    -- its comparisons are the standard ones (the nodes of the IR carry their instances; the L
+    -- code compares words)
+    (hstd : s.std)
+    -- at every call site of `s`, the callee meets its contract for the function the table of
+    -- the crate gives it, which is what a call means in the IR
+    (hcal : s.callees W₀ R C prog summ)
+    -- `s` compiles to the L function `fd`,
+    (fd : L.FunDecl) (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
+    (hfn : compileFn summ name (subst R C) (substCArg C) s = .ok (fd, insts, out))
+    -- which is the function of the program at `name`,
+    (hlook : prog.lookup name = some fd)
+    -- and the type of its value has a layout (`hfn`, `hlook`, `hl` are computations)
+    (l : Layout) (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ.value) = .ok l) :
+    -- then the function `name` of the program computes `s.execU`: wrapping arithmetic, `none`
+    -- where the behaviour is undefined
+    CalleeOKU W₀ R C prog (τ := τ.value) name (summ name) s.execU
+```
+
+**What it rests on.** `fn_correctU` depends on `propext`, `Classical.choice` and
+`Quot.sound`, and on the axioms of `bv_decide` (the bit-vector lemmas of the scalar
+operations, whose certificates the compiled checker verifies). The semantics `L.run` is a copy
+of con-agua's (`scripts/check-vendored-l.sh` checks the vendoring): con-agua's own theorem
+carries a run of `L.run` to the x64 code it emits, with its trust base (the x64 semantics, the
+assembler, the harness). The theorem is about one function, its callees correct: the driver
+which compiles a whole crate (`compileCrate`, what `#deep_l` runs) is not in it.
+
+## Both compilers composed: from the deep terms to L
+
+`compile_correct` (the deep terms to the IR) and `fn_correctU` (the IR to L) compose into
+theorems on the *model*: the L function computes the denotation of the deep term, which is the
+translated Rust function (`f.deep_eq : f = f.deep.denote`). For a function, then for a crate,
+then instantiated on a crate with nothing left to prove (`CompileLCrate.lean`,
+`CompileLRec.lean`, `LDriver.lean`).
+
+The contract becomes one for a model in `Result`: `CalleeOKR name sm impl` is `CalleeOKU`
+above with `Option.ofResult (impl xs) = some v`, the model returns `v`, in place of
+`run xs = some v`. As `compile_execU`, it is an implication in one direction: where the model
+fails, nothing is said of the L function; and the run of the L function terminates because
+the model does.
+
+**A function.**
+
+```lean
+/-- The L function compiled from a deep term computes the denotation of the term -/
+theorem fn_correct (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
+    -- a deep term in `Result`, and the IR the first compiler gives for it
+    (e : Expr N F G (W₀.instW R C).env Γ (.result τ)) (s : Stmt N F G (W₀.instW R C).env Γ (.result τ))
+    (hc : compile e = .ok s)
+    -- the hypotheses of `fn_correctU` on `s`: the second compiler gives the function of the
+    -- program at `name` for it
+    (hstd : s.std) (hcal : s.callees W₀ R C prog summ) (fd : L.FunDecl)
+    (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
+    (hfn : compileFn summ name (subst R C) (substCArg C) s = .ok (fd, insts, out))
+    (hlook : prog.lookup name = some fd) (l : Layout)
+    (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l) :
+    -- then the function `name` of the program computes the denotation of the term
+    CalleeOKR W₀ R C prog name (summ name) (fun xs => e.denote xs)
+
+-- The proof is `fn_correctU` on `s`, and the theorem of the first compiler: a value of the term
+-- is a value of the checked semantics of its IR (`compile_correct`), hence of the unchecked one
+-- (`Stmt.execU_of_exec`). The composition loses something: `fn_correctU` also holds on the runs
+-- where the checked semantics fails and the unchecked one returns (an overflow which wraps).
+```
+
+**A crate.**
+
+```lean
+/-- The instances of the functions of a crate, listed callees first, all compute their model
+(by induction along the list, `fn_correct` on each) -/
+theorem crate_correct (hdiv : DivOK prog) (summ : Summs)
+    -- the instances: a name, type and const-generic arguments, a deep term in `Result`
+    (insts : List (Inst (F := F) (G := G) W₀))
+    -- each is compiled into the program (the hypotheses `hc`, `hstd`, `hfn`, `hlook`, `hl` of
+    -- `fn_correct`)
+    (hok : ∀ I ∈ insts, InstOK W₀ prog summ I)
+    -- the callees of the instance `i` meet their contract, *given that the instances before it
+    -- do*. This is what is left to the user. It holds because the function the table of the
+    -- crate gives a callee is the translated function, hence the denotation of the term of
+    -- the callee, by its `deep_eq`.
+    (hcal : ∀ (i : Nat) (hi : i < insts.length),
+      (∀ (j : Nat) (hj : j < i),
+        CalleeOKR W₀ insts[j].R insts[j].C prog insts[j].name (summ insts[j].name) insts[j].model) →
+      insts[i].callees W₀ prog summ) :
+    -- then every instance computes its model (`Inst.model`: the denotation of its term)
+    ∀ (i : Nat) (hi : i < insts.length),
+      CalleeOKR W₀ insts[i].R insts[i].C prog insts[i].name (summ insts[i].name) insts[i].model
+
+-- `crate_correct_rec` (`CompileLRec.lean`) is the same for definitions of any type (the globals,
+-- the functions which are not in `Result`: the contract `CalleeOKV`, on the value of the model)
+-- and with recursion: an instance which calls itself, or a group of mutually recursive ones, by
+-- fixpoint induction on the model.
+```
+
+**Instantiated.**
+
+```lean
+-- `#deep_l_theorem crate` (`LDriver.lean`) defines, in the namespace of the crate:
+--   lDefs   its closed definitions which compile to L and are not recursive, callees first
+--   lSumm   their summaries
+--   lProg   their program: the function `compile` then `compileFn` give for each, and the
+--           division and allocation routines (the program `#deep_l` prints)
+-- and proves `crate_correct_rec` on them (the names of the compiler are shortened here):
+theorem l_correct
+    -- no hypothesis but the platform: `hcal` is proved by a tactic from the `deep_eq` theorems,
+    -- the routines are those of `lProg`, and the hypotheses which are computations (each
+    -- definition compiles, the names are distinct) are evaluated by `native_decide`
+    (hplat : System.Platform.numBits = 64) :
+    ∀ i (hi : i < lDefs.length),
+      CalleeOKV WEnv.closed lDefs[i].R lDefs[i].C lProg lDefs[i].name (lSumm lDefs[i].name) lDefs[i].model
+
+-- Unfolding the contract on one function leaves no hypothesis on the compilers: they are in
+-- the definition of `lProg` (`tests/lean/Modinv/ExampleL.lean`; `inv_mod` is the translated
+-- Rust function):
+theorem inv_mod_l (hplat : System.Platform.numBits = 64) (a v : U64)
+    -- when the model returns `v` on `a`,
+    (hv : inv_mod a = .ok v) :
+    -- in any well-formed arena with `Nb` free words,
+    ∃ Nb, ∀ mem : L.Mem, ArenaOK mem → Nb ≤ free mem →
+      -- some fuel runs the L function `inv_mod` (`lDefs[5].name`) on the word of `a` to the
+      -- word of `v`,
+      ∃ n mem', L.run lProg n lDefs[5].name [UInt64.ofBitVec a.bv] mem = .ok ([UInt64.ofBitVec v.bv], mem') ∧
+        -- nothing below the old `TOP` of the arena written
+        MemExt mem mem'
+```
+
+These theorems depend on the axioms of `fn_correctU`; `l_correct` adds the two
+`native_decide`. On curve25519-dalek the compiler covers 1,396 of the 1,616 functions; the
+theorem is instantiated on the test crate (`Tests/LCrate.lean`; `Tests/LRec.lean` for its
+recursive functions, whose groups are stated by hand) and on modinv, not on dalek yet. That
+the program `#deep_l` prints is `lProg` is a check (`#guard`, in the modinv example), not a
+theorem.
 
 ## What is covered
 

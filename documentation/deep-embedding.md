@@ -814,8 +814,9 @@ the others read as an approximant which never returns, whose postcondition holds
 
 **The crate theorem, instantiated** (phase L.6, `CompileLAuto.lean`, `LDriver.lean`). The
 function theorem holds of a term of any type (`fn_correctV`, the specification `CalleeOKV` on
-the value of the model, the value of a `Result` or the value itself): `CalleeOKR` on a
-`Result`, and the specification of a pure callee (`CalleeOK`) for a global or a pure function
+the value of the model, the value of a `Result` or the value itself; it composes the theorem
+of the compiler to L on the IR alone, `fn_correctU`, on the unchecked semantics of the
+statement, with `compile_correct`): `CalleeOKR` on a `Result`, and the specification of a pure callee (`CalleeOK`) for a global or a pure function
 consuming nothing (`CalleeOKV.pure`). `crate_correct_rec` takes the definitions of a crate
 (`DefInst`, functions and globals of any type), callees first. For a crate, its program is the
 compiled functions of its definitions followed by the routines (`defsProg`), and the

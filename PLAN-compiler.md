@@ -3535,3 +3535,28 @@ The in-place stores are no longer in it.
   lose the copy of `as_mut_slice` (a view of the array variable itself), which needs the
   borrow to be a view of the cell of the variable in the model.
 - *M.5*: the views inside the values held by value (the 28 instances).
+
+### The function theorem of the compiler to L, on the IR alone (2026-12-15)
+
+`fn_correct` took a deep term and its IR: one statement for the two compilers. Its proof used
+the first in one line (a value of the term is a value of the unchecked semantics of its IR,
+by `compile_correct` and `Stmt.execU_of_exec`); the rest was already about the IR, as the
+statement theorem is (`stmt_correctO … s.execU`). The two are now apart
+(`CompileLCrate.lean`):
+
+- `CalleeOKU name sm run`: the contract of `CalleeOKR` for a partial function `run` to the
+  values (`run xs = some v` in place of `Option.ofResult (impl xs) = some v`);
+- `fn_correctU`: for a statement `s` compiled by `compileFn` to the function of the program at
+  `name`, `CalleeOKU … name (summ name) s.execU`. No deep term, no model of the function (the
+  models of its callees remain, in `hcal`: the semantics of a call in the IR is the function
+  of the table of the crate). It says more than `fn_correct` did: it holds on the runs where
+  the checked semantics fails and the unchecked one returns (an overflow which wraps);
+- `CalleeOKU.toV`, and `fn_correctV` (hence `fn_correct`) as their composition with
+  `compile_correct`: the statements of the crate theorems are unchanged.
+
+`fn_correctU` depends on the axioms of the others; `Aeneas` and `tests/lean` build. The
+README states the two in two sections (`README.DEEP.md`: "Compiler correctness theorem from
+the IR to L", then "Both compilers composed: from the deep terms to L"). A crate
+theorem on the IR alone would need, for the calls, that the function the table gives a callee
+computes what the IR of the callee does, which is `deep_eq` and `compile_correct` again: not
+stated.

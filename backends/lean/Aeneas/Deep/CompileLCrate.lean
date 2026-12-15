@@ -10,7 +10,11 @@ A function of the crate compiled to L computes, on words representing its argume
 well-formed arena with enough free words, words representing its result whenever the
 model returns (`fn_correct`), extending the memory by at most a bound fixed by the
 arguments and the result: the statement theorem on its body, from the frame holding the
-words of the arguments, through `L.run`. A crate whose instances are listed in an order
+words of the arguments, through `L.run`. The theorem is in two steps, one for each compiler:
+`fn_correctU` is about the IR alone (the function computes the value of the unchecked
+semantics `Stmt.execU` of the statement it is compiled from, whenever it has one: no deep
+term, no model), and `fn_correctV` composes it with the theorem of the compiler from the deep
+terms to the IR (`compile_correct`, `Stmt.execU_of_exec`). A crate whose instances are listed in an order
 where the callees of an instance precede it (no recursion) is correct instance by instance
 (`crate_correct`): the callees of each instance are correct by the theorems of the earlier
 ones, which is the hypothesis `hcal` the user discharges with the denotation theorems of
@@ -145,10 +149,27 @@ theorem range_slice_map (ws : List L.Word) (o k : Nat) (h : o + k ≤ ws.length)
     simp [L.Locals.init, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show o + j < ws.length by omega)]
   · rfl
 
+/-- The specification of the function `name` for a partial function `run` to the values of
+type `τ` (the unchecked semantics of the IR it is compiled from, `Stmt.execU`: no model): on
+each value `run` returns, the run of `CalleeOKR` -/
+def CalleeOKU {inputs : List (Ty N)} {τ : Ty N} (name : String) (sm : Summ)
+    (run : Env N (W₀.instW R C).env inputs → Option (τ.denote (W₀.instW R C).env)) : Prop :=
+  ∃ ls l, layoutsAt (layoutF (maxDepth - 1)) (substs R C inputs) = .ok ls ∧
+    layoutAt (layoutF (maxDepth - 1)) (subst R C τ) = .ok l ∧
+    ∀ (xs : Env N (W₀.instW R C).env inputs) (v : τ.denote (W₀.instW R C).env),
+      run xs = some v → ∃ Nb, ∀ (fr : Nat → Prop) (mem : L.Mem) (ws : List L.Word), ArenaOK mem →
+      (∀ a, fr a → a < top mem) → RepEnvF (W₀.instW R C) fr mem ls inputs xs ws →
+      ArgsOwned mem (.tuple ls) ws (outP (consumedPos ls sm.consumed)) → Nb ≤ free mem →
+      ∃ n mem' ws', L.run prog n name ws mem = .ok (ws', mem') ∧
+        MemExtW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) mem mem' ∧ top mem' ≤ top mem + Nb ∧
+        RepF (W₀.instW R C) fr mem' l τ v ws' ∧
+        OutW (ownW (.tuple ls) ws (outP (consumedPos ls sm.consumed))) (top mem) mem' l ws' sm.owned
+
 /-- The specification of a callee whose model has any type (phase L.6): on each value of the
 model (the value of a `Result` which returns, the value itself otherwise), the run of
 `CalleeOKR`; it is `CalleeOKR` on a `Result` (by definition), and gives `CalleeOK` on any other
-type when no parameter is consumed (`CalleeOKV.pure`) -/
+type when no parameter is consumed (`CalleeOKV.pure`). It is `CalleeOKU` on the values of the
+model (`CalleeOKU.toV`). -/
 def CalleeOKV {inputs : List (Ty N)} {τ : Ty N} (name : String) (sm : Summ)
     (impl : Env N (W₀.instW R C).env inputs → τ.denote (W₀.instW R C).env) : Prop :=
   ∃ ls l, layoutsAt (layoutF (maxDepth - 1)) (substs R C inputs) = .ok ls ∧
@@ -180,20 +201,20 @@ theorem CalleeOKV.pure {inputs : List (Ty N)} {τ : Ty N} (hτ : τ.isResult = f
     exact ⟨n, mem', ws', hrun', hext.mono fun _ h => ownW_none outP_nil _ _ _ h, htop, hrep'⟩⟩
 
 include hplat hW hal in
-/-- The function theorem: a function of the program compiled from the deep term of an
-instance `name` (its callees correct at their summaries) computes, on words representing any
-arguments whose consumed positions are owned, in a well-formed arena with enough free words,
-words representing the value of the term (the value of its result when it returns, phase
-L.6), writing below the old top only into the consumed blocks, its result owning the
-positions of its summary in those or fresh blocks (phase L.5d G4) -/
-theorem fn_correctV (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
-    (e : Expr N F G (W₀.instW R C).env Γ τ) (s : Stmt N F G (W₀.instW R C).env Γ τ)
-    (hc : compile e = .ok s) (hstd : s.std) (hcal : s.callees W₀ R C prog summ) (fd : L.FunDecl)
-    (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
+/-- The function theorem of the compiler from the IR to L, on the IR alone: a function of the
+program compiled from the statement `s` at the name `name` (its callees correct at their
+summaries) computes, on words representing any arguments whose consumed positions are owned,
+in a well-formed arena with enough free words, words representing the value of the unchecked
+semantics of `s` whenever it has one, writing below the old top only into the consumed blocks,
+its result owning the positions of its summary in those or fresh blocks (phase L.5d G4). No
+deep term: `fn_correctV` composes it with the compiler to the IR. -/
+theorem fn_correctU (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
+    (s : Stmt N F G (W₀.instW R C).env Γ τ) (hstd : s.std) (hcal : s.callees W₀ R C prog summ)
+    (fd : L.FunDecl) (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
     (hfn : compileFn summ name (subst R C) (substCArg C) s = .ok (fd, insts, out))
     (hlook : prog.lookup name = some fd) (l : Layout)
     (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ.value) = .ok l) :
-    CalleeOKV W₀ R C prog name (summ name) (fun xs => e.denote xs) := by
+    CalleeOKU W₀ R C prog (τ := τ.value) name (summ name) s.execU := by
   simp only [compileFn, Bind.bind, Except.bind] at hfn
   generalize hpc : paramCtx (subst R C) Γ = pc at hfn
   cases pc with
@@ -214,12 +235,10 @@ theorem fn_correctV (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : 
     obtain ⟨hpΓ, hls', rfl, rfl⟩ := paramCtx_ok R C Γ ctx np ls hpc
     let st₀ : St N := { next := Layout.sizes ls, resolve := subst R C, resolveC := substCArg C }
     set own₀ := consumedPos ls (summ name).consumed with hown₀
-    refine ⟨ls, l, hls', hl, fun xs v hv => ?_⟩
+    refine ⟨ls, l, hls', hl, fun xs v hv' => ?_⟩
     have hl' : layout st₀.resolve τ.value = .ok l := hl
     have hS := stmt_correctO W₀ R C prog hW hal hplat hdiv (st := st₀) rfl rfl (fieldLocals_range_below _ _ _)
       own₀ (d := .ret) (l := l) trivial (fun _ h => by cases h) s hstd hcal body st out' hb hl'
-    have hv' : s.execU xs = some v :=
-      Stmt.execU_of_exec s xs v (by rw [compile_correct e s hc xs]; exact hv)
     obtain ⟨Nb, hS'⟩ := hS.2 xs v hv'
     refine ⟨Nb, fun fr mem ws hok hfrb hrep hargs hfree => ?_⟩
     -- the frame of the call holds the words of the arguments
@@ -310,6 +329,40 @@ theorem fn_correctV (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : 
     unfold L.run
     rw [hinv]
     simp only [Except.map, L.Sig.retVal, L.Sig.retOr]
+
+omit [Repr F] [Repr G] in
+/-- A function correct for the unchecked semantics of a statement is correct for a model whose
+values are values of that semantics -/
+theorem CalleeOKU.toV {inputs : List (Ty N)} {τ : Ty N} {name : String} {sm : Summ}
+    {run : Env N (W₀.instW R C).env inputs → Option (τ.value.denote (W₀.instW R C).env)}
+    {impl : Env N (W₀.instW R C).env inputs → τ.denote (W₀.instW R C).env}
+    (h : CalleeOKU W₀ R C prog (τ := τ.value) name sm run)
+    (himpl : ∀ xs v, Ty.toValue (impl xs) = some v → run xs = some v) :
+    CalleeOKV W₀ R C prog name sm impl := by
+  obtain ⟨ls, l, hls, hl, hrun⟩ := h
+  exact ⟨ls, l, hls, hl, fun xs v hv => hrun xs v (himpl xs v hv)⟩
+
+include hplat hW hal in
+/-- The function theorem: a function of the program compiled from the deep term of an
+instance `name` (its callees correct at their summaries) computes, on words representing any
+arguments whose consumed positions are owned, in a well-formed arena with enough free words,
+words representing the value of the term (the value of its result when it returns, phase
+L.6), writing below the old top only into the consumed blocks, its result owning the
+positions of its summary in those or fresh blocks (phase L.5d G4). The theorem of the compiler
+to L on the IR of the term (`fn_correctU`), and the theorem of the compiler to the IR: a value
+of the term is a value of the checked semantics of its IR (`compile_correct`), hence of the
+unchecked one (`Stmt.execU_of_exec`). -/
+theorem fn_correctV (hdiv : DivOK prog) (summ : Summs) {Γ : List (Ty N)} {τ : Ty N}
+    (e : Expr N F G (W₀.instW R C).env Γ τ) (s : Stmt N F G (W₀.instW R C).env Γ τ)
+    (hc : compile e = .ok s) (hstd : s.std) (hcal : s.callees W₀ R C prog summ) (fd : L.FunDecl)
+    (insts : List (String × List (Ty N) × List CArg)) (out : Out) (name : String)
+    (hfn : compileFn summ name (subst R C) (substCArg C) s = .ok (fd, insts, out))
+    (hlook : prog.lookup name = some fd) (l : Layout)
+    (hl : layoutAt (layoutF (maxDepth - 1)) (subst R C τ.value) = .ok l) :
+    CalleeOKV W₀ R C prog name (summ name) (fun xs => e.denote xs) :=
+  CalleeOKU.toV W₀ R C prog
+    (fn_correctU W₀ R C prog hW hal hplat hdiv summ s hstd hcal fd insts out name hfn hlook l hl)
+    fun xs v hv => Stmt.execU_of_exec s xs v (by rw [compile_correct e s hc xs]; exact hv)
 
 include hplat hW hal in
 /-- The function theorem on a term in `Result`: its callees correct at their summaries, the
