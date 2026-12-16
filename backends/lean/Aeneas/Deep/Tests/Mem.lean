@@ -21,7 +21,11 @@ argument it stores into). The heap operations the memory semantics is made of, o
 The checks of the printer which the memory semantics does not prove (phase M.4): the lifetime
 of the locals (`Mem.lifeFn`), the types which hold a view (`CPrint.holdsView`). Two deep terms
 for the differential test of the C (`Tests/C/harness.c`): the order of the operands
-(`arr_hold`) and the function writing a slice back into an array (`arr_from_slice`). -/
+(`arr_hold`) and the function writing a slice back into an array (`arr_from_slice`).
+
+The structures which hold a view (phase M.5): a structure and an option of a slice, built,
+projected, matched and stored through (`pair_view_set`, `opt_view_set`, also in the
+differential test of the C), and read after a store into the cell of their field (refused). -/
 
 namespace Aeneas.Deep.Tests.Mem
 
@@ -206,14 +210,138 @@ def branchParam : TStmt ⟨[], []⟩ [.bool, Arr4, SliceT] (.result UsizeT) :=
 #guard !lifeFn (fun _ => Summary.any) branchLocal
 #guard lifeFn (fun _ => Summary.any) branchParam
 
-/-! ## The types which hold a view (phase M.4)
+/-! ## The types which hold a view (phases M.4 and M.5)
 
-The printer refuses a structure with such a field, and a container of such elements: the
-memory model holds them by value. A tuple of views is a tuple of views. -/
+The printer refuses a container of elements which hold a view: the memory model holds the
+elements by value. A tuple of views is a tuple of views, and a structure with a field which
+is a view holds the view (phase M.5). -/
 
 #guard (CPrint.holdsView (N := TypeName) SliceT).run' {} == .ok true
 #guard (CPrint.holdsView (N := TypeName) (.adt (.builtin .option) [SliceT] [])).run' {} == .ok true
 #guard (CPrint.holdsView (N := TypeName) (.tuple [U32T, .adt (.builtin .vec) [U32T] []])).run' {} == .ok true
 #guard (CPrint.holdsView (N := TypeName) (.adt (.builtin .option) [Arr4] [])).run' {} == .ok false
+
+/-- Is the type one the printer renders? -/
+def rendered (t : Ty TypeName) : Bool := ((CPrint.cType t).run' {}).toOption.isSome
+
+-- a structure and an option holding a slice are rendered; an array of them is not
+#guard rendered (.adt (.crate TypeName.Pair) [SliceT, U32T] [])
+#guard rendered (.adt (.builtin .option) [SliceT] [])
+#guard !rendered (.array (.adt (.builtin .option) [SliceT] []) (.lit 2 (by decide)))
+#guard !rendered (.adt (.builtin .vec) [.adt (.crate TypeName.Pair) [SliceT, U32T] []] [])
+
+/-! ## The structures which hold a view (phase M.5)
+
+A structure one of whose fields refers to a cell is held with its fields (`MVal.struct`): its
+roots are those of its fields, a projection and the branch of a `switch` give the field
+itself, and a store through it is a store into the cell. -/
+
+local notation "PairSU" => Ty.adt (TypeRef.crate TypeName.Pair) [SliceT, U32T] []
+local notation "OptS" => Ty.adt (TypeRef.builtin BuiltinTy.option) [SliceT] []
+
+/-- `let p = Pair { x: s, y: v }; p.x.update(0, p.y)`: the store is through the field of the
+structure, into the cell of the argument -/
+def pair_view_set.deep : DeepExpr ⟨[], []⟩ [SliceT, U32T] (.result SliceT) :=
+  .let_ (.ctor (.crate TypeName.Pair) 0 [SliceT, U32T] [] [SliceT, U32T] rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- p=0, s=1, v=2
+    (.call (.prim .sliceUpdate) [U32T] [] [SliceT, UsizeT, U32T] (.result SliceT) rfl rfl
+      (.cons (.proj (.crate TypeName.Pair) 0 [SliceT, U32T] [] SliceT rfl (.var .zero))
+        (.cons (.uscalarLit .Usize 0 (by decide))
+          (.cons (.proj (.crate TypeName.Pair) 1 [SliceT, U32T] [] U32T rfl (.var .zero)) .nil))))
+
+/-- `match o { None => None, Some(s) => Some(s.update(0, v)) }`: the branch is on the view the
+option holds, and the option it returns holds the view -/
+def opt_view_set.deep : DeepExpr ⟨[], []⟩ [OptS, U32T] (.result OptS) :=
+  .match_ (.builtin .option) [SliceT] [] [[], [SliceT]] rfl (.var .zero)
+    (.cons (.ok (.ctor (.builtin .option) 0 [SliceT] [] [] rfl .nil))
+    -- s=0, o=1, v=2
+    (.cons (.bind (.call (.prim .sliceUpdate) [U32T] [] [SliceT, UsizeT, U32T] (.result SliceT) rfl rfl
+                    (.cons (.var .zero) (.cons (.uscalarLit .Usize 0 (by decide))
+                      (.cons (.var (.succ (.succ .zero))) .nil)))) .var
+             -- s1=0, s=1, o=2, v=3
+             (.ok (.ctor (.builtin .option) 1 [SliceT] [] [SliceT] rfl (.cons (.var .zero) .nil))))
+    .nil))
+
+/-- `let p = Pair { x: s, y: v }; let s1 = s.update(0, v); (p.x, s1)`: the structure is read
+after the store into the cell of its field -/
+def pair_view_keep.deep : DeepExpr ⟨[], []⟩ [SliceT, U32T] (.result (.tuple [SliceT, SliceT])) :=
+  .let_ (.ctor (.crate TypeName.Pair) 0 [SliceT, U32T] [] [SliceT, U32T] rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- p=0, s=1, v=2
+    (.bind (.call (.prim .sliceUpdate) [U32T] [] [SliceT, UsizeT, U32T] (.result SliceT) rfl rfl
+             (.cons (.var (.succ .zero)) (.cons (.uscalarLit .Usize 0 (by decide))
+               (.cons (.var (.succ (.succ .zero))) .nil)))) .var
+      -- s1=0, p=1, s=2, v=3
+      (.ok (.tuple (.cons (.proj (.crate TypeName.Pair) 0 [SliceT, U32T] [] SliceT rfl (.var (.succ .zero)))
+        (.cons (.var .zero) .nil)))))
+
+/-- `let p = Pair { x: s, y: v }; let s1 = s.update(0, v); (p.y, s1)`: the scalar field of the
+structure, read after the store into the cell of its other field. The memory semantics would
+agree with the model; the discipline gives a structure one set of roots, and refuses. -/
+def pair_view_scalar.deep : DeepExpr ⟨[], []⟩ [SliceT, U32T] (.result (.tuple [U32T, SliceT])) :=
+  .let_ (.ctor (.crate TypeName.Pair) 0 [SliceT, U32T] [] [SliceT, U32T] rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- p=0, s=1, v=2
+    (.bind (.call (.prim .sliceUpdate) [U32T] [] [SliceT, UsizeT, U32T] (.result SliceT) rfl rfl
+             (.cons (.var (.succ .zero)) (.cons (.uscalarLit .Usize 0 (by decide))
+               (.cons (.var (.succ (.succ .zero))) .nil)))) .var
+      -- s1=0, p=1, s=2, v=3
+      (.ok (.tuple (.cons (.proj (.crate TypeName.Pair) 1 [SliceT, U32T] [] U32T rfl (.var (.succ .zero)))
+        (.cons (.var .zero) .nil)))))
+
+/-- `Pair { x: &a[..], y: v }`: the structure holds a view of the array, a local of the
+function -/
+def pair_local.deep : DeepExpr ⟨[], []⟩ [Arr4, U32T] PairSU :=
+  .ctor (.crate TypeName.Pair) 0 [SliceT, U32T] [] [SliceT, U32T] rfl
+    (.cons (.call (.prim .arrayToSlice) [U32T] [.lit 4 (by decide)] [Arr4] SliceT rfl rfl
+      (.cons (.var .zero) .nil)) (.cons (.var (.succ .zero)) .nil))
+
+-- the stores through the field of a structure are into the argument the field is a view of,
+-- which the value refers to
+#guard mayStore pair_view_set.deep == some [true, false]
+#guard mayRefer pair_view_set.deep == some [true, false]
+#guard mayStore opt_view_set.deep == some [true, false]
+#guard mayRefer opt_view_set.deep == some [true, false]
+#guard lives pair_view_set.deep
+#guard lives opt_view_set.deep
+
+-- a structure is killed by a store into the cell of its field
+#guard match Compile.compile pair_view_keep.deep with
+  | .ok s => match ownFn (fun _ => Summary.any) s with
+    | .error (.useAfterStore _) => true
+    | _ => false
+  | .error _ => false
+
+-- as a whole: its fields which refer to no cell too
+#guard !accepted pair_view_scalar.deep
+
+-- a structure has the level of its fields: the view of a local does not leave the function
+#guard accepted pair_local.deep
+#guard !lives pair_local.deep
+
+-- the structures of scalars are values of the model, as before
+#guard mayStore mk_pair.deep == some [false, false]
+#guard mayRefer mk_pair.deep == some [false, false]
+
+-- the types which may hold a view: a structure with a slice field; not a structure of arrays
+-- and scalars, which holds its arrays by value (a tuple of an array is a tuple of a cell when
+-- its component is bound to a variable)
+#guard viewShape (N := TypeName) PairSU
+#guard viewShape (N := TypeName) OptS
+#guard !viewShape (N := TypeName) (.adt (.crate TypeName.Pair) [Arr4, U32T] [])
+#guard !viewShape (N := TypeName) (.adt (.builtin .option) [Arr4] [])
+#guard !viewShape (N := TypeName)
+  (.adt (.crate TypeName.Pair) [.adt (.crate TypeName.Pair) [Arr4, Arr4] [], U32T] [])
+#guard viewShape (N := TypeName) (.adt (.crate TypeName.Pair) [Arr4, OptS] [])
+#guard viewShape (N := TypeName) (.tuple [Arr4, U32T])
+
+/-- `Pair { x: a, y: a }` on an array: the structure holds two copies -/
+def pair_arr.deep : DeepExpr ⟨[], []⟩ [Arr4] (.adt (.crate TypeName.Pair) [Arr4, Arr4] []) :=
+  .ctor (.crate TypeName.Pair) 0 [Arr4, Arr4] [] [Arr4, Arr4] rfl
+    (.cons (.var .zero) (.cons (.var .zero) .nil))
+
+#guard mayRefer pair_arr.deep == some [false]
+#guard lives pair_arr.deep
 
 end Aeneas.Deep.Tests.Mem

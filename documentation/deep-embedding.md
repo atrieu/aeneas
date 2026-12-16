@@ -561,9 +561,11 @@ afterwards. The printer runs three checks on every body, and reports a refusal b
 - `lifetime: …`: `Mem.lifeFn` (`Aeneas/Deep/MemLife.lean`): no view of a C local (an array
   variable, a temporary) leaves the block which declares it. Not proved: the memory
   semantics does not free the locals.
-- a type `holding a view`: a structure with a field, or a container with elements, holding a
-  slice, a vector or an iterator; a type argument or a global holding one. The memory
-  semantics holds these by value, where the C would hold a pointer.
+- a type `holding a view`: a container (an array, a slice, a vector) with elements holding a
+  slice, a vector or an iterator; a type argument of a function or a global holding one. The
+  memory semantics holds these by value, where the C would hold a pointer. A structure or an
+  enumeration with a field which is a view is supported (phase M.5): the memory semantics
+  holds it with its fields, as the C `struct` holds the pointer.
 
 The C evaluates the operands of an operation in the order of the model: a call inside an
 expression is a statement of its own, and an operand is bound to a variable before the
@@ -607,6 +609,15 @@ The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
   (the backward function of the borrow of an element of a slice or a vector), and `ref ℓ`,
   the cell of a *variable* of array type. The heap is a list of cells (buffers).
   `ofM h τ m` reads a memory value back to a value of type `τ`; `toM` is its section.
+- **A structure which holds a view** (phase M.5) is `struct v mk ms`: its variant, the memory
+  values of its fields, and the constructor of the variant (a ghost: the C holds the tag and
+  the fields). It reads back to the value the constructor gives from the values of the
+  fields, read at the types of the fields of the variant (`Mem.Canon`: the value is the
+  variant with these fields, which the constructors guarantee by the law of their instance).
+  A constructor one of whose arguments refers to a cell builds one; a projection gives the
+  memory value of the field; a `switch` binds the fields of the variant to their memory
+  values. A structure none of whose fields refers to a cell stays a value of the model, and
+  a field of array type is held by value, as in the C `struct`.
 - **`Stmt.execM I me h`** is `execU` on these: an operation which neither makes a view nor
   stores is the operation of the model on the read-back values; `sliceUpdate`, `vecPush` and
   the application of a setter store in place; `arrayToSlice a` is a view of the cell of the
@@ -614,6 +625,8 @@ The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
 - **`Mem.ownStmt`** is the ownership discipline, a total function on the IR: every value has
   *roots* (names of the cells it may refer to), a store kills the variables which have its
   roots, the arguments of a call have disjoint roots, a loop verifies the roots of its state.
+  A structure has the roots of its fields which may hold a view, and those fields have its
+  roots; a structure of arrays and scalars has none.
   A callee is known by its *summary* (`Mem.Summary`): the arguments it may store into, and
   those its value may refer to. `Mem.ownFn` checks the body of a function and returns its
   summary.
@@ -631,13 +644,21 @@ The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
 #guard (ownFn (fun _ => Summary.any) updateDrop).toOption == some ([true, false], [true, false])
 ```
 
-The model does not represent a view held inside a value held by value (a structure with a
-slice field, a slice of slices): there a value is a snapshot, which a C pointer is not, and
-the printer refuses these types. A value has one set of roots, so a loop whose state holds
-two views is refused. The contracts of the callees are not tied to their bodies across a
-crate, and the lifetime of the C locals is checked (`Mem.lifeFn`) but not in the model
-(`PLAN-compiler.md`, phase M). `Aeneas/Deep/Own.lean` is the check the printer ran before
-(phase M.0), kept for comparison.
+```lean
+-- Aeneas/Deep/Tests/Mem.lean: `let p = Pair { x: s, y: v }; p.x.update(0, p.y)` stores into
+-- the argument `s`, through the field of the structure, and its value refers to it
+#guard mayStore pair_view_set.deep == some [true, false]
+#guard mayRefer pair_view_set.deep == some [true, false]
+```
+
+The model does not represent a view held inside a cell or at the type of a type parameter of
+a function (a slice of slices, a vector of structures holding a slice, `f::<&mut [u8]>`):
+there a value is a snapshot, which a C pointer is not, and the printer refuses these types. A
+value has one set of roots, so a loop whose state holds two views is refused, and a structure
+is killed as a whole by a store through one of its fields. The contracts of the callees are
+not tied to their bodies across a crate, and the lifetime of the C locals is checked
+(`Mem.lifeFn`) but not in the model (`PLAN-compiler.md`, phase M). `Aeneas/Deep/Own.lean` is
+the check the printer ran before (phase M.0), kept for comparison.
 
 ### The L printer (the con-agua pilot)
 

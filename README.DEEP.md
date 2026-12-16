@@ -48,7 +48,8 @@ same crate to the IR and to C).*
    every body (phase M.4); what it is trusted for is the correspondence between the heap of
    `execM` and the memory of the C, with two checks of its own: the lifetime of the C locals
    (`MemLife.lean`, not proved) and the types whose values the model holds by value (no view
-   inside a structure or a container). Not a theorem yet: the contract of a callee across the
+   inside a container or at a type argument of a function; a structure holds the views of its
+   fields, phase M.5). Not a theorem yet: the contract of a callee across the
    crate. `Own.lean` is the former, unproved check (phase M.0), kept for comparison.
 5. **The compiler to L** (`CompileL.lean`), *verified* against the vendored semantics of
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
@@ -338,11 +339,11 @@ theorem.
   refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
   repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
   `curve25519-dalek/lean`, at `0040d7b0`): 1,431/1,926 terms compile,
-  1,313/1,616 functions (20 of them models of `subtle`) print to clang-clean C (23,831 lines)
+  1,341/1,616 functions (20 of them models of `subtle`) print to clang-clean C (23,979 lines)
   under the proved ownership discipline, which refuses 55 instances (32 loops over a body
-  with no IR, 18 loops whose state holds two views, and the 5 the former check refused);
-  28 more use a structure holding a vector. The unproved check of phase M.0 let 1,391
-  through.
+  with no IR, 18 loops whose state holds two views, and the 5 the former check refused).
+  The 28 which use a structure holding a vector print since phase M.5 (the memory semantics
+  holds a structure with its fields). The unproved check of phase M.0 let 1,391 through.
 - **External code, from its Lean models** (`Model.lean`). An external type whose Lean model
   is a definition of a scalar type has the descriptor of that type (`subtle::Choice` is a
   `u8`); one whose Lean model is a structure or an enumeration with fields of parameter,

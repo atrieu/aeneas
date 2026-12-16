@@ -100,6 +100,20 @@ int main(void) {
   CHECK(fr.data[0] == 5 && fr.data[3] == 8, "Mem_arr_from_slice: a slice of the length of the array");
   fr = Mem_arr_from_slice(ha, f2);
   CHECK(fr.data[0] == 1 && fr.data[3] == 4, "Mem_arr_from_slice: a slice of another length, the array");
+  /* the structures which hold a view (phase M.5): the store through the field of a structure,
+     and through the slice an option holds, is into the buffer of the caller */
+  uint32_t pbuf[2] = { 1, 2 };
+  slice_u32 ps = { pbuf, 2 };
+  slice_u32 pr = Mem_pair_view_set(ps, 7);
+  CHECK(pr.ptr == pbuf && pr.len == 2 && pbuf[0] == 7 && pbuf[1] == 2,
+        "Mem_pair_view_set: the store through the field of the structure");
+  option__slice_u32 po = { .tag = 1, .u.v1 = { ps } };
+  option__slice_u32 pq = Mem_opt_view_set(po, 9);
+  CHECK(pq.tag == 1 && pq.u.v1.f0.ptr == pbuf && pbuf[0] == 9 && pbuf[1] == 2,
+        "Mem_opt_view_set: the store through the slice of the option");
+  option__slice_u32 pn = { .tag = 0 };
+  pq = Mem_opt_view_set(pn, 3);
+  CHECK(pq.tag == 0 && pbuf[0] == 9, "Mem_opt_view_set: none");
   printf("%d failure(s)\n", failures);
   return failures;
 }

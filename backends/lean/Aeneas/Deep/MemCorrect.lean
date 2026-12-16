@@ -4,7 +4,7 @@ public import Aeneas.Deep.MemExec
 public import Aeneas.Deep.MemOwn
 @[expose] public section
 
-/-! # The memory semantics simulates the functional one (phase M.3)
+/-! # The memory semantics simulates the functional one (phases M.3 and M.5)
 
 On a body which passes the ownership discipline (`ownStmt`, `Aeneas/Deep/MemOwn.lean`), a run
 of the unchecked semantics which returns a value is a run of the memory semantics
@@ -26,7 +26,13 @@ value valid before the step, rooted away from the stores, is valid after it (`Va
 check has not killed reads back to its value, and is rooted at the roots the check gives it.
 
 **The calls** to the crate are assumed to meet a contract (`CallOK`), which `fnM_ok` proves of
-the memory implementation of a function from the check of its body. -/
+the memory implementation of a function from the check of its body.
+
+**The structures held with their fields** (phase M.5) read back to a value in canonical form
+(`Canon`): the eliminator of the type on it is the alternative of its variant on the values of
+its fields, which is what a projection and a `switch` of the memory semantics compute from the
+memory values of the fields (`ofM_struct_ctor`, `ofM_struct_proj`, and the third part of
+`execM_ok_aux` for the branches). -/
 
 namespace Aeneas.Deep.Mem
 
@@ -323,7 +329,8 @@ theorem ofMT_tuple : ∀ {tys : List (Ty N)} {ms : List MVal} {xs : Env N σ tys
   | [], _ :: _, _, hx => by simp [ofMs] at hx
   | _ :: _, [], _, hx => by simp [ofMs] at hx
   | [τ], [m], .cons x .nil, hx => by
-    change ofM σ h τ m = some x
+    show ofMT σ h [τ] m = some x
+    rw [ofMT]
     exact (ofMs_cons_inv h hx).1
   | [_], _ :: _ :: _, .cons _ .nil, hx => by
     have := ofMs_length h hx
@@ -400,61 +407,137 @@ theorem valueM_ok {τ : Ty N} {m : MVal} {x : τ.denote σ} {v : τ.value.denote
     cases hv
     exact ⟨m, rfl, hx, fun hr => by simp [Ty.isResult] at hr, fun _ => rfl⟩
 
-mutual
-  /-- A memory value of a type which holds no view refers to no cell -/
-  theorem locs_of_flat : ∀ (τ : Ty N) (m : MVal) (x : τ.denote σ),
-      viewShape τ = false → ofM σ h τ m = some x → m.locs = []
-    | .tuple tys, m, x, hv, hx => by
-      rw [ofM] at hx
-      exact locs_of_flats tys m x (by simpa [viewShape] using hv) hx
-    | .controlFlow α β, m, x, hv, hx => by
-      simp only [viewShape, Bool.or_eq_false_iff] at hv
-      cases m <;> simp only [ofM] at hx <;> try (first | rfl | contradiction)
-      case cont a =>
-        cases ha : ofM σ h α a with
-        | none => simp [ha] at hx
-        | some y => exact locs_of_flat α a y hv.1 ha
-      case done b =>
-        cases hb : ofM σ h β b with
-        | none => simp [hb] at hx
-        | some y => exact locs_of_flat β b y hv.2 hb
-    | .adt T targs cargs, m, x, hv, hx => by
-      simp only [viewShape, Bool.or_eq_false_iff] at hv
-      cases m <;> simp only [ofM, hv.1, hv.2, Bool.false_eq_true, ite_false] at hx <;>
-        first | rfl | contradiction
-    | .slice _, _, _, hv, _ => by simp [viewShape] at hv
-    | .array _ _, _, _, hv, _ => by simp [viewShape] at hv
-    | .arrow α β, m, x, hv, hx => by
-      simp only [viewShape, Bool.or_eq_false_iff] at hv
-      cases m <;> simp only [ofM] at hx <;> try (first | rfl | contradiction)
-      case setter c i =>
-        cases c <;> simp only [hv.1, hv.2, Bool.false_eq_true, ite_false] at hx <;> contradiction
-    | .var _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
-    | .scalar _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
-    | .bool, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
-    | .char, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
-    | .unit, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
-    | .str, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
-    | .result _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
-  theorem locs_of_flats : ∀ (tys : List (Ty N)) (m : MVal) (x : Tys.denoteTuple σ tys),
-      viewShapes tys = false → ofMT σ h tys m = some x → m.locs = []
-    | [], m, _, _, hx => by cases m <;> simp only [ofMT] at hx <;> first | rfl | contradiction
-    | [τ], m, x, hv, hx => by
-      rw [ofMT] at hx
-      exact locs_of_flat τ m x (by simpa [viewShapes] using hv) hx
-    | τ :: τ' :: tys, m, x, hv, hx => by
-      simp only [viewShapes, Bool.or_eq_false_iff] at hv
-      cases m <;> simp only [ofMT] at hx <;> try (first | rfl | contradiction)
-      case pair a b =>
-        cases ha : ofM σ h τ a with
-        | none => simp [ha] at hx
-        | some y =>
-          cases hb : ofMT σ h (τ' :: tys) b with
-          | none => simp [ha, hb] at hx
-          | some z =>
-            simp [MVal.locs, locs_of_flat τ a y hv.1 ha,
-              locs_of_flats (τ' :: tys) b z (by simpa [viewShapes] using hv.2) hb]
-end
+/-- The fields of a variant are fields of one of the variants -/
+theorem mem_getD_variants {α : Type} {l : List (List α)} {v : Nat} {a : α} (h : a ∈ l.getD v []) :
+    ∃ Δ ∈ l, a ∈ Δ := by
+  rw [List.getD_eq_getElem?_getD] at h
+  cases hl : l[v]? with
+  | none => simp [hl] at h
+  | some Δ =>
+    simp only [hl, Option.getD_some] at h
+    exact ⟨Δ, List.mem_of_getElem? hl, h⟩
+
+/-- A tuple of components which hold no view refers to no cell -/
+theorem locs_of_flatT (P : Ty N → Prop)
+    (hP : ∀ (τ : Ty N) (m : MVal) (x : τ.denote σ), P τ → ofM σ h τ m = some x → m.locs = []) :
+    ∀ (tys : List (Ty N)) (m : MVal) (x : Tys.denoteTuple σ tys),
+      (∀ τ ∈ tys, P τ) → ofMT σ h tys m = some x → m.locs = []
+  | [], m, _, _, hx => by cases m <;> simp only [ofMT] at hx <;> first | rfl | contradiction
+  | [τ], m, x, hv, hx => by
+    rw [ofMT] at hx
+    exact hP τ m x (hv τ (by simp)) hx
+  | τ :: τ' :: tys, m, x, hv, hx => by
+    cases m <;> simp only [ofMT] at hx <;> try (first | rfl | contradiction)
+    case pair a b =>
+      cases ha : ofM σ h τ a with
+      | none => simp [ha] at hx
+      | some y =>
+        cases hb : ofMT σ h (τ' :: tys) b with
+        | none => simp [ha, hb] at hx
+        | some z =>
+          simp [MVal.locs, hP τ a y (hv τ (by simp)) ha,
+            locs_of_flatT P hP (τ' :: tys) b z (fun t ht => hv t (by simp [ht])) hb]
+
+/-- A list of memory values of types which hold no view refers to no cell -/
+theorem locs_of_flatL (P : Ty N → Prop)
+    (hP : ∀ (τ : Ty N) (m : MVal) (x : τ.denote σ), P τ → ofM σ h τ m = some x → m.locs = []) :
+    ∀ (tys : List (Ty N)) (ms : List MVal) (xs : Env N σ tys),
+      (∀ τ ∈ tys, P τ) → ofMs σ h tys ms = some xs → MVal.locsL ms = []
+  | [], [], _, _, _ => rfl
+  | [], _ :: _, _, _, hx => by simp [ofMs] at hx
+  | _ :: _, [], _, _, hx => by simp [ofMs] at hx
+  | τ :: tys, m :: ms, .cons x xs, hv, hx => by
+    obtain ⟨hx₁, hx₂⟩ := ofMs_cons_inv h hx
+    simp [MVal.locsL, hP τ m x (hv τ (by simp)) hx₁,
+      locs_of_flatL P hP tys ms xs (fun t ht => hv t (by simp [ht])) hx₂]
+
+/-- A memory value of array type which is not the cell of a variable is held by value -/
+theorem locs_of_array {τ : Ty N} {m : MVal} {x : τ.denote σ} (ha : isArray τ = true)
+    (hr : m.isRef = false) (hx : ofM σ h τ m = some x) : m.locs = [] := by
+  cases τ <;> simp [isArray] at ha
+  cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+
+/-- The fields of a structure held with its fields refer to no cell when the types of those
+which are not arrays hold no view -/
+theorem locs_of_flatS (P : Ty N → Prop)
+    (hP : ∀ (τ : Ty N) (m : MVal) (x : τ.denote σ), P τ → ofM σ h τ m = some x → m.locs = []) :
+    ∀ (tys : List (Ty N)) (ms : List MVal) (xs : Env N σ tys),
+      (∀ τ ∈ tys, isArray τ = false → P τ) → fieldsByVal tys ms = true →
+      ofMs σ h tys ms = some xs → MVal.locsL ms = []
+  | [], [], _, _, _, _ => rfl
+  | [], _ :: _, _, _, _, hx => by simp [ofMs] at hx
+  | _ :: _, [], _, _, _, hx => by simp [ofMs] at hx
+  | τ :: tys, m :: ms, .cons x xs, hv, hb, hx => by
+    obtain ⟨hx₁, hx₂⟩ := ofMs_cons_inv h hx
+    simp only [fieldsByVal, Bool.and_eq_true, Bool.not_eq_true'] at hb
+    have hm : m.locs = [] := by
+      by_cases ha : isArray τ = true
+      · exact locs_of_array h ha (by simpa [ha] using hb.1) hx₁
+      · exact hP τ m x (hv τ (by simp) (by simpa using ha)) hx₁
+    simp [MVal.locsL, hm, locs_of_flatS P hP tys ms xs (fun t ht => hv t (by simp [ht])) hb.2 hx₂]
+
+/-- A memory value of a type which holds no view refers to no cell -/
+theorem locs_of_flatF : ∀ (f : Nat) (τ : Ty N) (m : MVal) (x : τ.denote σ),
+    viewShapeF f τ = false → ofM σ h τ m = some x → m.locs = []
+  | f, .slice _, _, _, hv, _ => by cases f <;> simp [viewShapeF] at hv
+  | f, .array _ _, _, _, hv, _ => by cases f <;> simp [viewShapeF] at hv
+  | f, .arrow α β, m, x, hv, hx => by
+    have hv' : (β.isSlice || β.isVec) = false := by cases f <;> simpa [viewShapeF] using hv
+    simp only [Bool.or_eq_false_iff] at hv'
+    cases m
+    case setter c i =>
+      cases c <;> simp only [ofM, hv'.1, hv'.2, Bool.false_eq_true, ite_false] at hx <;> contradiction
+    all_goals (simp only [ofM] at hx; first | rfl | contradiction)
+  | 0, .tuple _, _, _, hv, _ => by simp [viewShapeF] at hv
+  | 0, .controlFlow _ _, _, _, hv, _ => by simp [viewShapeF] at hv
+  | 0, .adt _ _ _, _, _, hv, _ => by simp [viewShapeF] at hv
+  | f + 1, .tuple tys, m, x, hv, hx => by
+    rw [ofM] at hx
+    simp only [viewShapeF, List.any_eq_false] at hv
+    exact locs_of_flatT h (fun τ => viewShapeF f τ = false)
+      (fun τ m x hτ hm => locs_of_flatF f τ m x hτ hm) tys m x (fun τ hτ => by simpa using hv τ hτ) hx
+  | f + 1, .controlFlow α β, m, x, hv, hx => by
+    simp only [viewShapeF, Bool.or_eq_false_iff] at hv
+    cases m <;> simp only [ofM] at hx <;> try (first | rfl | contradiction)
+    case cont a =>
+      cases ha : ofM σ h α a with
+      | none => simp [ha] at hx
+      | some y => exact locs_of_flatF f α a y hv.1 ha
+    case done b =>
+      cases hb : ofM σ h β b with
+      | none => simp [hb] at hx
+      | some y => exact locs_of_flatF f β b y hv.2 hb
+  | f + 1, .adt T targs cargs, m, x, hv, hx => by
+    simp only [viewShapeF, Bool.or_eq_false_iff, List.any_eq_false] at hv
+    obtain ⟨⟨hvec, hiter⟩, hfields⟩ := hv
+    cases m <;> simp only [ofM, hvec, hiter, Bool.false_eq_true, ite_false] at hx <;>
+      try (first | rfl | contradiction)
+    case struct v mk ms =>
+      split at hx
+      · rename_i hbv
+        cases hys : ofMs σ h (((TypeRef.variants T).getD v []).map (subst targs cargs)) ms with
+        | none => simp [hys] at hx
+        | some ys =>
+          refine locs_of_flatS h (fun τ => viewShapeF f τ = false)
+            (fun τ m x hτ hm => locs_of_flatF f τ m x hτ hm) _ ms ys (fun τ hτ ha => ?_) hbv hys
+          obtain ⟨φ, hφ, rfl⟩ := List.mem_map.mp hτ
+          obtain ⟨Δ, hΔ, hφΔ⟩ := mem_getD_variants hφ
+          have hΔ' := hfields Δ hΔ
+          rw [Bool.not_eq_true, List.any_eq_false] at hΔ'
+          simpa [ha] using hΔ' φ hφΔ
+      · cases hx
+  | f, .var _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+  | f, .scalar _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+  | f, .bool, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+  | f, .char, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+  | f, .unit, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+  | f, .str, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+  | f, .result _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+
+/-- A memory value of a type which holds no view refers to no cell -/
+theorem locs_of_flat (τ : Ty N) (m : MVal) (x : τ.denote σ)
+    (hv : viewShape τ = false) (hx : ofM σ h τ m = some x) : m.locs = [] :=
+  locs_of_flatF h 64 τ m x hv hx
 
 /-! ## Bindings -/
 
@@ -617,20 +700,51 @@ mutual
       all_goals simp [ofMT] at hx
 end
 
-/-- The binding of the fields of a variant -/
-theorem bindDyns_ok : ∀ (Δ : List (Ty N)) (fields : HList (Tys.denote σ Δ)) {ρ : Nat → Option Nat}
+/-- The binding of the fields of a variant of a structure held by value (the check may give
+them the roots `fr` of the structure: they refer to no cell) -/
+theorem bindDyns_ok (fr : List Nat) : ∀ (Δ : List (Ty N)) (fields : HList (Tys.denote σ Δ)) {ρ : Nat → Option Nat}
     {h : Heap} (_ : Dom ρ h) (n : Nat),
     ∃ es h' ρ', bindDyns σ (dynOfHList σ Δ fields) h = some (es, h') ∧ Step ρ h ρ' h' [] ∧
-      Inv ρ' h' (Env.ofHList Δ fields) (bindFieldsO Δ n).1 es
+      Inv ρ' h' (Env.ofHList Δ fields) (bindFieldsO Δ fr n).1 es
   | [], .nil, ρ, h, hd, n => ⟨[], h, ρ, rfl, Step.refl hd [], Inv.nil⟩
   | τ :: Δ, .cons x xs, ρ, h, hd, n => by
     obtain ⟨e, h₁, ρ₁, hb₁, hs₁, hv₁, hr₁, ha₁, hk₁⟩ :=
-      bindVar_ok (σ := σ) hd [] n (ofM_toM σ h τ x) (fun _ => Rooted.of_locs_nil (locs_toM σ τ x))
+      bindVar_ok (σ := σ) hd fr n (ofM_toM σ h τ x) (fun _ => Rooted.of_locs_nil (locs_toM σ τ x))
     have hd₁ := hs₁.dom
-    obtain ⟨es, h₂, ρ₂, hb₂, hs₂, hinv₂⟩ := bindDyns_ok Δ xs hd₁ (bindVarO τ [] n).2
+    obtain ⟨es, h₂, ρ₂, hb₂, hs₂, hinv₂⟩ := bindDyns_ok fr Δ xs hd₁ (bindVarO τ fr n).2
     obtain ⟨hv₂, hr₂⟩ := Valid.step (σ := σ) (τ := τ) hd₁ hs₂ hr₁ (fun r _ hr => by simp at hr)
     refine ⟨e :: es, h₂, ρ₂, by simp [bindDyns, dynOfHList, hb₁, hb₂], by simpa using hs₁.trans hs₂, ?_⟩
     simp only [Env.ofHList, bindFieldsO]
+    exact Inv.cons (fun _ => ⟨by rw [hv₂, hv₁], hr₂, ha₁⟩) hinv₂
+
+/-- The binding of the fields of a structure held with its fields, which are rooted at the
+roots `fr` of the structure -/
+theorem bindFields_ok (fr : List Nat) : ∀ (Δ : List (Ty N)) {ms : List MVal} {env : Env N σ Δ} (n : Nat)
+    {ρ : Nat → Option Nat} {h : Heap}, Dom ρ h → ofMs σ h Δ ms = some env →
+    (∀ m ∈ ms, Rooted ρ fr m) →
+    ∃ es h₁ ρ₁, bindParams σ Δ ms h = some (es, h₁) ∧ Step ρ h ρ₁ h₁ [] ∧
+      Inv ρ₁ h₁ env (bindFieldsO Δ fr n).1 es
+  | [], [], .nil, n, ρ, h, hd, _, _ => ⟨[], h, ρ, rfl, Step.refl hd [], Inv.nil⟩
+  | [], _ :: _, _, _, _, _, _, hms, _ => by simp [ofMs] at hms
+  | _ :: _, [], _, _, _, _, _, hms, _ => by simp [ofMs] at hms
+  | τ :: Δ, m :: ms, .cons x env, n, ρ, h, hd, hms, hroot => by
+    obtain ⟨hm, hrest⟩ := ofMs_cons_inv h hms
+    obtain ⟨e, h₁, ρ₁, hb₁, hs₁, hv₁, hr₁, ha₁, _⟩ := bindVar_ok (σ := σ) hd fr n hm
+      (fun _ => hroot m (by simp))
+    have hd₁ := hs₁.dom
+    -- the other fields are values of the heap before the binding
+    have hrest' : ofMs σ h₁ Δ ms = some env := by
+      rw [ofMs_congr σ Δ ms (fun ℓ hℓ => by
+        obtain ⟨m', hm', hℓ'⟩ := MVal.mem_locsL.mp hℓ
+        obtain ⟨r, _, hρ⟩ := hroot m' (by simp [hm']) ℓ hℓ'
+        exact hs₁.frame ℓ (hd ℓ r hρ) (fun r hr => by simp at hr)), hrest]
+    obtain ⟨es, h₂, ρ₂, hb₂, hs₂, hinv₂⟩ := bindFields_ok fr Δ (bindVarO τ fr n).2 hd₁ hrest'
+      (fun m' hm' ℓ hℓ => by
+        obtain ⟨r, hr, hρ⟩ := hroot m' (by simp [hm']) ℓ hℓ
+        exact ⟨r, hr, by rw [hs₁.own ℓ (hd ℓ r hρ), hρ]⟩)
+    obtain ⟨hv₂, hr₂⟩ := Valid.step (σ := σ) (τ := τ) hd₁ hs₂ hr₁ (fun r _ hr => by simp at hr)
+    refine ⟨e :: es, h₂, ρ₂, by simp [bindParams, hb₁, hb₂], by simpa using hs₁.trans hs₂, ?_⟩
+    simp only [bindFieldsO]
     exact Inv.cons (fun _ => ⟨by rw [hv₂, hv₁], hr₂, ha₁⟩) hinv₂
 
 end
@@ -932,6 +1046,332 @@ theorem crateCall_ok {fn : F} {targs : List (Ty N)} {cargs : List CArg} {inputs 
     obtain ⟨rs, hrs, hroot⟩ := hr.mem i m' hi
     obtain ⟨r, hr', hρ⟩ := hroot ℓ hℓ'
     exact hn r (mem_argRoots 0 i hrs (by simpa using hmay) hr') hρ
+
+end
+
+/-! ## The structures held with their fields (phase M.5)
+
+A structure held with its fields reads back to the value its constructor gives, which is in
+canonical form (`Canon`): the constructors are (the law `CtorFn.elim_ctor`), and a projection
+of such a value is one of its fields (`ProjFn.proj_elim`). -/
+
+section
+variable {N : Type} [TypeNames N] {σ : TyEnv}
+
+theorem apply_curry {τ : Type} : ∀ (Δ : List Type) (g : HList Δ → τ) (xs : HList Δ),
+    Fn.apply (HList.curry Δ g) xs = g xs
+  | [], _, .nil => rfl
+  | _ :: Δ, _, .cons _ xs => apply_curry Δ _ xs
+
+theorem apply_map {τ τ' : Type} (f : τ → τ') :
+    ∀ {Δ : List Type} (g : Fn Δ τ) (xs : HList Δ), Fn.apply (Fn.map f g) xs = f (Fn.apply g xs)
+  | [], _, .nil => rfl
+  | _ :: _, g, .cons x xs => apply_map f (g x) xs
+
+theorem get_of_eq_some {α : Type u} (o : Option α) (a : α) (h : o = some a) (h' : o.isSome = true) :
+    o.get h' = a := by subst h; rfl
+
+/-- The eliminator of the instance on a value in canonical form -/
+theorem Canon.elim {T : TypeRef N} [inst : ElimFn N T] {ρ : TyEnv} {x : TypeRef.denote T ρ} {v : Nat}
+    {hv : v < (TypeRef.variants T).length} {fs : HList (Tys.denote ρ ((TypeRef.variants T).getD v []))}
+    (h : Canon T ρ x v hv fs) {τ : Type} (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ) :
+    inst.elim ρ x A = Fn.apply (Alts.getV ρ (TypeRef.variants T) v hv A) fs := by
+  obtain ⟨hs, he⟩ := h
+  have := he A
+  rw [get_of_eq_some _ _ (inst.elim_canon ρ)] at this
+  exact this
+
+/-- A constructed value is in canonical form (the β-law of the constructor) -/
+theorem Canon.ctor (T : TypeRef N) [el : ElimFn N T] (v : Nat) [ct : CtorFn N T v] (ρ : TyEnv)
+    (hv : v < (TypeRef.variants T).length) (xs : HList (TypeNames.fieldTys T v ρ)) :
+    Canon T ρ (Fn.apply (ct.ctor ρ) xs) v hv xs := by
+  refine ⟨by rw [el.elim_canon]; rfl, fun A => ?_⟩
+  rw [get_of_eq_some _ _ (el.elim_canon ρ)]
+  show el.elim ρ (Fn.apply (ct.ctor ρ) xs) A = _
+  rw [← ct.elim_ctor ρ hv A, apply_map]
+
+/-- The alternative of a structure selecting a field, applied to the fields -/
+theorem getV_structAlt (ρ : TyEnv) (V : List (List (Ty N))) (h1 : V.length = 1) (hv : 0 < V.length) (f : Nat)
+    (fs : HList (Tys.denote ρ (V.getD 0 []))) :
+    Fn.apply (Alts.getV ρ V 0 hv (Alts.structAlt ρ V h1 f)) fs = HList.getD f fs := by
+  obtain ⟨Δ₀, rfl⟩ := List.length_eq_one_iff.mp h1
+  simp only [Alts.getV]
+  exact apply_curry _ _ fs
+
+/-- The projection of a structure (one variant) in canonical form: its field -/
+theorem Canon.proj {T : TypeRef N} [el : ElimFn N T] (f : Nat) [pj : ProjFn N T f] {ρ : TyEnv}
+    {x : TypeRef.denote T ρ} (h1 : (TypeRef.variants T).length = 1) {hv : 0 < (TypeRef.variants T).length}
+    {fs : HList (Tys.denote ρ ((TypeRef.variants T).getD 0 []))} (hc : Canon T ρ x 0 hv fs) :
+    pj.proj ρ x = HList.getD f fs := by
+  rw [pj.proj_elim ρ x h1, hc.elim]
+  exact getV_structAlt ρ (TypeRef.variants T) h1 hv f fs
+
+theorem HList.getD_cast {Δ Δ' : List Type} (e : Δ = Δ') (xs : HList Δ) (f : Nat) :
+    HEq (HList.getD f (e ▸ xs)) (HList.getD f xs) := by
+  subst e; rfl
+
+/-- The field `f` of a list of memory values which read back -/
+theorem ofMs_getElem (h : Heap) : ∀ {tys : List (Ty N)} {ms : List MVal} {ys : Env N σ tys},
+    ofMs σ h tys ms = some ys → ∀ (f : Nat) (τ : Ty N), tys[f]? = some τ →
+    ∃ (m : MVal) (y : τ.denote σ), ms[f]? = some m ∧ ofM σ h τ m = some y ∧
+      HEq y (HList.getD f ys.toHList)
+  | [], _, _, _, f, τ, hf => by simp at hf
+  | _ :: _, [], _, hx, _, _, _ => by simp [ofMs] at hx
+  | τ₀ :: tys, m :: ms, .cons y ys, hx, 0, τ, hf => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hf
+    subst hf
+    exact ⟨m, y, rfl, (ofMs_cons_inv h hx).1, HEq.rfl⟩
+  | τ₀ :: tys, m :: ms, .cons y ys, hx, f + 1, τ, hf => by
+    simp only [List.getElem?_cons_succ] at hf
+    obtain ⟨m', y', hm', hy', he⟩ := ofMs_getElem h (ofMs_cons_inv h hx).2 f τ hf
+    exact ⟨m', y', by simpa using hm', hy', he⟩
+
+/-- The cells of a field are cells of the list -/
+theorem locs_getElem {ms : List MVal} {f : Nat} {m : MVal} (hm : ms[f]? = some m) :
+    ∀ ℓ ∈ m.locs, ℓ ∈ MVal.locsL ms :=
+  fun _ hℓ => MVal.mem_locsL.mpr ⟨m, List.mem_of_getElem? hm, hℓ⟩
+
+theorem MVal.fields?_some {m : MVal} {v : Nat} {ms : List MVal} (h : m.fields? = some (v, ms)) :
+    (∃ (Δ : List Type) (β : Type) (mk : HList Δ → β), m = .struct v mk ms) ∧ MVal.locsL ms ≠ [] := by
+  cases m <;> simp only [MVal.fields?] at h <;> try contradiction
+  case struct Δ β v' mk ms' =>
+    split at h
+    · cases h
+    · rename_i hl
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨⟨Δ, β, mk, rfl⟩, by simpa using hl⟩
+
+theorem MVal.fields?_none {m : MVal} (h : m.fields? = none) (hl : m.locs ≠ []) :
+    ∀ {Δ : List Type} {β : Type} (v : Nat) (mk : HList Δ → β) (ms : List MVal), m ≠ .struct v mk ms := by
+  intro Δ β v mk ms hm
+  subst hm
+  simp only [MVal.fields?] at h
+  split at h
+  · rename_i hl'
+    exact hl (by simpa [MVal.locs] using hl')
+  · cases h
+
+theorem MVal.fields?_of_locs_nil {m : MVal} (h : m.locs = []) : m.fields? = none := by
+  cases m <;> simp only [MVal.fields?]
+  case struct Δ β v mk ms =>
+    simp only [MVal.locs] at h
+    simp [h]
+
+theorem Env.ofHList_toHList : ∀ {Δ : List (Ty N)} (env : Env N σ Δ), Env.ofHList Δ env.toHList = env
+  | [], .nil => rfl
+  | _ :: _, .cons x env => by simp only [Env.toHList, Env.ofHList, Env.ofHList_toHList env]
+
+theorem HList.cast_heq {Δ Δ' : List Type} (e : Δ = Δ') (xs : HList Δ) : HEq (e ▸ xs) xs := by
+  subst e; rfl
+
+/-- The alternative of a variant, over lists of types -/
+def Alts.get {A : Type} : (L : List (List Type)) → (k : Nat) → k < L.length → Alts L A → Fn (L.getD k []) A
+  | _ :: _, 0, _, (a, _) => a
+  | _ :: L, k + 1, h, (_, as) => Alts.get L k (Nat.lt_of_succ_lt_succ h) as
+
+theorem apply_heq {A : Type} {Δ Δ' : List Type} (h : Δ = Δ') {f : Fn Δ A} {f' : Fn Δ' A} (hf : HEq f f')
+    {xs : HList Δ} {xs' : HList Δ'} (hx : HEq xs xs') : Fn.apply f xs = Fn.apply f' xs' := by
+  subst h; cases hf; cases hx; rfl
+
+theorem getD_map_tys (ρ : TyEnv) : ∀ (vs : List (List (Ty N))) (k : Nat),
+    (vs.map (Tys.denote ρ)).getD k [] = Tys.denote ρ (vs.getD k [])
+  | [], _ => rfl
+  | _ :: _, 0 => rfl
+  | _ :: vs, k + 1 => getD_map_tys ρ vs k
+
+theorem get_getV {A : Type} (ρ : TyEnv) : ∀ (vs : List (List (Ty N))) (k : Nat) (hk : k < (vs.map (Tys.denote ρ)).length)
+    (hk' : k < vs.length) (E : Alts (vs.map (Tys.denote ρ)) A),
+    HEq (Alts.get (vs.map (Tys.denote ρ)) k hk E) (Alts.getV ρ vs k hk' E)
+  | _ :: _, 0, _, _, (_, _) => HEq.rfl
+  | _ :: vs, k + 1, hk, hk', (_, as) => get_getV ρ vs k (Nat.lt_of_succ_lt_succ hk) (Nat.lt_of_succ_lt_succ hk') as
+
+theorem heq_eqRec_alts {L L' : List (List Type)} {A : Type} (h : L = L') (E : Alts L A) : HEq (h ▸ E) E := by
+  subst h; rfl
+
+theorem get_heq {A : Type} {L L' : List (List Type)} (h : L = L') (E : Alts L A) (E' : Alts L' A) (hE : HEq E E')
+    (k : Nat) (hk : k < L.length) (hk' : k < L'.length) : HEq (Alts.get L k hk E) (Alts.get L' k hk' E') := by
+  subst h; cases hE; rfl
+
+/-- The alternatives of a `switch`, cast to those of the eliminator of the structure: the
+alternative of a variant, on the same fields -/
+theorem getV_cast {A : Type} {ρ : TyEnv} {shape vs : List (List (Ty N))}
+    (hs : shape.map (Tys.denote σ) = vs.map (Tys.denote ρ)) (E : Alts (shape.map (Tys.denote σ)) A)
+    (E' : Alts (vs.map (Tys.denote ρ)) A) (hE : HEq E' E) (k : Nat) (hk : k < vs.length)
+    (hk₀ : k < shape.length) (fs : HList (Tys.denote ρ (vs.getD k [])))
+    (xs : HList (Tys.denote σ (shape.getD k []))) (hx : HEq xs fs) :
+    Fn.apply (Alts.getV ρ vs k hk E') fs = Fn.apply (Alts.getV σ shape k hk₀ E) xs := by
+  have hT : Tys.denote σ (shape.getD k []) = Tys.denote ρ (vs.getD k []) := by
+    rw [← getD_map_tys, ← getD_map_tys, hs]
+  symm
+  refine apply_heq hT ?_ hx
+  refine (get_getV _ shape k (by simpa using hk₀) hk₀ _).symm.trans ?_
+  refine (get_heq hs _ _ hE.symm k (by simpa using hk₀) (by simpa using hk)).trans ?_
+  exact get_getV _ vs k (by simpa using hk) hk _
+
+variable [DecidableEq N]
+
+omit [TypeNames N] in
+/-- The descriptors of the fields of a branch of a `switch` which passes the check of the
+shapes: those of the variant -/
+theorem zipWith_beq_getD (targs : List (Ty N)) (cargs : List CArg) :
+    ∀ (shape vs : List (List (Ty N))), shape.length = vs.length →
+    (List.zipWith (fun Δ Δφ => Tys.beq Δ (Δφ.map (subst targs cargs))) shape vs).all id = true →
+    ∀ k, k < vs.length → shape.getD k [] = (vs.getD k []).map (subst targs cargs)
+  | [], [], _, _, k, hk => by simp at hk
+  | [], _ :: _, hl, _, _, _ => by simp at hl
+  | _ :: _, [], hl, _, _, _ => by simp at hl
+  | Δ :: shape, Δφ :: vs, _, h, 0, _ => by
+    simp only [List.zipWith_cons_cons, List.all_cons, Bool.and_eq_true, id] at h
+    simpa using Tys.eq_of_beq h.1
+  | Δ :: shape, Δφ :: vs, hl, h, k + 1, hk => by
+    simp only [List.zipWith_cons_cons, List.all_cons, Bool.and_eq_true] at h
+    simpa using zipWith_beq_getD targs cargs shape vs (by simpa using hl) h.2 k (by simpa using hk)
+
+theorem switchShape_getD {T : TypeRef N} {targs : List (Ty N)} {cargs : List CArg}
+    {shape : List (List (Ty N))} (h : switchShape T targs cargs shape = true) (k : Nat)
+    (hk : k < (TypeRef.variants T).length) :
+    k < shape.length ∧ shape.getD k [] = ((TypeRef.variants T).getD k []).map (subst targs cargs) := by
+  simp only [switchShape, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨by omega, zipWith_beq_getD targs cargs shape _ h.1 h.2 k hk⟩
+
+omit [DecidableEq N] in
+/-- The fields of a structure held with its fields, those of array type copied into it: they
+read back to the values of the arguments of the constructor -/
+theorem fieldVals_ok (h : Heap) : ∀ {tys : List (Ty N)} {ms : List MVal} {xs : Env N σ tys},
+    ofMs σ h tys ms = some xs →
+    ∃ ms', fieldVals σ h tys ms = some ms' ∧ ofMs σ h tys ms' = some xs ∧ fieldsByVal tys ms' = true
+  | [], [], .nil, _ => ⟨[], rfl, by simp [ofMs], rfl⟩
+  | [], _ :: _, _, hx => by simp [ofMs] at hx
+  | _ :: _, [], _, hx => by simp [ofMs] at hx
+  | τ :: tys, m :: ms, .cons x xs, hx => by
+    obtain ⟨hx₁, hx₂⟩ := ofMs_cons_inv h hx
+    obtain ⟨ms', hf, hv, hb⟩ := fieldVals_ok h hx₂
+    by_cases ha : isArray τ = true
+    · have hnr : (toM σ τ x).isRef = false := by
+        cases τ <;> simp [isArray] at ha
+        simp [toM, MVal.isRef]
+      exact ⟨toM σ τ x :: ms', by simp [fieldVals, ha, hx₁, hf], by simp [ofMs, ofM_toM, hv],
+        by simp [fieldsByVal, hnr, hb]⟩
+    · exact ⟨m :: ms', by simp [fieldVals, ha, hf], by simp [ofMs, hx₁, hv],
+        by simp [fieldsByVal, ha, hb]⟩
+
+omit [TypeNames N] [DecidableEq N] in
+/-- A field of array type of a structure held with its fields is not the cell of a variable -/
+theorem fieldsByVal_getElem : ∀ {tys : List (Ty N)} {ms : List MVal}, fieldsByVal tys ms = true →
+    ∀ (f : Nat) (τ : Ty N) (m : MVal), tys[f]? = some τ → ms[f]? = some m → isArray τ = true →
+    m.isRef = false
+  | [], _, _, f, _, _, hf, _, _ => by simp at hf
+  | _ :: _, [], _, f, _, _, _, hm, _ => by simp at hm
+  | τ₀ :: tys, m₀ :: ms, hb, 0, τ, m, hf, hm, ha => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hf hm
+    subst hf hm
+    simp only [fieldsByVal, Bool.and_eq_true, Bool.not_eq_true'] at hb
+    simpa [ha] using hb.1
+  | τ₀ :: tys, m₀ :: ms, hb, f + 1, τ, m, hf, hm, ha => by
+    simp only [List.getElem?_cons_succ] at hf hm
+    simp only [fieldsByVal, Bool.and_eq_true] at hb
+    exact fieldsByVal_getElem hb.2 f τ m hf hm ha
+
+omit [DecidableEq N] in
+/-- The fields of a structure, from arguments each rooted at its roots, are rooted at the
+roots of the structure: those of the fields whose type may refer to a cell, the arrays, which
+are copied, apart -/
+theorem fieldRoots_rooted (h : Heap) {ρ : Nat → Option Nat} : ∀ {fields : List (Ty N)}
+    {ms ms' : List MVal} {xs : Env N σ fields} {rss : List (List Nat)},
+    ofMs σ h fields ms = some xs → fieldVals σ h fields ms = some ms' → RootedL ρ rss ms →
+    ∀ ℓ ∈ MVal.locsL ms', ∃ r ∈ fieldRoots fields rss, ρ ℓ = some r
+  | [], [], _, _, _, _, hf, _, _, hℓ => by
+    simp only [fieldVals, Option.some.injEq] at hf
+    subst hf
+    simp [MVal.locsL] at hℓ
+  | [], _ :: _, _, _, _, hx, _, _, _, _ => by simp [ofMs] at hx
+  | _ :: _, [], _, _, _, hx, _, _, _, _ => by simp [ofMs] at hx
+  | τ :: fields, m :: ms, _, .cons x xs, [], _, _, hr, _, _ => by simp [RootedL] at hr
+  | τ :: fields, m :: ms, ms', .cons x xs, rs :: rss, hx, hf, hr, ℓ, hℓ => by
+    obtain ⟨hx₁, hx₂⟩ := ofMs_cons_inv h hx
+    simp only [fieldVals] at hf
+    obtain ⟨m', hm', hf⟩ := Option.bind_eq_some_iff.mp hf
+    obtain ⟨ms'', hms'', hf⟩ := Option.map_eq_some_iff.mp hf
+    subst hf
+    simp only [MVal.locsL, List.mem_append] at hℓ
+    simp only [fieldRoots, List.mem_append]
+    rcases hℓ with hℓ | hℓ
+    · by_cases ha : isArray τ = true
+      · -- an array, copied: it refers to no cell
+        simp only [ha, ite_true, hx₁, Option.map_some, Option.some.injEq] at hm'
+        subst hm'
+        rw [locs_toM] at hℓ
+        simp at hℓ
+      · simp only [ha, Bool.false_eq_true, ite_false, Option.some.injEq] at hm'
+        subst hm'
+        by_cases hv : viewShape τ
+        · obtain ⟨r, hr', hρ⟩ := hr.1 ℓ hℓ
+          exact ⟨r, Or.inl (by simpa [hv, ha] using hr'), hρ⟩
+        · rw [locs_of_flat h τ m x (by simpa using hv) hx₁] at hℓ
+          simp at hℓ
+    · obtain ⟨r, hr', hρ⟩ := fieldRoots_rooted h hx₂ hms'' hr.2 ℓ hℓ
+      exact ⟨r, Or.inr hr', hρ⟩
+
+/-- A structure built by its constructor from fields which read back, with their memory
+values: it reads back to the constructed value -/
+theorem ofM_struct_ctor (h : Heap) (T : TypeRef N) [el : ElimFn N T] (v : Nat) [ct : CtorFn N T v]
+    (targs : List (Ty N)) (cargs : List CArg) {fields : List (Ty N)}
+    (hf : Tys.denote σ fields = TypeNames.fieldTys T v (Ty.argEnv σ targs cargs))
+    (hsh : ctorShape T v targs cargs fields = true) {ms : List MVal} {xs : Env N σ fields}
+    (hxs : ofMs σ h fields ms = some xs) (hbv : fieldsByVal fields ms = true) :
+    ofM σ h (.adt T targs cargs) (.struct v (fun (ys : HList (Tys.denote σ fields)) =>
+        Fn.apply (ct.ctor (Ty.argEnv σ targs cargs)) (hf ▸ ys)) ms) =
+      some (Fn.apply (ct.ctor (Ty.argEnv σ targs cargs)) (hf ▸ xs.toHList)) := by
+  simp only [ctorShape, Bool.and_eq_true, decide_eq_true_eq] at hsh
+  obtain ⟨hv, hfields⟩ := hsh
+  have hfields := Tys.eq_of_beq hfields
+  subst hfields
+  simp only [ofM, hbv, ↓reduceIte, hxs, Option.bind_some]
+  exact structOf_of_canon hf hv (fun fs => Fn.apply (ct.ctor (Ty.argEnv σ targs cargs)) fs) xs.toHList
+    (Canon.ctor T v _ hv _)
+
+/-- The projection of a structure held with its fields: the memory value of the field reads
+back to the projection of the value -/
+theorem ofM_struct_proj (h : Heap) (T : TypeRef N) [el : ElimFn N T] (f : Nat) [pj : ProjFn N T f]
+    (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N)
+    (hp : (TypeNames.fieldTys T 0 (Ty.argEnv σ targs cargs)).getD f Unit = τ.denote σ)
+    (hsh : projShape T f targs cargs τ = true) {Δ : List Type} {β : Type} {v : Nat} {mk : HList Δ → β}
+    {ms : List MVal} {x : (Ty.adt T targs cargs).denote σ}
+    (hx : ofM σ h (.adt T targs cargs) (.struct v mk ms) = some x) :
+    ∃ m, ms[f]? = some m ∧ ofM σ h τ m = some (hp ▸ pj.proj (Ty.argEnv σ targs cargs) x) ∧
+      (isArray τ = true → m.locs = []) := by
+  simp only [ofM] at hx
+  split at hx
+  swap
+  · cases hx
+  rename_i hbv
+  cases hys : ofMs σ h (((TypeRef.variants T).getD v []).map (subst targs cargs)) ms with
+  | none => simp [hys] at hx
+  | some ys =>
+    simp only [hys, Option.bind_some] at hx
+    obtain ⟨hΔ, hv, hc⟩ := structOf_some hx
+    -- the structure has one variant, and the descriptor is the one of its field
+    unfold projShape at hsh
+    split at hsh
+    · rename_i Δ₀ hvar
+      split at hsh
+      · rename_i φ hφ
+        have hτ := Ty.eq_of_beq hsh
+        subst hτ
+        have h1 : (TypeRef.variants T).length = 1 := by rw [hvar]; rfl
+        have hv0 : v = 0 := by rw [h1] at hv; omega
+        subst hv0
+        have hty : (((TypeRef.variants T).getD 0 []).map (subst targs cargs))[f]? =
+            some (subst targs cargs φ) := by rw [hvar]; simp [hφ]
+        obtain ⟨m, y, hm, hy, he⟩ := ofMs_getElem h hys f (subst targs cargs φ) hty
+        refine ⟨m, hm, ?_, fun ha => locs_of_array h ha (fieldsByVal_getElem hbv f _ m hty hm ha) hy⟩
+        rw [hy, Canon.proj f h1 hc]
+        have key : ∀ {A B : Type} (e : A = B) (z : A), HEq z (e ▸ z) := by
+          intro A B e z; subst e; rfl
+        exact congrArg some (eq_of_heq (he.trans ((HList.getD_cast hΔ ys.toHList f).symm.trans (key hp _))))
+      · cases hsh
+    · cases hsh
 
 end
 
@@ -1408,21 +1848,96 @@ mutual
       cases OM.pure_ok ho
       obtain ⟨ms, h', ρ', he, hv, hr, hs, hh⟩ := evalMs_ok es hr' hinv hd
       exact EvalOK.val (τ := .array τ (.lit k hk)) _ (by simp [IExpr.evalM, he, hv, IExpr.denote]) hs hh
-    | _, .ctor _ _ (elim := _) (inst := inst) targs cargs fields hf args, ctx, held, n, r, ho, ρ, env,
-        me, h, hinv, hd => by
+    | _, .ctor (T := T) (v := v) (elim := el) (inst := inst) targs cargs fields hf args, ctx, held, n, r,
+        ho, ρ, env, me, h, hinv, hd => by
       simp only [ownExpr] at ho
       obtain ⟨r', hr', ho⟩ := OM.bind_ok ho
-      cases OM.pure_ok ho
-      obtain ⟨ms, h', ρ', he, hv, hr, hs, hh⟩ := evalMs_ok args hr' hinv hd
-      exact EvalOK.val (τ := .adt _ targs cargs) _ (by simp [IExpr.evalM, he, hv, IExpr.denote]) hs hh
-    | _, .proj _ _ (elim := _) (inst := inst) targs cargs τ hp e, ctx, held, n, r, ho, ρ, env, me, h,
-        hinv, hd => by
+      obtain ⟨ms₀, h', ρ', he, hv₀, hr, hs, hh⟩ := evalMs_ok args hr' hinv hd
+      -- the fields: the arrays are copied
+      obtain ⟨ms, hfv, hv, hbv⟩ := fieldVals_ok h' hv₀
+      have hroots := fieldRoots_rooted h' hv₀ hfv hr
+      by_cases hl : MVal.locsL ms = []
+      · -- no field refers to a cell: the structure is held by value
+        have hst : r.stored = r'.2.1 := by
+          split at ho
+          · cases OM.pure_ok ho; rfl
+          · split at ho
+            · cases ho
+            · cases OM.pure_ok ho; rfl
+        rw [hst]
+        exact ⟨.val (Fn.apply (inst.ctor (Ty.argEnv σ targs cargs)) (hf ▸ (args.denote env).toHList)), h', ρ',
+          by simp [IExpr.evalM, he, hfv, hl, hv], by
+          simp only [IExpr.denote]; exact ofM_val_self σ h' (.adt T targs cargs) _,
+          Rooted.of_locs_nil rfl, hs, hh⟩
+      · -- a field refers to a cell: the structure is held with its fields
+        split at ho
+        · rename_i hemp
+          exfalso
+          apply hl
+          cases hls : MVal.locsL ms with
+          | nil => rfl
+          | cons ℓ _ =>
+            obtain ⟨r₀, hr₀, -⟩ := hroots ℓ (by rw [hls]; simp)
+            rw [List.isEmpty_iff] at hemp
+            rw [hemp] at hr₀
+            simp at hr₀
+        · split at ho
+          · cases ho
+          · rename_i hsh
+            cases OM.pure_ok ho
+            refine ⟨.struct v (fun (xs : HList (Tys.denote σ fields)) =>
+              Fn.apply (inst.ctor (Ty.argEnv σ targs cargs)) (hf ▸ xs)) ms, h', ρ',
+              by simp [IExpr.evalM, he, hfv, hl], ?_, ?_, hs, hh⟩
+            · simp only [IExpr.denote]
+              exact ofM_struct_ctor h' T v targs cargs hf (by simpa using hsh) hv hbv
+            · intro ℓ hℓ
+              exact hroots ℓ (by simpa [MVal.locs] using hℓ)
+    | _, .proj (T := T) (f := f) (elim := el) (inst := inst) targs cargs τ hp e, ctx, held, n, r, ho, ρ,
+        env, me, h, hinv, hd => by
       simp only [ownExpr] at ho
       obtain ⟨ra, hra, ho⟩ := OM.bind_ok ho
-      cases OM.pure_ok ho
-      obtain ⟨m, h₁, ρ₁, hea, hva, _, hs₁, hh₁⟩ := evalM_ok e hra hinv hd
-      exact ⟨toM σ τ _, h₁, ρ₁, by simp [IExpr.evalM, hea, hva, IExpr.denote], ofM_toM σ h₁ τ _,
-        Rooted.of_locs_nil (locs_toM σ τ _), hs₁, hh₁⟩
+      obtain ⟨m, h₁, ρ₁, hea, hva, hrm, hs₁, hh₁⟩ := evalM_ok e hra hinv hd
+      cases hfs : m.fields? with
+      | none =>
+        -- a structure held by value: the projection of the model
+        have hst : r.stored = ra.stored := by
+          split at ho
+          · cases OM.pure_ok ho; rfl
+          · split at ho
+            · cases ho
+            · cases OM.pure_ok ho; rfl
+        rw [hst]
+        exact ⟨toM σ τ _, h₁, ρ₁, by simp [IExpr.evalM, hea, hfs, hva, IExpr.denote], ofM_toM σ h₁ τ _,
+          Rooted.of_locs_nil (locs_toM σ τ _), hs₁, hh₁⟩
+      | some vms =>
+        -- a structure held with its fields, one of which refers to a cell: its field
+        obtain ⟨v, ms⟩ := vms
+        obtain ⟨⟨Δ, β, mk, rfl⟩, hne⟩ := MVal.fields?_some hfs
+        have hlocs : (MVal.struct v mk ms).locs ≠ [] := by simpa [MVal.locs] using hne
+        split at ho
+        · rename_i hflat
+          exfalso
+          simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.not_eq_true'] at hflat
+          rcases hflat with hemp | hvs
+          · rw [hemp] at hrm
+            exact hlocs hrm.locs_nil
+          · exact hlocs (locs_of_flat h₁ _ _ _ hvs hva)
+        · split at ho
+          · cases ho
+          · rename_i hsh
+            cases OM.pure_ok ho
+            obtain ⟨mf, hmf, hof, harr⟩ :=
+              ofM_struct_proj h₁ T f targs cargs τ hp (by simpa using hsh) hva
+            refine ⟨mf, h₁, ρ₁, by simp [IExpr.evalM, hea, hfs, hmf], by simpa [IExpr.denote] using hof,
+              ?_, hs₁, hh₁⟩
+            split
+            · exact fun ℓ hℓ => hrm ℓ (by simpa [MVal.locs] using locs_getElem hmf ℓ hℓ)
+            · -- a field which is an array, or of a type which holds no view: no cell
+              rename_i hvt
+              apply Rooted.of_locs_nil
+              by_cases ha : isArray τ = true
+              · exact harr ha
+              · exact locs_of_flat h₁ τ mf _ (by simpa [ha] using hvt) hof
     | _, .global g targs cargs τ hg, ctx, held, n, r, ho, ρ, env, me, h, hinv, hd => by
       simp only [ownExpr] at ho
       cases OM.pure_ok ho
@@ -2299,28 +2814,32 @@ theorem cfM_ok {h : Heap} {α β : Ty N} {m : MVal} {x : (Ty.controlFlow α β).
     match x with
     | .cont a => ∃ m', cfM σ α β m = some (.inl m') ∧ ofM σ h α m' = some a ∧ ∀ ℓ ∈ m'.locs, ℓ ∈ m.locs
     | .done b => ∃ m', cfM σ α β m = some (.inr m') ∧ ofM σ h β m' = some b ∧ ∀ ℓ ∈ m'.locs, ℓ ∈ m.locs := by
-  cases m <;> simp only [ofM] at hx <;> try contradiction
-  case val γ y =>
+  cases m with
+  | val y =>
+    simp only [ofM] at hx
     have hy := hx
     cases x with
     | cont a =>
       exact ⟨toM σ α a, by simp [cfM, hy], ofM_toM σ h α a, by simp [locs_toM]⟩
     | done b =>
       exact ⟨toM σ β b, by simp [cfM, hy], ofM_toM σ h β b, by simp [locs_toM]⟩
-  case cont a =>
+  | cont a =>
+    simp only [ofM] at hx
     cases ha : ofM σ h α a with
     | none => simp [ha] at hx
     | some y =>
       simp only [ha, Option.map_some, Option.some.injEq] at hx
       subst hx
       exact ⟨a, rfl, ha, fun ℓ hℓ => by simpa [MVal.locs] using hℓ⟩
-  case done b =>
+  | done b =>
+    simp only [ofM] at hx
     cases hb : ofM σ h β b with
     | none => simp [hb] at hx
     | some y =>
       simp only [hb, Option.map_some, Option.some.injEq] at hx
       subst hx
       exact ⟨b, rfl, hb, fun ℓ hℓ => by simpa [MVal.locs] using hℓ⟩
+  | _ => simp [ofM] at hx
 
 theorem mem_all_contains {a b : List Nat} (h : a.all b.contains = true) : ∀ r ∈ a, r ∈ b := by
   intro r hr
@@ -2341,20 +2860,32 @@ theorem execM_ok_aux : ∀ k : Nat,
       ExecOK ρ h τ.value v r.roots r.stored (s.execM I me h)) ∧
     (∀ {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
       (brs : SBranches N F G σ Γ shape τ), sizeOf brs ≤ k →
-      ∀ {ctx : List VInfo} {n : Nat} {r : Res}, ownBranches oracle ctx n brs = .ok r →
+      ∀ {fr : List Nat} {ctx : List VInfo} {n : Nat} {r : Res}, ownBranches oracle fr ctx n brs = .ok r →
       ∀ (i : Nat) {ρ : Nat → Option Nat} {env : Env N σ Γ} {me : List MVal} {h : Heap}
         (v : τ.value.denote σ), Inv ρ h env ctx me → Dom ρ h →
       Alts.all (Alts.map (fun p : (Nat × List (Dyn N σ)) × Option (τ.value.denote σ) =>
           p.2 = some v → ∃ j, p.1.1 = i + j ∧ ∃ b h₁, bindDyns σ p.1.2 h = some (b, h₁) ∧
             ExecOK ρ h τ.value v r.roots r.stored (brs.execM I j (b ++ me) h₁))
-        (Alts.zip (tagAlts σ i shape) (brs.execU env))))
+        (Alts.zip (tagAlts σ i shape) (brs.execU env)))) ∧
+    -- the branch of a variant, on the fields of a structure held with them
+    (∀ {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
+      (brs : SBranches N F G σ Γ shape τ), sizeOf brs ≤ k →
+      ∀ {fr : List Nat} {ctx : List VInfo} {n : Nat} {r : Res}, ownBranches oracle fr ctx n brs = .ok r →
+      ∀ (j : Nat) (hj : j < shape.length) {ρ : Nat → Option Nat} {env : Env N σ Γ} {me : List MVal}
+        {h : Heap} {v : τ.value.denote σ} {ms : List MVal} {ys : Env N σ (shape.getD j [])},
+        ofMs σ h (shape.getD j []) ms = some ys → (∀ m ∈ ms, Rooted ρ fr m) →
+        Inv ρ h env ctx me → Dom ρ h →
+        Fn.apply (Alts.getV σ shape j hj (brs.execU env)) ys.toHList = some v →
+        ∃ b h₁, bindParams σ (shape.getD j []) ms h = some (b, h₁) ∧
+          ExecOK ρ h τ.value v r.roots r.stored (brs.execM I j (b ++ me) h₁))
   | 0 => by
-    refine ⟨?_, ?_⟩
+    refine ⟨?_, ?_, ?_⟩
     · intro Γ τ s hn; cases s <;> simp at hn
     · intro Γ shape τ brs hn; cases brs <;> simp at hn
+    · intro Γ shape τ brs hn; cases brs <;> simp at hn
   | k + 1 => by
-    obtain ⟨ihS, ihB⟩ := execM_ok_aux k
-    refine ⟨?_, ?_⟩
+    obtain ⟨ihS, ihB, ihA⟩ := execM_ok_aux k
+    refine ⟨?_, ?_, ?_⟩
     · intro Γ τ s hk ctx n r ho ρ env me h v hinv hd hu
       cases s
       case pure e =>
@@ -2507,23 +3038,77 @@ theorem execM_ok_aux : ∀ k : Nat,
         simp only [Stmt.switch.sizeOf_spec] at hk
         simp only [ownStmt] at ho
         obtain ⟨rs, hrs, ho⟩ := OM.bind_ok ho
-        obtain ⟨rb, hrb, ho⟩ := OM.bind_ok ho
-        cases OM.pure_ok ho
         simp only [Stmt.execU] at hu
-        obtain ⟨m, h₁, ρ₁, he, hv, _, hs₁, _⟩ := evalM_ok I oracle HC scrut hrs hinv hd
-        have hall := ihB brs (by omega) hrb 0 v (Inv.step hd hs₁ hinv) hs₁.dom
-        obtain ⟨j, hj, b, h₂, hb, m', h₃, ρ₃, hbr, hv', hr', hs₃⟩ :=
-          elim_rel_cast (inst.elim _) (inst.elim_map _) hsh
-            (fun (a : Nat × List (Dyn N σ)) (u : Option (τ.value.denote σ)) =>
-              u = some v → ∃ j, a.1 = 0 + j ∧ ∃ b h₂, bindDyns σ a.2 h₁ = some (b, h₂) ∧
-                ExecOK ρ₁ h₁ τ.value v rb.roots rb.stored (brs.execM I j (b ++ me) h₂))
-            (scrut.denote env) _ _ hall hu
-        refine ⟨m', h₃, ρ₃, ?_, hv', hr', hs₁.trans hs₃⟩
-        simp only [Stmt.execM, he, Option.bind_some, hv]
-        rw [hb]
-        simp only [Option.bind_some]
-        rw [hj, Nat.zero_add]
-        exact hbr
+        obtain ⟨m, h₁, ρ₁, he, hv, hroot, hs₁, _⟩ := evalM_ok I oracle HC scrut hrs hinv hd
+        -- a structure which is a value of the model: the eliminator gives its variant and fields
+        have flat : ∀ (fr : List Nat) (rb : Res),
+            ownBranches oracle fr (kill rs.stored ctx) rs.n brs = .ok rb → m.fields? = none →
+            ExecOK ρ h τ.value v rb.roots (rs.stored ++ rb.stored)
+              ((Stmt.switch T targs cargs shape hsh scrut brs).execM I me h) := by
+          intro fr rb hrb hfs
+          have hall := ihB brs (by omega) hrb 0 v (Inv.step hd hs₁ hinv) hs₁.dom
+          obtain ⟨j, hj, b, h₂, hb, m', h₃, ρ₃, hbr, hv', hr', hs₃⟩ :=
+            elim_rel_cast (inst.elim _) (inst.elim_map _) hsh
+              (fun (a : Nat × List (Dyn N σ)) (u : Option (τ.value.denote σ)) =>
+                u = some v → ∃ j, a.1 = 0 + j ∧ ∃ b h₂, bindDyns σ a.2 h₁ = some (b, h₂) ∧
+                  ExecOK ρ₁ h₁ τ.value v rb.roots rb.stored (brs.execM I j (b ++ me) h₂))
+              (scrut.denote env) _ _ hall hu
+          refine ⟨m', h₃, ρ₃, ?_, hv', hr', hs₁.trans hs₃⟩
+          simp only [Stmt.execM, he, Option.bind_some, hfs, hv]
+          rw [hb]
+          simp only [Option.bind_some]
+          rw [hj, Nat.zero_add]
+          exact hbr
+        split at ho
+        · -- no root, or a type which holds no view: the structure refers to no cell
+          rename_i hc
+          obtain ⟨rb, hrb, ho⟩ := OM.bind_ok ho
+          cases OM.pure_ok ho
+          refine flat [] rb hrb (MVal.fields?_of_locs_nil ?_)
+          simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.not_eq_true'] at hc
+          rcases hc with hc | hc
+          · rw [hc] at hroot
+            exact hroot.locs_nil
+          · exact locs_of_flat h₁ _ m _ hc hv
+        · split at ho
+          · cases ho
+          · rename_i hc hsw
+            obtain ⟨rb, hrb, ho⟩ := OM.bind_ok ho
+            cases OM.pure_ok ho
+            cases hfs : m.fields? with
+            | none => exact flat rs.roots rb hrb hfs
+            | some vms =>
+              -- a structure held with its fields: the branch of its variant, on its fields
+              obtain ⟨v₀, ms⟩ := vms
+              obtain ⟨⟨Δm, βm, mk, rfl⟩, -⟩ := MVal.fields?_some hfs
+              simp only [ofM] at hv
+              split at hv
+              swap
+              · cases hv
+              cases hys : ofMs σ h₁ (((TypeRef.variants T).getD v₀ []).map (subst targs cargs)) ms with
+              | none => simp [hys] at hv
+              | some ys =>
+                simp only [hys, Option.bind_some] at hv
+                obtain ⟨hΔ, hv₀, hcan⟩ := structOf_some hv
+                rw [hcan.elim] at hu
+                simp only [Bool.not_eq_true', Bool.not_eq_false] at hsw
+                obtain ⟨hk₀, hshape⟩ := switchShape_getD hsw v₀ hv₀
+                obtain ⟨ys', hys', hheq⟩ : ∃ ys' : Env N σ (shape.getD v₀ []),
+                    ofMs σ h₁ (shape.getD v₀ []) ms = some ys' ∧ HEq ys'.toHList ys.toHList := by
+                  rw [hshape]
+                  exact ⟨ys, hys, HEq.rfl⟩
+                have hu' : Fn.apply (Alts.getV σ shape v₀ hk₀ (brs.execU env)) ys'.toHList = some v := by
+                  rw [← hu]
+                  exact (getV_cast hsh _ _ (heq_eqRec_alts hsh _) v₀ hv₀ hk₀ _ _
+                    (hheq.trans (HList.cast_heq hΔ _).symm)).symm
+                obtain ⟨b, h₂, hb, m', h₃, ρ₃, hbr, hv', hr', hs₃⟩ := ihA brs (by omega) hrb v₀ hk₀ hys'
+                  (fun m' hm' ℓ hℓ => hroot ℓ (by
+                    simpa [MVal.locs] using MVal.mem_locsL.mpr ⟨m', hm', hℓ⟩))
+                  (Inv.step hd hs₁ hinv) hs₁.dom hu'
+                refine ⟨m', h₃, ρ₃, ?_, hv', hr', hs₁.trans hs₃⟩
+                simp only [Stmt.execM, he, Option.bind_some, hfs]
+                rw [hb]
+                exact hbr
       case loop α β Δ p init body =>
         simp only [Stmt.loop.sizeOf_spec] at hk
         simp only [ownStmt] at ho
@@ -2607,7 +3192,7 @@ theorem execM_ok_aux : ∀ k : Nat,
         obtain ⟨m', h₄, ρ₄, hk', hv', hr', hs₄⟩ := ihS k' (by omega) hrk hinv₃ hs₃.dom hu
         exact ⟨m', h₄, ρ₄, by simp [Stmt.execM, he, hbm, hb, hk'], hv', hr',
           (((hs.trans hs').trans hs₃).trans hs₄).mono (fun x hx => by simpa using hx)⟩
-    · intro Γ shape τ brs hk ctx n r ho i ρ env me h v hinv hd
+    · intro Γ shape τ brs hk fr ctx n r ho i ρ env me h v hinv hd
       cases brs
       case nil => trivial
       case cons Δ shape b bs =>
@@ -2620,7 +3205,7 @@ theorem execM_ok_aux : ∀ k : Nat,
           Fn.map_curry, Fn.all_curry]
         refine ⟨fun fields hu => ?_, ?_⟩
         · -- the branch of this variant, on its fields
-          obtain ⟨es, h₁, ρ₁, hbd, hs₁, hinvf⟩ := bindDyns_ok Δ fields hd n
+          obtain ⟨es, h₁, ρ₁, hbd, hs₁, hinvf⟩ := bindDyns_ok fr Δ fields hd n
           have hinv₁ := Inv.append hinvf (by
             have := Inv.step hd hs₁ hinv
             rwa [kill_nil] at this)
@@ -2631,6 +3216,42 @@ theorem execM_ok_aux : ∀ k : Nat,
         · refine Alts.all_map_mono (fun p hp hu => ?_) _ _ (ihB bs (by omega) hrs (i + 1) v hinv hd)
           obtain ⟨j, hj, b', h₁, hbd, m, h₂, ρ₂, hex, hv, hr, hs⟩ := hp hu
           exact ⟨j + 1, by omega, b', h₁, hbd, m, h₂, ρ₂, by simpa [SBranches.execM] using hex, hv,
+            hr.mono (fun x hx => List.mem_append_right _ hx),
+            hs.mono (fun x hx => List.mem_append_right _ hx)⟩
+    · intro Γ shape τ brs hk fr ctx n r ho j hj ρ env me h v ms
+      cases brs
+      case nil => simp at hj
+      case cons Δ shape b bs =>
+        simp only [SBranches.cons.sizeOf_spec] at hk
+        simp only [ownBranches] at ho
+        obtain ⟨rb, hrb, ho⟩ := OM.bind_ok ho
+        obtain ⟨rs, hrs, ho⟩ := OM.bind_ok ho
+        cases OM.pure_ok ho
+        cases j with
+        | zero =>
+          intro (ys : Env N σ Δ) hys hroot hinv hd hu
+          simp only [SBranches.execU, Alts.getV] at hu
+          -- the branch of this variant, on the fields
+          have hu' : b.execU (ys.append env) = some v := by
+            have e : Fn.apply (HList.curry (Tys.denote σ Δ) (fun fields =>
+                  b.execU ((Env.ofHList Δ fields).append env))) (Env.toHList (Γ := Δ) ys) =
+                b.execU ((Env.ofHList Δ (Env.toHList (Γ := Δ) ys)).append env) := apply_curry _ _ _
+            rw [Env.ofHList_toHList] at e
+            exact e.symm.trans hu
+          obtain ⟨es, h₁, ρ₁, hbd, hs₁, hinvf⟩ := bindFields_ok fr Δ n hd hys hroot
+          have hinv₁ := Inv.append hinvf (by
+            have := Inv.step hd hs₁ hinv
+            rwa [kill_nil] at this)
+          obtain ⟨m, h₂, ρ₂, hex, hv, hr, hs₂⟩ := ihS b (by omega) hrb hinv₁ hs₁.dom hu'
+          exact ⟨es, h₁, hbd, m, h₂, ρ₂, by simpa [SBranches.execM] using hex, hv,
+            hr.mono (fun x hx => List.mem_append_left _ hx),
+            (hs₁.trans hs₂).mono (fun x hx => by simpa using Or.inl (by simpa using hx))⟩
+        | succ j =>
+          intro ys hys hroot hinv hd hu
+          simp only [SBranches.execU, Alts.getV] at hu
+          obtain ⟨b', h₁, hbd, m, h₂, ρ₂, hex, hv, hr, hs⟩ :=
+            ihA bs (by omega) hrs j (Nat.lt_of_succ_lt_succ hj) hys hroot hinv hd hu
+          exact ⟨b', h₁, hbd, m, h₂, ρ₂, by simpa [SBranches.execM] using hex, hv,
             hr.mono (fun x hx => List.mem_append_right _ hx),
             hs.mono (fun x hx => List.mem_append_right _ hx)⟩
 
@@ -2703,21 +3324,11 @@ theorem paramOwn_of_disjoint : ∀ {Γ : List (Ty N)} {ms : List MVal} (j : Nat)
     have : j + 1 + i = j + (i + 1) := by omega
     rw [this]
 
-omit [TypeNames N] [DecidableEq N] in
+omit [DecidableEq N] in
 theorem paramInfos_cons (τ : Ty N) (Γ : List (Ty N)) (j : Nat) :
     paramInfos (τ :: Γ) j = (bindVarO τ [j] j).1 :: paramInfos Γ (j + 1) := by
   simp only [paramInfos, bindVarO]
   by_cases ha : isArray τ <;> simp [ha]
-
-omit [DecidableEq N] in
-theorem ofMs_congr {h h' : Heap} : ∀ (tys : List (Ty N)) (ms : List MVal),
-    (∀ m ∈ ms, ∀ ℓ ∈ m.locs, h'.cell ℓ = h.cell ℓ) → ofMs σ h' tys ms = ofMs σ h tys ms
-  | [], [], _ => rfl
-  | [], _ :: _, _ => rfl
-  | _ :: _, [], _ => rfl
-  | τ :: tys, m :: ms, hc => by
-    simp only [ofMs]
-    rw [ofM_congr σ τ m (hc m (by simp)), ofMs_congr tys ms (fun m' hm' => hc m' (by simp [hm']))]
 
 omit [DecidableEq N] in
 /-- The parameters of a function, bound to the memory values of its arguments -/
@@ -2737,8 +3348,9 @@ theorem bindParams_ok : ∀ (Γ : List (Ty N)) {ms : List MVal} {env : Env N σ 
     have hd₁ := hs₁.dom
     -- the other arguments are values of the heap before the binding
     have hrest' : ofMs σ h₁ Γ ms = some env := by
-      rw [ofMs_congr Γ ms (fun m' hm' ℓ hℓ =>
-        hs₁.frame ℓ (halloc m' (by simp [hm']) ℓ hℓ) (fun r hr => by simp at hr)), hrest]
+      rw [ofMs_congr σ Γ ms (fun ℓ hℓ => by
+        obtain ⟨m', hm', hℓ'⟩ := MVal.mem_locsL.mp hℓ
+        exact hs₁.frame ℓ (halloc m' (by simp [hm']) ℓ hℓ') (fun r hr => by simp at hr)), hrest]
     obtain ⟨es, h₂, ρ₂, hb₂, hs₂, hinv₂⟩ := bindParams_ok Γ (j + 1) hd₁ hrest'
       (fun m' hm' ℓ hℓ => Nat.lt_of_lt_of_le (halloc m' (by simp [hm']) ℓ hℓ) hs₁.len)
       (fun i τ' m' hΓ hmi ha ℓ hℓ => by

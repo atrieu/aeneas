@@ -25,8 +25,9 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   repository, `l/dalek-S3.l` and `c/dalek-S3.c` those with the Lean models of the scalar
   operations of `subtle`, `l/dalek-S6.l` and `c/dalek-S6.c` those with all its models,
   `c/dalek-M4.c` the C of the printer on the memory semantics (phase M.4: the proved
-  ownership discipline, the calls of an expression as statements), kept to compare later
-  runs with.
+  ownership discipline, the calls of an expression as statements), `c/dalek-M5.c` the one
+  with the structures which hold a view (phase M.5: the 28 instances of
+  `VartimePrecomputedStraus`), kept to compare later runs with.
 - `MemOwnDalek.lean` (`#mem_own`): the proved ownership discipline of the memory semantics
   (`Mem.ownFn`, which the C printer runs since phase M.4) against the former one of the
   printer (`Own.check`, phase M.0) on the generic bodies, with the summaries of the functions

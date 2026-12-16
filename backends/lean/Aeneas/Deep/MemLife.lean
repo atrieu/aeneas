@@ -22,7 +22,9 @@ when it may be a view of a local declared in a block of depth `d` (the body of t
 has depth `0`, a branch or a loop body one more than its statement), the deepest one. A value
 which leaves a block of depth `d` must have a level of `d` at most. Only the values whose type
 may hold a view have a level (`viewShape`, as in the ownership discipline), and the value of
-a call to the crate has the levels of the arguments its summary says it may refer to. -/
+a call to the crate has the levels of the arguments its summary says it may refer to. A
+structure has the deepest level of its fields, and its fields have its level (phase M.5: a
+structure is held with its fields when one of them refers to a cell). -/
 
 namespace Aeneas.Deep.Mem
 
@@ -46,7 +48,7 @@ def argLevels (sel : Nat → Bool) : Nat → List Nat → Nat
   | i, l :: ls => max (if sel i then l else 0) (argLevels sel (i + 1) ls)
 
 section
-variable {N : Type}
+variable {N : Type} [TypeNames N]
 
 /-- The variable of type `α` bound, at depth `d`, to a value of level `l` -/
 def bindVarL (α : Ty N) (l d : Nat) : LInfo :=
@@ -63,9 +65,10 @@ mutual
     | _, _, .cons p ps, l, d => bindPatL p l d ++ bindPatsL ps l d
 end
 
-/-- The variables bound to the fields of a variant (values of the model: only the arrays are
-locals) -/
-def bindFieldsL (Δ : List (Ty N)) (d : Nat) : List LInfo := Δ.map fun τ => bindVarL τ 0 d
+/-- The variables bound, at depth `d`, to the fields of a variant of a structure of level `l`:
+a field which may hold a view has the level of the structure (it is held with its fields,
+phase M.5), and an array is a local -/
+def bindFieldsL (Δ : List (Ty N)) (l d : Nat) : List LInfo := Δ.map fun τ => bindVarL τ l d
 
 /-- The parameters of a function: an array is a local of the function, a view is a view of
 cells of the caller -/
@@ -135,7 +138,10 @@ mutual
     | _, ctx, d, .array _ _ _ es => do pure ((← lifeExprs ctx d es).foldl max 0)
     | _, ctx, d, .ctor _ _ (elim := _) (inst := _) _ _ _ _ args => do
       pure ((← lifeExprs ctx d args).foldl max 0)
-    | _, ctx, d, .proj _ _ (elim := _) (inst := _) _ _ _ _ e => lifeExpr ctx d e
+    -- a field which may hold a view has the level of the structure
+    | _, ctx, d, .proj _ _ (elim := _) (inst := _) _ _ τ _ e => do
+      let l ← lifeExpr ctx d e
+      pure (if viewShape τ && !isArray τ then l else 0)
     | _, _, _, .global .. => some 0
     | _, ctx, d, .call f _ _ _ output _ _ args => do
       let ls ← lifeExprs ctx d args
@@ -193,8 +199,8 @@ mutual
       let le ← (lifeStmt ctx (d + 1) e).bind (leave (d + 1))
       pure (max lt le)
     | _, _, ctx, d, .switch _ (inst := _) _ _ _ _ scrut brs => do
-      let _ ← lifeExpr oracle ctx d scrut
-      lifeBranches ctx (d + 1) brs
+      let l ← lifeExpr oracle ctx d scrut
+      lifeBranches ctx l (d + 1) brs
     -- the body is a block, run on a state of the level of the initial state, then on one of
     -- the level of the states it gives: it must give no deeper one
     | _, _, ctx, d, .loop p init body => do
@@ -214,15 +220,15 @@ mutual
         | .array => 0
       lifeStmt (bindPatL p l d ++ ctx) d k
 
-  /-- The deepest level of the values of the branches of a `switch`, each a block of depth
-  `d` -/
+  /-- The deepest level of the values of the branches of a `switch` on a structure of level
+  `l`, each a block of depth `d` -/
   def lifeBranches : {Γ : List (Ty N)} → {shape : List (List (Ty N))} → {τ : Ty N} →
-      List LInfo → Nat → SBranches N F G σ Γ shape τ → Option Nat
-    | _, _, _, _, _, .nil => some 0
-    | _, _, _, ctx, d, .cons (Δ := Δ) b bs => do
-      let l ← (lifeStmt (bindFieldsL Δ d ++ ctx) d b).bind (leave d)
-      let ls ← lifeBranches ctx d bs
-      pure (max l ls)
+      List LInfo → Nat → Nat → SBranches N F G σ Γ shape τ → Option Nat
+    | _, _, _, _, _, _, .nil => some 0
+    | _, _, _, ctx, l, d, .cons (Δ := Δ) b bs => do
+      let lb ← (lifeStmt (bindFieldsL Δ l d ++ ctx) d b).bind (leave d)
+      let ls ← lifeBranches ctx l d bs
+      pure (max lb ls)
 end
 
 /-- No view of a local of the function outlives it, the function included: the value of the

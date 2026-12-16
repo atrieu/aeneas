@@ -339,6 +339,10 @@ M.1 to M.4 were done on 2026-12-14, with a smaller design than the one above (me
 flat by default, read-back as a function): see the log, "M.1 to M.3 The memory semantics of
 the views and its simulation" and "M.4 The printer on the memory semantics".
 
+M.5 was started on 2026-12-15 with the structures and the enumerations which hold a view (the
+log, "M.5 The structures which hold a view"); the containers of containers and the type
+parameters of the functions are left.
+
 ### Risks
 
 - **The frame condition** is where simulation proofs of this kind spend their time: every
@@ -3618,3 +3622,119 @@ store in place, the summaries, the runs on the arena, `mul_limbs_l`), and the ch
 `Modinv/ExampleL.lean` is folded into it (two files could not both run `#deep_l_theorem
 modinv` under one root: it defines `lDefs`, `lSumm`, `lProg` in the namespace of the crate);
 `Example.lean` keeps the way to the IR and to C. `tests/lean` builds.
+
+### M.5 The structures which hold a view (2026-12-15)
+
+The model held a structure by value: a view in a field was a snapshot there and a pointer in
+the C, and the printer refused the type (on dalek, the 28 instances of
+`VartimePrecomputedStraus`, a structure holding a vector). A structure or an enumeration now
+holds the views of its fields: in the memory values, in the semantics, in the discipline and
+in the theorem, and the printer renders these types. This is one part of M.5 of three: the
+elements of a container and the values at the type of a type parameter of a function are
+still held by value (below).
+
+**The memory value.** `MVal.struct v mk ms`: the variant, the memory values of the fields,
+and the constructor of the variant as a function of the values of the fields (`mk : HList Δ
+→ β`, at any types: a ghost, which only the read-back looks at; the C holds the tag and the
+fields). The model stays flat by default: a structure none of whose fields refers to a cell
+is `val x` as before, so the structures of scalars, which are most of them, are untouched
+(`MVal.fields?` gives the fields of a `struct` only when one refers to a cell). A field of
+array type is held by value (`fieldsByVal`: it is not the cell of a variable, `ref`, which is
+an entry of an environment only), as the C `struct` holds the array.
+
+**The read-back.** `ofM` at `.adt T targs cargs` on `struct v mk ms` reads the fields at the
+types of the fields of the variant `v` of `T`, at the arguments of the type (`subst targs
+cargs`), and gives `mk` of their values (`structOf`) provided the types agree (a classical
+test, as `castTo`) and the value *is* the variant `v` with these fields: `Canon`, the notion
+of the compiler to L (every elimination of the value applies the alternative of `v` to the
+fields), restated in `Mem.lean` on the eliminator of the table (`TypeRef.elim?`). No new law
+on the instances: a constructed value is canonical by `CtorFn.elim_ctor`, and the projections
+and the eliminations of a canonical value are its fields by `ProjFn.proj_elim` and
+`ElimFn.elim_canon`. The fields of a variant are not subterms of the type, so the read-back
+is no longer a structural recursion on the type: it is a well-founded recursion on the memory
+value, then on the type (`ofMs`, the read-back of a list, joins the mutual block). Its
+equations unfold as before, on a memory value headed by a constructor.
+
+**The semantics** (`MemExec.lean`). `ctor`: the arguments of array type are copied
+(`fieldVals`); the constructed value by value when no field then refers to a cell, a `struct`
+of the memory values of the fields otherwise. `proj` of a `struct`: the memory value of the
+field. `switch` on a `struct`: the branch of its variant,
+its fields bound to their memory values (`bindParams`, the binding of the parameters of a
+function: a field of array type is copied into a local of the branch); on a value of the
+model, the eliminator as before.
+
+**The discipline** (`MemOwn.lean`). `viewShape` descends into the ADTs: the fields of the
+variants at the arguments of the type, those of array type apart, with fuel (64) against the
+recursive types, beyond which a type is taken to hold a view. A structure has the roots of
+the fields which may hold one (`fieldRoots`); a projection and the fields a `switch` binds
+have the roots of the structure when their type may hold a view, and none otherwise. The IR only knows that the *denotations* of the descriptors it carries agree with
+the type (`hf`, `hp`, `hs`); the read-back is at the descriptors of the variants. So where
+the structure has roots, the fields of the constructor, the type of the projection and the
+shape of the `switch` are checked to be those of the variants at the arguments of the type
+(`ctorShape`, `projShape`, `switchShape`; the compiler to L checks the shape of a `switch`
+the same way, `checkShape`).
+A structure without roots refers to no cell, is a value of the model, and nothing is checked.
+
+**The proof** (`MemCorrect.lean`). `locs_of_flat` by induction on the fuel (`locs_of_flatS`
+for the fields: an array held by value refers to no cell). `evalM_ok`: the constructor by
+`fieldVals_ok`, `ofM_struct_ctor` (the constructed value is canonical) and
+`fieldRoots_rooted`, the projection by `ofM_struct_proj`. `execM_ok_aux` has a third part, the branch of a variant
+on the fields of a structure held with them (`bindFields_ok`), next to the part on the
+alternatives of the eliminator, which is now for any roots of the fields (the fields of a
+value of the model refer to no cell). The `switch`: on a `struct`, `Canon.elim` turns the
+eliminator of the unchecked semantics into the alternative of the variant, which `getV_cast`
+carries across the cast of the shape (the lemmas of `CompileLStmt.lean` on the alternatives,
+restated upstream). The statements of `execM_of_execU` and `fnM_ok` have not changed. No
+`sorry`; `propext`, `Classical.choice`, `Quot.sound`.
+
+**The lifetimes** (`MemLife.lean`, not proved). A structure had the deepest level of its
+fields already; the fields a `switch` binds now have the level of the scrutinee (they were
+values of the model, at level 0), and a projection the level of the structure when its type
+may hold a view.
+
+**The printer.** `needType` no longer refuses a structure with a field holding a view: the C
+`struct` holds the pointer where `struct` holds the view, a copy of one copies the pointer,
+and a field of array type is copied by the assignment as it is by `bindParams`. Nothing else
+changes in the C. The elements of the containers, the type arguments of the functions and the
+globals are checked as before (`noViewIn`; an array of structures holding a slice is
+refused).
+
+**The arrays in the structures.** The first version let `viewShape` say of a structure what it
+says of a tuple: that it may refer to a cell when a component is an array (a memory value of
+array type may be `ref`, the cell of a variable). On dalek that gave a root to every point and
+field element, parameters included: 1,146 instances printed for 1,313 (107 more
+`useAfterStore`, 88 more `aliasedArgs`: `a.mul(a)`). The values of the expressions are never
+`ref` (a variable of array type is read by copy), but the proof does not carry that, and
+does not need to: the constructor copies its arguments of array type, the read-back of a
+`struct` asks for it, and an array field then counts for nothing in `viewShape` and in
+`fieldRoots`. A structure of arrays and scalars has no root, as before M.5; a tuple is as it
+was.
+
+**Tests.** `Tests/Mem.lean`: a structure and an option holding a slice, built, projected,
+matched and stored through (`pair_view_set`, `opt_view_set`: they store into the argument and
+their value refers to it); the structure read after a store into the cell of its field,
+refused (`pair_view_keep`), and its scalar field too (`pair_view_scalar`: a structure has one
+set of roots); a structure holding a view of a local, refused by `lifeFn` (`pair_local`);
+`viewShape` on structures of slices, of arrays, of both; the types the printer renders (a
+structure of a slice, not an array of them). `pair_view_set` and `opt_view_set` are in the
+differential test of the C (the store through the field is into the buffer of the caller):
+40 checks, and the 9 of `loops`, pass. `Aeneas` and `tests/lean` build.
+
+**On curve25519-dalek** (run M5b; `c/dalek-M5.c`). 1,341 of the 1,616 instances print (1,313
+before), to 23,979 lines which `cc -Wall` compiles without a warning: the 28 instances of
+`VartimePrecomputedStraus` (a structure holding a vector of arrays of points, and the
+enumeration of the back ends around it, which a `switch` takes apart), and no other change:
+the discipline refuses the same 55 instances, accepts the same 1,378 of the 1,433 generic
+bodies (`memown.txt` is unchanged), and `lifeFn` refuses none. The L program is the same file.
+
+**Left.**
+- *M.5b, containers of containers*: a slice of slices, a vector of structures holding a
+  vector. The cells hold values of the model; a cell of memory values needs the read-back to
+  recurse through the heap (by fuel, or on a shape), and the frame conditions per cell.
+- *M.5c, the type parameters of the functions*: a value at the type of a type parameter is
+  held by value, so an instance at a type holding a view is refused; `fnM_ok` is on the
+  generic body, whose instances differ by flat type arguments only.
+- *Roots by field*: a structure has one set of roots, so a store through one field kills the
+  structure (`{ self with v := v.push(x) }` reads `self` after the store and is refused),
+  as a loop state holding two views is.
+- As after M.4: the crate level (`CallOK` across the crate), the lifetimes in the model.

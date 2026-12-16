@@ -3,22 +3,33 @@ public import Aeneas.Deep.Mem
 public import Aeneas.Deep.MemExec
 @[expose] public section
 
-/-! # The ownership discipline of the memory semantics (phase M.3)
+/-! # The ownership discipline of the memory semantics (phases M.3 and M.5)
 
 The memory semantics (`Stmt.execM`) stores in place through the views. It computes what the
 functional semantics (`Stmt.execU`) computes only if no value which refers to a stored cell is
 read after the store: this file is the check, `ownStmt`, a total and pure function on the IR
 (the discipline of phase M.0, `Aeneas/Deep/Own.lean`, is a `partial` function the printer
-runs; this one is the one `Aeneas/Deep/MemCorrect.lean` proves sufficient).
+ran before phase M.4; this one is the one `Aeneas/Deep/MemCorrect.lean` proves sufficient,
+and the one the printer runs).
 
 **Roots.** Every value gets a list of *roots*, names for the cells it may refer to: a
 parameter which may hold a view has its own root; a variable of array type has the root of
 its cell; an allocation (a temporary an array is viewed through, an empty vector, the result
 of a call) a fresh one; a value built from others the roots of what it is built from. Only the
 variables whose type may hold a view keep roots (`viewShape`: slices, vectors, slice
-iterators, the closures to a slice or a vector, which may be the setter of a borrow, and the
-tuples and `ControlFlow`s of those; everything else is held by value in the memory model, a
-structure as a type variable).
+iterators, the closures to a slice or a vector, which may be the setter of a borrow, the
+tuples and `ControlFlow`s of those, and the structures and enumerations with a field of
+those, at the arguments of the type; everything else is held by value in the memory model, a
+type variable too).
+
+**Structures** (phase M.5). A structure has the roots of its fields which may hold a view; a
+projection and the fields a `switch` binds have the roots of the structure, when their type
+may hold a view. A field of array type is held by value: a structure of arrays and scalars
+has no root, as before. The memory
+semantics holds such a structure with its fields, read at the types of the fields of its
+variant: where the structure has roots, the descriptors of the constructor, of the
+projection and of the branches of the `switch` are checked to be those of the variants at the
+arguments of the type (`ctorShape`, `projShape`, `switchShape`).
 
 **Stores.** A store (`sliceUpdate`, `vecPush`, the application of the backward function of a
 borrow on a slice or a vector, a call to a function which stores into an argument) *kills*
@@ -74,27 +85,31 @@ def kill (S : List Nat) (ctx : List VInfo) : List VInfo :=
   ctx.map fun i => if inter i.roots S then { i with killed := true } else i
 
 section
-variable {N : Type}
+variable {N : Type} [TypeNames N]
 
-mutual
-  /-- May a memory value of this type refer to a cell? A closure only as the setter of a
-  borrow of a slice or of a vector: any other one is held by value (the function writing back
-  an array borrowed as a slice, for one). -/
-  def viewShape : Ty N → Bool
-    | .slice _ | .array _ _ => true
-    | .arrow _ β => β.isSlice || β.isVec
-    | .adt T _ _ => T.isVec || T.isSliceIter
-    | .tuple tys => viewShapes tys
-    | .controlFlow a b => viewShape a || viewShape b
-    | _ => false
-  def viewShapes : List (Ty N) → Bool
-    | [] => false
-    | τ :: tys => viewShape τ || viewShapes tys
-end
+/-- May a memory value of this type refer to a cell? An array as the cell of a variable. A
+closure only as the setter of a borrow of a slice or of a vector: any other one is held by
+value (the function writing back an array borrowed as a slice, for one). A structure when one
+of its fields, at the arguments of the type, may (phase M.5), a field of array type apart:
+a structure holds it by value. `fuel` bounds the nesting of the structures and of the tuples:
+a type deeper than that is taken to. -/
+def viewShapeF : Nat → Ty N → Bool
+  | _, .slice _ => true
+  | _, .array _ _ => true
+  | _, .arrow _ β => β.isSlice || β.isVec
+  | 0, .adt _ _ _ => true
+  | 0, .tuple _ => true
+  | 0, .controlFlow _ _ => true
+  | f + 1, .adt T targs cargs =>
+    T.isVec || T.isSliceIter ||
+      (TypeRef.variants T).any fun Δ => Δ.any fun φ =>
+        !isArray (subst targs cargs φ) && viewShapeF f (subst targs cargs φ)
+  | f + 1, .tuple tys => tys.any (viewShapeF f)
+  | f + 1, .controlFlow a b => viewShapeF f a || viewShapeF f b
+  | _, _ => false
 
-def isArray : Ty N → Bool
-  | .array _ _ => true
-  | _ => false
+/-- May a memory value of this type refer to a cell? -/
+def viewShape (τ : Ty N) : Bool := viewShapeF 64 τ
 
 /-- The information on a variable of type `α` bound to a value of roots `rs`: a variable of
 array type is a new cell, of root `n` -/
@@ -115,11 +130,13 @@ mutual
       ((bindPatO p rs n).1 ++ (bindPatsO ps rs (bindPatO p rs n).2).1, (bindPatsO ps rs (bindPatO p rs n).2).2)
 end
 
-/-- The variables bound to the fields of a variant (values of the model: only the arrays,
-which are cells, have a root) -/
-def bindFieldsO : List (Ty N) → Nat → List VInfo × Nat
-  | [], n => ([], n)
-  | τ :: Δ, n => ((bindVarO τ [] n).1 :: (bindFieldsO Δ (bindVarO τ [] n).2).1, (bindFieldsO Δ (bindVarO τ [] n).2).2)
+/-- The variables bound to the fields of a variant of a structure of roots `rs` (`[]` for a
+structure held by value, whose fields are values of the model: only the arrays, which are
+cells, have a root then) -/
+def bindFieldsO : List (Ty N) → List Nat → Nat → List VInfo × Nat
+  | [], _, n => ([], n)
+  | τ :: Δ, rs, n =>
+    ((bindVarO τ rs n).1 :: (bindFieldsO Δ rs (bindVarO τ rs n).2).1, (bindFieldsO Δ rs (bindVarO τ rs n).2).2)
 
 /-! ## The shapes of the primitives on views -/
 
@@ -192,6 +209,35 @@ def borrowShape (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg) (inputs
 /-- The type of a closure which may be the setter of a slice or of a vector: it takes the
 element of its result -/
 def setterShape (α β : Ty N) : Bool := isSliceOf α β || isVecOf α β
+
+/-- The roots of a structure, from those of its fields: of the fields whose type may refer to
+a cell (not an array: it is copied into the structure) -/
+def fieldRoots : List (Ty N) → List (List Nat) → List Nat
+  | τ :: tys, rs :: rss => (if viewShape τ && !isArray τ then rs else []) ++ fieldRoots tys rss
+  | _, _ => []
+
+/-- The descriptors of the fields of a constructor are those of its variant, at the arguments
+of the type -/
+def ctorShape (T : TypeRef N) (v : Nat) (targs : List (Ty N)) (cargs : List CArg) (fields : List (Ty N)) :
+    Bool :=
+  decide (v < (TypeRef.variants T).length) &&
+    Tys.beq fields (((TypeRef.variants T).getD v []).map (subst targs cargs))
+
+/-- The descriptor of a projection is the one of the field of the structure (one variant), at
+the arguments of the type -/
+def projShape (T : TypeRef N) (f : Nat) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N) : Bool :=
+  match TypeRef.variants T with
+  | [Δ] =>
+    match Δ[f]? with
+    | some φ => Ty.beq τ (subst targs cargs φ)
+    | none => false
+  | _ => false
+
+/-- The descriptors of the fields of the branches of a `switch` are those of the variants, at
+the arguments of the type -/
+def switchShape (T : TypeRef N) (targs : List (Ty N)) (cargs : List CArg) : List (List (Ty N)) → Bool
+  | shape => shape.length == (TypeRef.variants T).length &&
+    (List.zipWith (fun Δ Δφ => Tys.beq Δ (Δφ.map (subst targs cargs))) shape (TypeRef.variants T)).all id
 
 end
 
@@ -337,12 +383,18 @@ mutual
     | _, ctx, held, n, .array _ _ _ es => do
       let r ← ownExprs ctx held n es
       pure ⟨[], r.2.1, r.2.2⟩
-    | _, ctx, held, n, .ctor _ _ (elim := _) (inst := _) _ _ _ _ args => do
+    -- a structure has the roots of its fields; when it has some, it is held with its fields
+    | _, ctx, held, n, .ctor (T := T) (v := v) (elim := _) (inst := _) targs cargs fields _ args => do
       let r ← ownExprs ctx held n args
-      pure ⟨[], r.2.1, r.2.2⟩
-    | _, ctx, held, n, .proj _ _ (elim := _) (inst := _) _ _ _ _ e => do
+      if (fieldRoots fields r.1).isEmpty then pure ⟨[], r.2.1, r.2.2⟩
+      else if !ctorShape T v targs cargs fields then throw (.shape "ctor")
+      else pure ⟨fieldRoots fields r.1, r.2.1, r.2.2⟩
+    -- a field of a structure held with its fields has the roots of the structure
+    | _, ctx, held, n, .proj (T := T) (f := f) (elim := _) (inst := _) targs cargs τ _ e => do
       let r ← ownExpr ctx held n e
-      pure ⟨[], r.stored, r.n⟩
+      if r.roots.isEmpty || !viewShape (.adt T targs cargs) then pure ⟨[], r.stored, r.n⟩
+      else if !projShape T f targs cargs τ then throw (.shape "proj")
+      else pure ⟨if viewShape τ && !isArray τ then r.roots else [], r.stored, r.n⟩
     | _, _, _, n, .global .. => pure ⟨[], [], n⟩
     | _, ctx, held, n, .call f targs cargs _ output _ _ args => do
       if output.isResult then throw (.shape "a pure call of a Result type")
@@ -453,10 +505,16 @@ mutual
       let rt ← ownStmt (kill rc.stored ctx) rc.n t
       let re ← ownStmt (kill rc.stored ctx) rt.n e
       pure ⟨rt.roots ++ re.roots, rc.stored ++ (rt.stored ++ re.stored), re.n⟩
-    | _, _, ctx, n, .switch _ (inst := _) _ _ _ _ scrut brs => do
+    -- the fields of a structure held with its fields have its roots
+    | _, _, ctx, n, .switch (T := T) (inst := _) targs cargs shape _ scrut brs => do
       let rs ← ownExpr oracle ctx [] n scrut
-      let rb ← ownBranches (kill rs.stored ctx) rs.n brs
-      pure ⟨rb.roots, rs.stored ++ rb.stored, rb.n⟩
+      if rs.roots.isEmpty || !viewShape (.adt T targs cargs) then do
+        let rb ← ownBranches [] (kill rs.stored ctx) rs.n brs
+        pure ⟨rb.roots, rs.stored ++ rb.stored, rb.n⟩
+      else if !switchShape T targs cargs shape then throw (.shape "switch")
+      else do
+        let rb ← ownBranches rs.roots (kill rs.stored ctx) rs.n brs
+        pure ⟨rb.roots, rs.stored ++ rb.stored, rb.n⟩
     | _, _, ctx, n, .loop p init body => do
       let r0 ← ownExpr oracle ctx [] n init
       let ctx0 := kill r0.stored ctx
@@ -476,14 +534,15 @@ mutual
       let rk ← ownStmt (vs.1 ++ ctx') vs.2 k
       pure ⟨rk.roots, r.2.1 ++ rk.stored, rk.n⟩
 
-  /-- The check of the branches of a `switch`: the fields are values of the model -/
+  /-- The check of the branches of a `switch` on a structure of roots `fr` (`[]`: the fields
+  are values of the model) -/
   def ownBranches : {Γ : List (Ty N)} → {shape : List (List (Ty N))} → {τ : Ty N} →
-      List VInfo → Nat → SBranches N F G σ Γ shape τ → OM Res
-    | _, _, _, _, n, .nil => pure ⟨[], [], n⟩
-    | _, _, _, ctx, n, .cons (Δ := Δ) b bs => do
-      let vs := bindFieldsO Δ n
+      List Nat → List VInfo → Nat → SBranches N F G σ Γ shape τ → OM Res
+    | _, _, _, _, _, n, .nil => pure ⟨[], [], n⟩
+    | _, _, _, fr, ctx, n, .cons (Δ := Δ) b bs => do
+      let vs := bindFieldsO Δ fr n
       let r ← ownStmt (vs.1 ++ ctx) vs.2 b
-      let rs ← ownBranches ctx r.n bs
+      let rs ← ownBranches fr ctx r.n bs
       pure ⟨r.roots ++ rs.roots, r.stored ++ rs.stored, rs.n⟩
 end
 

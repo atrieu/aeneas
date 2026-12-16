@@ -4,7 +4,7 @@ public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 @[expose] public section
 
-/-! # A memory model for the views (phase M.1)
+/-! # A memory model for the views (phases M.1 and M.5)
 
 The semantics of the IR is functional: a slice is a list, and the store through a mutable
 borrow returns a new slice, the old one still being a value. The C printer renders slices,
@@ -30,17 +30,25 @@ value. The other constructors are the views and what holds them:
 - `ref ℓ`, a *variable* of array type: the array held by the cell `ℓ` (a C local, which
   `arrayToSlice` takes a view of); this is an entry of an environment only, the value of the
   variable is the array;
-- `pair`, `cont`, `done`: the tuples and the `ControlFlow` values, which may hold views.
+- `pair`, `cont`, `done`: the tuples and the `ControlFlow` values, which may hold views;
+- `struct v mk ms` (phase M.5), a structure or an enumeration *held with its fields*: its
+  variant, the memory values of its fields, one of which at least refers to a cell, and the
+  constructor of the variant (a ghost: the C holds the tag and the fields). A field of array
+  type is held by value (`fieldsByVal`), as the C `struct` holds the array.
 
 **Read-back** (`ofM h τ m`) is a function: the value of type `τ` the memory value `m` stands
 for in the heap `h`, when there is one. A `val` reads back to itself at any type; a view reads
-the elements of its cell. `toM` is its section on the values of the model: tuples and
-`ControlFlow` values structurally, anything else by value.
+the elements of its cell; a structure held with its fields reads back to the value its
+constructor gives from the values of the fields, read at the types of the fields of the
+variant, provided this value is the variant with these fields (`Canon`, a property of the
+constructors by the law of their instance). `toM` is its section on the values of the model:
+tuples and `ControlFlow` values structurally, anything else by value. The read-back is a
+recursion on the memory value, then on the type.
 
-What this model does *not* represent is a view held inside a value held by value: a structure
-with a slice field, a slice of slices, a type parameter instantiated with a slice. Such a
-value is its functional value (a snapshot), which a C pointer is not: the printer must refuse
-these types (phase M.5 would extend the model). -/
+What this model does *not* represent is a view held inside a cell or at the type of a type
+parameter of a function: a slice of slices, a vector of structures holding a slice, a type
+parameter instantiated with a slice. Such a value is its functional value (a snapshot), which
+a C pointer is not: the printer refuses these types. -/
 
 namespace Aeneas.Deep.Mem
 
@@ -218,18 +226,35 @@ inductive MVal : Type 1 where
   | iter (ℓ off len i : Nat)
   /-- The backward function of the borrow of the element `i` of a slice or a vector -/
   | setter (c : MVal) (i : Usize)
+  /-- A structure or an enumeration held with its fields, one of which at least is not held by
+  value (phase M.5): the variant, the memory values of its fields, and the constructor of the
+  variant, which gives the value of the model from those of the fields. The C holds the tag
+  and the fields; the constructor is the type's. -/
+  | struct {Δ : List Type} {β : Type} (v : Nat) (mk : HList Δ → β) (ms : List MVal)
 
-/-- The cells a memory value refers to -/
-def MVal.locs : MVal → List Nat
-  | .val _ => []
-  | .ref ℓ => [ℓ]
-  | .view ℓ _ _ => [ℓ]
-  | .vec ℓ _ _ => [ℓ]
-  | .pair a b => a.locs ++ b.locs
-  | .cont m => m.locs
-  | .done m => m.locs
-  | .iter ℓ _ _ _ => [ℓ]
-  | .setter c _ => c.locs
+mutual
+  /-- The cells a memory value refers to -/
+  def MVal.locs : MVal → List Nat
+    | .val _ => []
+    | .ref ℓ => [ℓ]
+    | .view ℓ _ _ => [ℓ]
+    | .vec ℓ _ _ => [ℓ]
+    | .pair a b => a.locs ++ b.locs
+    | .cont m => m.locs
+    | .done m => m.locs
+    | .iter ℓ _ _ _ => [ℓ]
+    | .setter c _ => c.locs
+    | .struct _ _ ms => MVal.locsL ms
+  /-- The cells the memory values of a list refer to -/
+  def MVal.locsL : List MVal → List Nat
+    | [] => []
+    | m :: ms => m.locs ++ MVal.locsL ms
+end
+
+theorem MVal.mem_locsL {ms : List MVal} {ℓ : Nat} : ℓ ∈ MVal.locsL ms ↔ ∃ m ∈ ms, ℓ ∈ m.locs := by
+  induction ms with
+  | nil => simp [MVal.locsL]
+  | cons m ms ih => simp [MVal.locsL, ih]
 
 /-- The tuple of the memory values of the components -/
 def MVal.tuple : List MVal → MVal
@@ -264,8 +289,82 @@ def _root_.Aeneas.Deep.Ty.elem {N : Type} : Ty N → Ty N
   | .adt _ targs _ => targs.headD .unit
   | _ => .unit
 
+/-- Is this an array type? -/
+def isArray {N : Type} : Ty N → Bool
+  | .array _ _ => true
+  | _ => false
+
+/-- The entry of a variable of array type: its cell -/
+def MVal.isRef : MVal → Bool
+  | .ref _ => true
+  | _ => false
+
+/-- The fields of array type of a structure held with its fields are held by value (the C
+`struct` holds the array): the cell of a variable of array type is an entry of an environment
+only -/
+def fieldsByVal {N : Type} : List (Ty N) → List MVal → Bool
+  | τ :: tys, m :: ms => !(isArray τ && m.isRef) && fieldsByVal tys ms
+  | _, _ => true
+
 section
 variable {N : Type} [TypeNames N]
+
+/-! ## The values of the structures, from their fields
+
+A structure held with its fields (`MVal.struct`) reads back to the value its constructor gives
+from the values of the fields, provided this value *is* the variant with these fields: every
+elimination of it applies the alternative of the variant to the fields (`Canon`; the same
+notion as the one of the compiler to L, `CompileLCorrect.Canon`, restated here, upstream of
+it). The constructor of a type has this property by the law of its instance
+(`CtorFn.elim_ctor`), and a projection or a `switch` of such a value is one of the fields. -/
+
+/-- The canonical form of a value of an ADT: of variant `v`, with the fields `fs`; every
+elimination applies the alternative of `v` to `fs` -/
+def Canon (T : TypeRef N) (ρ : TyEnv) (x : TypeRef.denote T ρ) (v : Nat)
+    (hv : v < (TypeRef.variants T).length)
+    (fs : HList (Tys.denote ρ ((TypeRef.variants T).getD v []))) : Prop :=
+  ∃ h : (TypeRef.elim? T ρ).isSome = true,
+    ∀ {τ : Type} (A : Alts ((TypeRef.variants T).map (Tys.denote ρ)) τ),
+      (TypeRef.elim? T ρ).get h x A = Fn.apply (Alts.getV ρ (TypeRef.variants T) v hv A) fs
+
+/-- The value `mk` builds from the fields `ys`, when it is a value of `T` of the variant `v`
+with these fields -/
+noncomputable def structOf (T : TypeRef N) (ρ : TyEnv) (v : Nat) {Δ : List Type} {β : Type}
+    (mk : HList Δ → β) {Δ' : List Type} (ys : HList Δ') : Option (TypeRef.denote T ρ) :=
+  open Classical in
+  if h : Δ' = Tys.denote ρ ((TypeRef.variants T).getD v []) ∧ Δ' = Δ ∧ β = TypeRef.denote T ρ ∧
+      v < (TypeRef.variants T).length then
+    if Canon T ρ (cast h.2.2.1 (mk (h.2.1 ▸ ys))) v h.2.2.2 (h.1 ▸ ys) then
+      some (cast h.2.2.1 (mk (h.2.1 ▸ ys)))
+    else none
+  else none
+
+theorem structOf_some {T : TypeRef N} {ρ : TyEnv} {v : Nat} {Δ : List Type} {β : Type}
+    {mk : HList Δ → β} {Δ' : List Type} {ys : HList Δ'} {x : TypeRef.denote T ρ}
+    (h : structOf T ρ v mk ys = some x) :
+    ∃ (hΔ : Δ' = Tys.denote ρ ((TypeRef.variants T).getD v [])) (hv : v < (TypeRef.variants T).length),
+      Canon T ρ x v hv (hΔ ▸ ys) := by
+  unfold structOf at h
+  split at h
+  · rename_i hc
+    split at h
+    · rename_i hcanon
+      cases h
+      exact ⟨hc.1, hc.2.2.2, hcanon⟩
+    · cases h
+  · cases h
+
+/-- The value a constructor gives from fields is a value of the structure with these fields,
+when it is in canonical form -/
+theorem structOf_of_canon {T : TypeRef N} {ρ : TyEnv} {v : Nat} {Δ' : List Type}
+    (hf : Δ' = Tys.denote ρ ((TypeRef.variants T).getD v [])) (hv : v < (TypeRef.variants T).length)
+    (mk : HList (Tys.denote ρ ((TypeRef.variants T).getD v [])) → TypeRef.denote T ρ) (ys : HList Δ')
+    (hc : Canon T ρ (mk (hf ▸ ys)) v hv (hf ▸ ys)) :
+    structOf T ρ v (fun (xs : HList Δ') => mk (hf ▸ xs)) ys = some (mk (hf ▸ ys)) := by
+  subst hf
+  unfold structOf
+  rw [dite_eq_left_of_eq_true (eq_true ⟨rfl, rfl, rfl, hv⟩)]
+  exact ite_eq_left hc
 
 /-! ## Read-back -/
 
@@ -304,6 +403,13 @@ mutual
           (readSlice h ((targs.headD .unit).denote σ) ℓ off len).bind fun s =>
             castTo ((Ty.adt T targs cargs).denote σ) (⟨s, i⟩ : core.slice.iter.Iter _)
         else none
+      -- a structure held with its fields: the fields are read at the descriptors of the
+      -- variant, at the arguments of the type
+      | .struct v mk ms =>
+        if fieldsByVal (((TypeRef.variants T).getD v []).map (subst targs cargs)) ms then
+          (ofMs σ h (((TypeRef.variants T).getD v []).map (subst targs cargs)) ms).bind fun ys =>
+            structOf T (Ty.argEnv σ targs cargs) v mk ys.toHList
+        else none
       | _ => none
     -- the setter at an index (within the container: the borrow read it) of a slice or of a
     -- vector, read at the element type of the result
@@ -328,6 +434,7 @@ mutual
     | .unit, m => match m with | .val x => castTo Unit x | _ => none
     | .str, m => match m with | .val x => castTo Str x | _ => none
     | .result τ, m => match m with | .val x => castTo (Result (τ.denote σ)) x | _ => none
+  termination_by τ m => (sizeOf m, sizeOf τ)
   /-- The value of a tuple -/
   noncomputable def ofMT (σ : TyEnv) (h : Heap) : (tys : List (Ty N)) → MVal → Option (Tys.denoteTuple σ tys)
     | [], m => match m with | .val x => castTo Unit x | _ => none
@@ -338,6 +445,13 @@ mutual
         (ofM σ h τ a).bind fun x => (ofMT σ h (τ' :: tys) b).map fun y => (x, y)
       | .val x => castTo (τ.denote σ × Tys.denoteTuple σ (τ' :: tys)) x
       | _ => none
+  termination_by tys m => (sizeOf m, sizeOf tys)
+  /-- The values of a list of memory values, at their types -/
+  noncomputable def ofMs (σ : TyEnv) (h : Heap) : (tys : List (Ty N)) → List MVal → Option (Env N σ tys)
+    | [], [] => some .nil
+    | τ :: tys, m :: ms => (ofM σ h τ m).bind fun x => (ofMs σ h tys ms).map fun xs => x ::ₑ xs
+    | _, _ => none
+  termination_by tys ms => (sizeOf ms, sizeOf tys)
 end
 
 mutual
@@ -471,12 +585,14 @@ mutual
       cases m <;> simp only [ofM]
       case vec ℓ len cap => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
       case iter ℓ off len i => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
+      case struct v mk ms => rw [ofMs_congr _ ms (fun ℓ hℓ => hm ℓ (by simpa [MVal.locs] using hℓ))]
     | .arrow α β, m, hm => by
-      cases m <;> simp only [ofM]
+      cases m
       case setter c i =>
-        cases c <;> dsimp only
+        cases c <;> simp only [ofM]
         case view ℓ off len => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
         case vec ℓ len cap => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
+      all_goals simp only [ofM]
     | .var _, m, _ => by cases m <;> simp [ofM]
     | .scalar _, m, _ => by cases m <;> simp [ofM]
     | .bool, m, _ => by cases m <;> simp [ofM]
@@ -484,6 +600,7 @@ mutual
     | .unit, m, _ => by cases m <;> simp [ofM]
     | .str, m, _ => by cases m <;> simp [ofM]
     | .result _, m, _ => by cases m <;> simp [ofM]
+  termination_by τ m => (sizeOf m, sizeOf τ)
   theorem ofMT_congr {h h' : Heap} : ∀ (tys : List (Ty N)) (m : MVal),
       (∀ ℓ ∈ m.locs, h'.cell ℓ = h.cell ℓ) → ofMT σ h' tys m = ofMT σ h tys m
     | [], m, _ => by cases m <;> simp [ofMT]
@@ -493,6 +610,17 @@ mutual
       case pair a b =>
         rw [ofM_congr τ a (fun ℓ hℓ => hm ℓ (by simp [MVal.locs, hℓ])),
           ofMT_congr (τ' :: tys) b (fun ℓ hℓ => hm ℓ (by simp [MVal.locs, hℓ]))]
+  termination_by tys m => (sizeOf m, sizeOf tys)
+  /-- The values of a list of memory values only depend on the cells they refer to -/
+  theorem ofMs_congr {h h' : Heap} : ∀ (tys : List (Ty N)) (ms : List MVal),
+      (∀ ℓ ∈ MVal.locsL ms, h'.cell ℓ = h.cell ℓ) → ofMs σ h' tys ms = ofMs σ h tys ms
+    | [], [], _ => by simp [ofMs]
+    | [], _ :: _, _ => by simp [ofMs]
+    | _ :: _, [], _ => by simp [ofMs]
+    | τ :: tys, m :: ms, hm => by
+      rw [ofMs, ofMs, ofM_congr τ m (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ])),
+        ofMs_congr tys ms (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ]))]
+  termination_by tys ms => (sizeOf ms, sizeOf tys)
 end
 
 end

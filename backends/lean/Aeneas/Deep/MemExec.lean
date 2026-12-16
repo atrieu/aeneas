@@ -2,7 +2,7 @@ module
 public import Aeneas.Deep.Mem
 @[expose] public section
 
-/-! # The memory semantics of the IR (phase M.2)
+/-! # The memory semantics of the IR (phases M.2 and M.5)
 
 `Stmt.execM` interprets a statement of the IR over the heap of `Aeneas/Deep/Mem.lean`, on
 memory values: it is the unchecked semantics `Stmt.execU` (`Aeneas/Deep/Unchecked.lean`) with
@@ -21,13 +21,19 @@ of the model on the values its operands read back to (`ofM`), its result held by
 - **the borrow of an array as a slice** (`as_mut_slice`) is a view of a fresh cell holding a
   copy of the array, with the function writing a slice back into the array;
 - **the calls** to the functions of the crate go through a table of memory implementations
-  (`Impl`): the views are passed as they are, and the callee may store through them.
+  (`Impl`): the views are passed as they are, and the callee may store through them;
+- **the structures which hold a view** (phase M.5) are held with their fields: a constructor
+  one of whose arguments refers to a cell gives a `struct` of the memory values of its
+  arguments (those of array type copied into it, `fieldVals`), a projection of a `struct` is
+  the memory value of the field, and a `switch` on one binds the fields of its variant to
+  their memory values (`MVal.fields?`).
 
-Everything else (the scalar operations, the ADTs, the arrays held by value, the range
-iterators, the borrows of the elements of an array, whose backward function copies) is the
-functional semantics. A `switch` takes its scrutinee apart with the eliminator of its type, at
-a result type which names the variant and its fields (the eliminators of the closed world
-only eliminate into small types), and runs the branch of the variant.
+Everything else (the scalar operations, the ADTs none of whose fields refers to a cell, the
+arrays held by value, the range iterators, the borrows of the elements of an array, whose
+backward function copies) is the functional semantics. A `switch` on a structure held by
+value takes its scrutinee apart with the eliminator of its type, at a result type which names
+the variant and its fields (the eliminators of the closed world only eliminate into small
+types), and runs the branch of the variant.
 
 The semantics is not executable: reading a cell or a value held by value at a type is a
 (classical) test of the equality of two Lean types (`castTo`). -/
@@ -53,11 +59,6 @@ def MVal.usize? : MVal → Option Usize
 section
 variable {N : Type} [TypeNames N]
 
-/-- The values of a list of memory values, at their types -/
-def ofMs (σ : TyEnv) (h : Heap) : (tys : List (Ty N)) → List MVal → Option (Env N σ tys)
-  | [], [] => some .nil
-  | τ :: tys, m :: ms => (ofM σ h τ m).bind fun x => (ofMs σ h tys ms).map fun xs => x ::ₑ xs
-  | _, _ => none
 
 /-! ## Bindings
 
@@ -97,6 +98,30 @@ mutual
             ((Pats.cons q ps).bindM σ (.val z.2) r.2).map fun r' => (r.1 ++ r'.1, r'.2)
       | _ => none
 end
+
+/-- The entries of the variables bound to a list of memory values, at their types: the
+parameters of a function from its arguments (the parameters of array type are locals of the
+callee), the fields of a structure held with its fields -/
+def bindParams (σ : TyEnv) : (Γ : List (Ty N)) → List MVal → Heap → Option (List MVal × Heap)
+  | [], [], h => some ([], h)
+  | τ :: Γ, m :: ms, h =>
+    (bindVar σ τ m h).bind fun r => (bindParams σ Γ ms r.2).map fun r' => (r.1 :: r'.1, r'.2)
+  | _, _, _ => none
+
+/-- The fields of a structure held with its fields, from the memory values of the arguments of
+its constructor: a field of array type is copied into the structure -/
+def fieldVals (σ : TyEnv) (h : Heap) : List (Ty N) → List MVal → Option (List MVal)
+  | [], [] => some []
+  | τ :: tys, m :: ms =>
+    (if isArray τ then (ofM σ h τ m).map (toM σ τ) else some m).bind fun m' =>
+      (fieldVals σ h tys ms).map fun ms' => m' :: ms'
+  | _, _ => none
+
+/-- The variant and the fields of a structure held with its fields, one of which refers to a
+cell (a structure none of whose fields does is a value of the model) -/
+def MVal.fields? : MVal → Option (Nat × List MVal)
+  | .struct v _ ms => if (MVal.locsL ms).isEmpty then none else some (v, ms)
+  | _ => none
 
 /-- A value of the model with its descriptor -/
 abbrev Dyn (N : Type) [TypeNames N] (σ : TyEnv) : Type := (τ : Ty N) × τ.denote σ
@@ -293,12 +318,26 @@ mutual
     | _, .array τ n hn es, me, h =>
       (es.evalMs me h).bind fun r => (ofMs σ r.2 (List.replicate n τ) r.1).map fun xs =>
         (.val (Env.toArray hn xs), r.2)
-    | _, .ctor _ _ (elim := _) (inst := inst) targs cargs fields hf args, me, h =>
-      (args.evalMs me h).bind fun r => (ofMs σ r.2 fields r.1).map fun xs =>
-        (.val (Fn.apply (inst.ctor (Ty.argEnv σ targs cargs)) (hf ▸ xs.toHList)), r.2)
-    | _, .proj _ _ (elim := _) (inst := inst) targs cargs τ hp e, me, h =>
-      (e.evalM me h).bind fun r => (ofM σ r.2 (.adt _ targs cargs) r.1).map fun x =>
-        (toM σ τ (hp ▸ inst.proj (Ty.argEnv σ targs cargs) x), r.2)
+    -- a structure is held by value when none of its fields refers to a cell, and with its
+    -- fields otherwise (the constructor is kept to read it back)
+    | _, .ctor (T := _) (v := v) (elim := _) (inst := inst) targs cargs fields hf args, me, h =>
+      (args.evalMs me h).bind fun r =>
+        -- the fields: those of array type are copied into the structure
+        (fieldVals σ r.2 fields r.1).bind fun ms =>
+          if (MVal.locsL ms).isEmpty then
+            (ofMs σ r.2 fields ms).map fun xs =>
+              (.val (Fn.apply (inst.ctor (Ty.argEnv σ targs cargs)) (hf ▸ xs.toHList)), r.2)
+          else
+            some (.struct v (fun (xs : HList (Tys.denote σ fields)) =>
+              Fn.apply (inst.ctor (Ty.argEnv σ targs cargs)) (hf ▸ xs)) ms, r.2)
+    -- the field of a structure held with its fields is its memory value
+    | _, .proj (T := _) (f := f) (elim := _) (inst := inst) targs cargs τ hp e, me, h =>
+      (e.evalM me h).bind fun r =>
+        match r.1.fields? with
+        | some vms => (vms.2[f]?).map fun m => (m, r.2)
+        | none =>
+          (ofM σ r.2 (.adt _ targs cargs) r.1).map fun x =>
+            (toM σ τ (hp ▸ inst.proj (Ty.argEnv σ targs cargs) x), r.2)
     | _, .global g targs cargs τ hg, _, h =>
       some (toM σ τ (hg ▸ GlobalNames.impl (N := N) g (Ty.argEnv σ targs cargs)), h)
     | _, .call f targs cargs inputs output h₁ h₂ args, me, h =>
@@ -382,10 +421,16 @@ mutual
     | _, _, .ite c t e, me, h =>
       (c.evalM I me h).bind fun r => if r.1 then t.execM me r.2 else e.execM me r.2
     | _, _, .switch _ (inst := inst) targs cargs shape hs scrut brs, me, h =>
-      (scrut.evalM I me h).bind fun r => (ofM σ r.2 (.adt _ targs cargs) r.1).bind fun x =>
-        -- the variant and its fields, then the branch of the variant on the fields
-        let vd := inst.elim (Ty.argEnv σ targs cargs) x (hs ▸ tagAlts σ 0 shape)
-        (bindDyns σ vd.2 r.2).bind fun b => brs.execM vd.1 (b.1 ++ me) b.2
+      (scrut.evalM I me h).bind fun r =>
+        match r.1.fields? with
+        -- a structure held with its fields: the branch of its variant, on its fields
+        | some vms =>
+          (bindParams σ (shape.getD vms.1 []) vms.2 r.2).bind fun b => brs.execM vms.1 (b.1 ++ me) b.2
+        | none =>
+          (ofM σ r.2 (.adt _ targs cargs) r.1).bind fun x =>
+            -- the variant and its fields, then the branch of the variant on the fields
+            let vd := inst.elim (Ty.argEnv σ targs cargs) x (hs ▸ tagAlts σ 0 shape)
+            (bindDyns σ vd.2 r.2).bind fun b => brs.execM vd.1 (b.1 ++ me) b.2
     | _, _, .loop (α := α) (β := β) p init body, me, h =>
       (init.evalM I me h).bind fun r =>
         loopM (fun m h => (p.bindM σ m h).bind fun b => body.execM (b.1 ++ me) b.2) (cfM σ α β) r.1 r.2
@@ -406,14 +451,6 @@ mutual
       | 0 => b.execM me h
       | v + 1 => bs.execM v me h
 end
-
-/-- The entries of the parameters of a function, from the memory values of its arguments: the
-parameters of array type are locals of the callee -/
-def bindParams (σ : TyEnv) : (Γ : List (Ty N)) → List MVal → Heap → Option (List MVal × Heap)
-  | [], [], h => some ([], h)
-  | τ :: Γ, m :: ms, h =>
-    (bindVar σ τ m h).bind fun r => (bindParams σ Γ ms r.2).map fun r' => (r.1 :: r'.1, r'.2)
-  | _, _, _ => none
 
 /-- The memory implementation of the function of body `s`: its parameters are bound to the
 arguments, and the body runs -/
