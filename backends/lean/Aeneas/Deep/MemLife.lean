@@ -26,7 +26,8 @@ a call to the crate has the levels of the arguments its summary says it may refe
 structure has the deepest level of its fields, and its fields have its level (phase M.5: a
 structure is held with its fields when one of them refers to a cell). A container has the
 deepest level of the elements stored into it, and an element read from it has its level
-(phase M.5b). -/
+(phase M.5b). The check is the one of an instance of the body (`TVars`, phase M.5c): a value
+at the type of a type parameter which holds views has a level. -/
 
 namespace Aeneas.Deep.Mem
 
@@ -50,7 +51,7 @@ def argLevels (sel : Nat → Bool) : Nat → List Nat → Nat
   | i, l :: ls => max (if sel i then l else 0) (argLevels sel (i + 1) ls)
 
 section
-variable {N : Type} [TypeNames N]
+variable {N : Type} [TypeNames N] [TVars N]
 
 /-- The variable of type `α` bound, at depth `d`, to a value of level `l` -/
 def bindVarL (α : Ty N) (l d : Nat) : LInfo :=
@@ -79,14 +80,16 @@ def paramsL (Γ : List (Ty N)) : List LInfo := Γ.map fun τ => bindVarL τ 0 0
 end
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
-  (oracle : F → Summary)
+variable {N F G : Type} [TypeNames N] [TVars N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  (oracle : F → List Bool → Summary)
 
 /-- The level of the value of a call, from the levels `ls` of its arguments, at depth `d` -/
 def lifeCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List LInfo) (d : Nat) (f : FunRef F)
-    (output : Ty N) (args : IExprs N F G σ Γ inputs) (ls : List Nat) : Option Nat :=
+    (targs : List (Ty N)) (output : Ty N) (args : IExprs N F G σ Γ inputs) (ls : List Nat) :
+    Option Nat :=
   match f with
-  | .crate fn => some (if viewShape output then argLevels (oracle fn).refers 0 ls else 0)
+  | .crate fn =>
+    some (if viewShape output then argLevels (oracle fn (targs.map deepTy)).refers 0 ls else 0)
   | .prim p =>
     match p with
     -- a view of an array variable, or of a temporary of the current block
@@ -149,9 +152,9 @@ mutual
       let l ← lifeExpr ctx d e
       pure (if viewShape τ && !isArray τ then l else 0)
     | _, _, _, .global .. => some 0
-    | _, ctx, d, .call f _ _ _ output _ _ args => do
+    | _, ctx, d, .call f targs _ _ output _ _ args => do
       let ls ← lifeExprs ctx d args
-      lifeCall oracle ctx d f output args ls
+      lifeCall oracle ctx d f targs output args ls
     | _, ctx, d, .continue_ _ _ e => lifeExpr ctx d e
     | _, ctx, d, .break_ _ _ e => lifeExpr ctx d e
 
@@ -188,9 +191,9 @@ mutual
     | _, _, ctx, d, .bindStmt s p k => do
       let l ← lifeStmt ctx d s
       lifeStmt (bindPatL p l d ++ ctx) d k
-    | _, _, ctx, d, .call f _ _ _ τ _ _ args => do
+    | _, _, ctx, d, .call f targs _ _ τ _ _ args => do
       let ls ← lifeExprs oracle ctx d args
-      lifeCall oracle ctx d f τ args ls
+      lifeCall oracle ctx d f targs τ args ls
     | _, _, _, _, .global .. => some 0
     | _, _, ctx, d, .scalarBinop _ _ a b => do
       let _ ← lifeExpr oracle ctx d a

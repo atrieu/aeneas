@@ -3,7 +3,7 @@ public import Aeneas.Deep.Mem
 public import Aeneas.Deep.MemExec
 @[expose] public section
 
-/-! # The ownership discipline of the memory semantics (phases M.3, M.5 and M.5b)
+/-! # The ownership discipline of the memory semantics (phases M.3, M.5, M.5b and M.5c)
 
 The memory semantics (`Stmt.execM`) stores in place through the views. It computes what the
 functional semantics (`Stmt.execU`) computes only if no value which refers to a stored cell is
@@ -19,8 +19,9 @@ of a call) a fresh one; a value built from others the roots of what it is built 
 variables whose type may hold a view keep roots (`viewShape`: slices, vectors, slice
 iterators, the closures to a slice or a vector, which may be the setter of a borrow, the
 tuples and `ControlFlow`s of those, and the structures and enumerations with a field of
-those, at the arguments of the type; everything else is held by value in the memory model, a
-type variable too).
+those, at the arguments of the type; a type parameter when the instance of the body which is
+checked instantiates it with a type which holds views, `TVars`, phase M.5c; everything else
+is held by value in the memory model).
 
 **Structures** (phase M.5). A structure has the roots of its fields which may hold a view; a
 projection and the fields a `switch` binds have the roots of the structure, when their type
@@ -47,7 +48,10 @@ argument of a call) must not have a root they store into.
 **Calls.** The arguments of a call to a function of the crate must have pairwise disjoint
 roots. The callee is known by its summary (`Summary`, from the oracle): it stores into the
 arguments the summary names, and its value may refer to the cells of those it names, or to
-new ones. `ownFn` returns the summary of the body it checks.
+new ones. `ownFn` returns the summary of the body it checks. A generic function has a summary
+for each instance: the oracle is asked for the callee at the type parameters which hold views
+at the call (phase M.5c; `pair_swap<T>` returns a value of the model when `T` holds no view,
+and a value which refers to its argument when it does).
 
 **Loops.** The state has roots `R` and the body stores into `S`, a guess the check verifies:
 the body, analysed with its state at `R` and the variables of `S` killed from the start
@@ -95,7 +99,7 @@ def kill (S : List Nat) (ctx : List VInfo) : List VInfo :=
   ctx.map fun i => if inter i.roots S then { i with killed := true } else i
 
 section
-variable {N : Type} [TypeNames N]
+variable {N : Type} [TypeNames N] [TVars N]
 
 /-- May a memory value of this type refer to a cell? An array as the cell of a variable. A
 closure only as the setter of a borrow of a slice or of a vector: any other one is held by
@@ -104,6 +108,8 @@ of its fields, at the arguments of the type, may (phase M.5), a field of array t
 a structure holds it by value. `fuel` bounds the nesting of the structures and of the tuples:
 a type deeper than that is taken to. -/
 def viewShapeF : Nat → Ty N → Bool
+  -- a type parameter, at the instance (phase M.5c)
+  | _, .var i => TVars.holds (N := N) i
   | _, .slice _ => true
   | _, .array _ _ => true
   | _, .arrow _ β => β.isSlice || β.isVec
@@ -306,8 +312,8 @@ def elemPos : Prim → Nat
 def Summary.any : Summary := ⟨fun _ => true, fun _ => true⟩
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [DecidableEq N] {σ : TyEnv}
-  (oracle : F → Summary)
+variable {N F G : Type} [TypeNames N] [TVars N] [FunSigs F N] [GlobalNames G N] [DecidableEq N] {σ : TyEnv}
+  (oracle : F → List Bool → Summary)
 
 /-- A call, from the roots `rss` of its arguments (already checked, their stores `S`): the
 primitives on views, the functions of the crate; any other primitive is the one of the model,
@@ -320,10 +326,11 @@ def ownCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List VInfo) (held :
   | .crate fn =>
     if !pairwiseDisjoint rss then throw .aliasedArgs
     else
-      let St := argRoots (oracle fn).stores 0 rss
+      -- the summary of the callee at its instance: which of its type parameters hold views
+      let St := argRoots (oracle fn (targs.map deepTy)).stores 0 rss
       if inter St held then throw .storeHeld
       -- its value refers to cells of the arguments its summary names, or to new cells
-      else pure ⟨argRoots (oracle fn).refers 0 rss ++ [n], S ++ St, n + 1⟩
+      else pure ⟨argRoots (oracle fn (targs.map deepTy)).refers 0 rss ++ [n], S ++ St, n + 1⟩
   | .prim p =>
     match p with
     | .arrayToSlice | .arrayIntoIter =>
@@ -500,7 +507,7 @@ def loopGuess (fb : List Nat → List Nat → OM Res) : Nat → List Nat → Lis
 /-- The roots of the value of a borrow (the element and its setter), from the roots `rss` of its
 arguments: those of the container for a slice or a vector; a new cell for an array viewed as a
 slice; none for an element of an array, whose setter copies. With the next fresh root. -/
-def ownBorrow {N : Type} [TypeNames N] [DecidableEq N] (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg)
+def ownBorrow {N : Type} [TypeNames N] [TVars N] [DecidableEq N] (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg)
     (inputs : List (Ty N)) (α : Ty N) (rss : List (List Nat)) (n : Nat) : OM (List Nat × Nat) :=
   match m with
   | .slice | .vec =>

@@ -43,25 +43,31 @@ is trusted for:
   local dies with its block. The printer runs `Mem.lifeFn` (`Aeneas.Deep.MemLife`, not
   proved) on every body: no view of a local leaves the block which declares it (a branch, a
   loop body, the function). The buffers of the vectors are never freed.
-- *The types.* The memory semantics holds the elements of an array and the values of the
-  type of a type parameter *by value*: a view there would be a snapshot in the model and a
-  pointer in the C. The printer refuses the types which hold one there (`noViewIn`: an array
-  or a slice iterator with elements, a type argument of a function, a global holding a slice,
-  a vector or an iterator). A tuple and a `ControlFlow` hold views as they are, and so does a
+- *The types.* The memory semantics holds the elements of an array *by value*: a view there
+  would be a snapshot in the model and a pointer in the C. The printer refuses the types
+  which hold one there (`noViewIn`: an array or a slice iterator with elements, a global
+  holding a slice, a vector or an iterator). A tuple and a `ControlFlow` hold views as they
+  are, and so does a
   structure or an enumeration (phase M.5: a structure one of whose fields refers to a cell is
   held with its fields, `MVal.struct`, as the C `struct` holds the pointer). The buffer of a
   vector or of a slice whose elements hold views is a buffer of memory values (phase M.5b,
   `MVal.deep`): it holds the views, as the C buffer holds the pointers, and the discipline
   refuses the operations which the memory semantics does not render on such a buffer (the
-  slice iterators). With `lift` on a view the view itself, every value of a slice, vector or
-  iterator type is then a view in the model, as it is in the C.
+  slice iterators). A function is printed, and checked, once per instance: the discipline and
+  the memory semantics are those of the body at the instance (phase M.5c, `Mem.TVars`: the
+  type parameters which the instance instantiates with a type which holds views), where a
+  value at the type of such a parameter is a view like another. With `lift` on a view the
+  view itself, every value of a slice, vector or iterator type is then a view in the model,
+  as it is in the C.
 - *The order.* The memory semantics evaluates the operands of an operation in order, each
   having its value before the stores of the next. C does not order them: a call to the crate
   in an expression is a statement of its own, and an operand is bound to a variable before
   the statements of the operands after it (`hold`).
-- *The callees.* The discipline knows a callee by its summary (the arguments it may store
-  into, those its value may refer to), computed as a fixpoint of `Mem.ownFn` over the bodies
-  of the crate (`memOracle`); nothing is assumed of a function without an accepted body. The
+- *The callees.* The discipline knows a callee by its summary at its instance (the arguments
+  it may store into, those its value may refer to; one summary for each choice of the type
+  parameters which hold views), computed as a fixpoint of `Mem.ownFn` over the bodies of the
+  crate at these instances (`memOracle`); nothing is assumed of a function without an
+  accepted body. The
   theorem of a function assumes the contract of its callees (`Mem.CallOK`), which `Mem.fnM_ok`
   proves on their bodies: the induction over the calls of the crate is not a theorem yet.
 
@@ -357,8 +363,8 @@ partial def holdsView (t : Ty N) (fuel : Nat := 32) : M N Bool := do
   | _ => pure false
 
 /-- The types the memory model (`Aeneas/Deep/Mem.lean`) holds by value must hold no view: a
-view in an element of an array, or at the type of a type parameter of a function, would be a
-value of the model there (a snapshot), and a pointer in the C -/
+view in an element of an array would be a value of the model there (a snapshot), and a
+pointer in the C -/
 def noViewIn (what : String) (t : Ty N) : M N Unit := do
   if ← holdsView t then
     throw s!"{what} holding a view (a slice, a vector, an iterator) is not supported"
@@ -1027,8 +1033,6 @@ structure FnOut (N : Type) where
 /-- The definition of the function `name` with the compiled body `s` -/
 def functionText {Γ : List (Ty N)} {τ : Ty N} (name : String) (s : Stmt N F G σ Γ τ) :
     M N (String × String) := do
-  -- a value of the type of a type parameter is a value of the model
-  for t in (← get).tenv do noViewIn "a type argument" t
   let mut ps := #[]
   let mut vars := []
   for h : i in [0:Γ.length] do
@@ -1042,18 +1046,31 @@ def functionText {Γ : List (Ty N)} {τ : Ty N} (name : String) (s : Stmt N F G 
   let body := (← get).lines
   pure (sig ++ " {\n" ++ "\n".intercalate body.toList ++ "\n}\n", sig ++ ";")
 
+/-- Which type parameters hold views at an instance, from the (closed) descriptors they are
+instantiated with -/
+def instBits (tenv : List (Ty N)) : List Bool :=
+  tenv.map fun t => @Mem.deepTy N _ Mem.TVars.flat t
+
+/-- The type parameters of an instance (phase M.5c), for the checks of the memory semantics:
+which hold views (`bits`), and the descriptors they are instantiated with -/
+@[instance_reducible] def tvarsOf (bits : List Bool) (tenv : List (Ty N) := []) : Mem.TVars N :=
+  ⟨fun i => bits.getD i false, fun i => tenv[i]?⟩
+
 /-- Compile and print one function instance: `e` is the deep term, `tenv`/`cenv` the
 interpretation of its type and const-generic parameters, `externals` the C definitions
-of the opaque types, `summ` the summaries of the functions of the crate (`memOracle`). A body
-is not printed when it fails the ownership discipline of the memory semantics (`Mem.ownFn`,
-on the generic body: what the theorem `Mem.fnM_ok` is about) or the check of the lifetime of
-its locals (`Mem.lifeFn`), or when a type it uses is not one the memory model renders. -/
-def printFunction [DecidableEq N] {Γ : List (Ty N)} {τ : Ty N} (summ : F → Mem.Summary)
+of the opaque types, `summ` the summaries of the functions of the crate at their instances
+(`memOracle`). A body is not printed when it fails the ownership discipline of the memory
+semantics (`Mem.ownFn`, on the generic body at the instance, `Mem.TVars`: what the theorem
+`Mem.fnM_ok` is about) or the check of the lifetime of its locals (`Mem.lifeFn`), or when a
+type it uses is not one the memory model renders. -/
+def printFunction [DecidableEq N] {Γ : List (Ty N)} {τ : Ty N} (summ : F → List Bool → Mem.Summary)
     (tenv : List (Ty N)) (cenv : List CArg) (externals : List (String × String)) (name : String)
     (e : Expr N F G σ Γ τ) : FnOut N :=
   match compile e with
   | .error u => { name, text := s!"/* {name}: not compiled ({reprStr u}) */", ok := false }
   | .ok s =>
+    -- the instance: the type parameters which hold views
+    letI : Mem.TVars N := tvarsOf (instBits tenv) tenv
     match Mem.ownFn summ s with
     | .error v => { name, text := s!"/* {name}: not printed (ownership: {reprStr v}) */", ok := false }
     | .ok _ =>
@@ -1079,35 +1096,76 @@ structure AnyDeep (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] w
   τ : Ty N
   e : Expr N F G σ Γ τ
 
-/-- The summary of a function in a table (by C base name): nothing is known of a function
-which is not there -/
-def summaryOf (table : List (String × List Bool × List Bool)) (f : F) : Mem.Summary :=
-  match table.lookup (ctorName f) with
+/-- The summary of a function at an instance in a table (by C base name, and which of its type
+parameters hold views): nothing is known of a function which is not there -/
+def summaryOf (table : List ((String × List Bool) × List Bool × List Bool)) (f : F)
+    (bits : List Bool) : Mem.Summary :=
+  match table.lookup (ctorName f, bits) with
   | some sm => ⟨fun i => sm.1.getD i true, fun i => sm.2.getD i true⟩
   | none => Mem.Summary.any
 
+/-- A body of the crate, compiled once: its check at an instance (the summary it has there,
+against the summaries of its callees), and the instances of its callees there -/
+structure MemBody (F : Type) where
+  name : String
+  nTypes : Nat
+  arity : Nat
+  check : List Bool → (F → List Bool → Mem.Summary) → List Bool × List Bool
+  callees : List Bool → List (String × List Bool)
+
 /-- The summaries of the functions of the crate for the ownership discipline of the memory
-semantics (`Mem.ownFn`): the arguments each may store into, and those its value may refer to.
-A fixpoint over the generic bodies (each body, checked against the table, has the summary the
-table gives it), iterated from the summary which stores into nothing and refers to nothing.
-Nothing is known of a function without a compiled body, or whose body is refused. When no
-fixpoint is reached (the second component), the table is empty: nothing is known of any
-function. -/
+semantics (`Mem.ownFn`): the arguments each may store into, and those its value may refer to,
+at each instance: a generic function has one summary for each choice of the type parameters
+which hold views (phase M.5c). The instances are those with no such parameter, and the ones
+their bodies call, transitively. A fixpoint over the bodies at these instances (each body,
+checked against the table, has the summary the table gives it), iterated from the summary
+which stores into nothing and refers to nothing. Nothing is known of a function without a
+compiled body, or whose body is refused. When no fixpoint is reached (the second component),
+the table is empty: nothing is known of any function. -/
 def memOracle [DecidableEq N] (fns : List (AnyDeep N F G)) :
-    List (String × List Bool × List Bool) × Bool := Id.run do
-  -- the check of each body, compiled once
-  let checks : List ((F → Mem.Summary) → List Bool × List Bool) := fns.map fun f =>
+    List ((String × List Bool) × List Bool × List Bool) × Bool := Id.run do
+  let bodies : List (MemBody F) := fns.map fun f =>
     let all := (f.Γ.map fun _ => true, f.Γ.map fun _ => true)
     match compile f.e with
-    | .error _ => fun _ => all
-    | .ok s => fun o =>
-      match Mem.ownFn o s with
-      | .ok sm => sm
-      | .error _ => all
-  let mut table : List (String × List Bool × List Bool) :=
-    fns.map fun f => (f.name, f.Γ.map fun _ => false, f.Γ.map fun _ => false)
+    | .error _ =>
+      { name := f.name, nTypes := f.nTypes, arity := f.Γ.length, check := fun _ _ => all,
+        callees := fun _ => [] }
+    | .ok s =>
+      { name := f.name, nTypes := f.nTypes, arity := f.Γ.length,
+        check := fun bits o =>
+          letI : Mem.TVars N := tvarsOf bits
+          match Mem.ownFn o s with
+          | .ok sm => sm
+          | .error _ => all,
+        callees := fun bits =>
+          letI : Mem.TVars N := tvarsOf bits
+          s.calls.filterMap fun c =>
+            match c.f with
+            | .crate g => some (ctorName g, c.targs.map Mem.deepTy)
+            | .prim _ => none }
+  let flat (b : MemBody F) : String × List Bool := (b.name, List.replicate b.nTypes false)
+  -- the instances with a type parameter which holds views, from the calls
+  let mut extra : List (String × List Bool) := []
+  let mut work : List (String × List Bool) :=
+    bodies.flatMap fun b => (b.callees (flat b).2).filter (·.2.any id)
+  for _ in [0:4096] do
+    match work with
+    | [] => break
+    | k :: rest =>
+      work := rest
+      if extra.contains k then continue
+      extra := extra ++ [k]
+      if let some b := bodies.find? (·.name == k.1) then
+        work := work ++ (b.callees k.2).filter (·.2.any id)
+  let entries : List ((String × List Bool) × Nat ×
+      ((F → List Bool → Mem.Summary) → List Bool × List Bool)) :=
+    (bodies.map fun b => (flat b, b.arity, b.check (flat b).2)) ++
+    extra.filterMap fun k =>
+      (bodies.find? (·.name == k.1)).map fun b => (k, b.arity, b.check k.2)
+  let mut table : List ((String × List Bool) × List Bool × List Bool) :=
+    entries.map fun (k, n, _) => (k, List.replicate n false, List.replicate n false)
   for _ in [0:64] do
-    let next := (fns.zip checks).map fun (f, c) => (f.name, c (summaryOf table))
+    let next := entries.map fun (k, _, c) => (k, c (summaryOf table))
     if next == table then return (table, true)
     table := next
   pure ([], false)
@@ -1161,7 +1219,7 @@ partial def program [DecidableEq N] (fns : List (AnyDeep N F G)) (externals : Li
   let mut outs : Array (FnOut N) := #[]
   let mut failures : Array String := #[]
   let (table, stable) := memOracle fns
-  let summ : F → Mem.Summary := summaryOf table
+  let summ : F → List Bool → Mem.Summary := summaryOf table
   repeat
     match work with
     | [] => break

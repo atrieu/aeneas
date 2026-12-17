@@ -138,6 +138,14 @@ int main(void) {
   ssl = Mem_ss_set(ssl, 0, sl2);
   CHECK(ssl.ptr == sls && sls[0].ptr == row2 && sls[0].len == 1 && sls[1].ptr == row1 &&
         Mem_ss_get(ssl, 0, 0) == 30, "Mem_ss_set: the slice is replaced in the buffer of the caller");
+  /* a generic function at a type which holds views (phase M.5c): `pair_swap` at slices; the
+     store through the first slice of the swapped pair is into the buffer of the second
+     argument */
+  uint32_t gb0[2] = { 1, 2 }, gb1[2] = { 3, 4 };
+  slice_u32 gs0 = { gb0, 2 }, gs1 = { gb1, 2 };
+  slice_u32 gr = Mem_swap_set(gs0, gs1, 8);
+  CHECK(gr.ptr == gb1 && gb1[0] == 8 && gb1[1] == 4 && gb0[0] == 1,
+        "Mem_swap_set: pair_swap at a type of slices, the store into the second buffer");
   printf("%d failure(s)\n", failures);
   return failures;
 }

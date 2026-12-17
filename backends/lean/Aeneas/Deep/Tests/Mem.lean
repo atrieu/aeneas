@@ -31,11 +31,19 @@ The containers of containers (phase M.5b): a vector of vectors built, read, and 
 stored through (`vv_new`, `vv_get`, `vv_row_set`), a slice of slices read (`ss_get`), a row
 replaced (`ss_set`, `vv_set`): all in the differential test of the C. The same row pushed
 twice, a row stored into its own vector, a row borrowed and stored into before it is written
-back, and the iterators, which are not rendered on a buffer of memory values, are refused. -/
+back, and the iterators, which are not rendered on a buffer of memory values, are refused.
+
+The type parameters which hold views (phase M.5c): the summary of a generic function depends
+on its instance (`pair_swap`, `gen_push`), and a caller uses the one of the instance it calls
+(`swap_set`, in the differential test of the C: `pair_swap` at a type of slices). -/
 
 namespace Aeneas.Deep.Tests.Mem
 
 open Aeneas.Std Aeneas.Deep.IR Aeneas.Deep.Mem Aeneas.Deep.Tests
+
+-- the checks below are at an instance none of whose type parameters holds a view, unless
+-- they say otherwise (phase M.5c)
+attribute [local instance] TVars.flat
 
 local notation "U32T" => Ty.scalar (ScalarTy.u UScalarTy.U32)
 local notation "UsizeT" => Ty.scalar (ScalarTy.u UScalarTy.Usize)
@@ -49,21 +57,21 @@ of the callees (`Summary.any`). -/
 def accepted {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
     (e : Expr TypeName FunName GlobalName σ Γ τ) : Bool :=
   match Compile.compile e with
-  | .ok s => (ownFn (fun _ => Summary.any) s).toOption.isSome
+  | .ok s => (ownFn (fun _ _ => Summary.any) s).toOption.isSome
   | .error _ => false
 
 /-- The arguments the body may store into -/
 def mayStore {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
     (e : Expr TypeName FunName GlobalName σ Γ τ) : Option (List Bool) :=
   match Compile.compile e with
-  | .ok s => (ownFn (fun _ => Summary.any) s).toOption.map (·.1)
+  | .ok s => (ownFn (fun _ _ => Summary.any) s).toOption.map (·.1)
   | .error _ => none
 
 /-- The arguments the value of the body may refer to -/
 def mayRefer {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
     (e : Expr TypeName FunName GlobalName σ Γ τ) : Option (List Bool) :=
   match Compile.compile e with
-  | .ok s => (ownFn (fun _ => Summary.any) s).toOption.map (·.2)
+  | .ok s => (ownFn (fun _ _ => Summary.any) s).toOption.map (·.2)
   | .error _ => none
 
 /-! ## The hand-written terms -/
@@ -116,9 +124,9 @@ def updateKeep : TStmt ⟨[], []⟩ [.slice U32T, U32T] (.result (.tuple [.slice
       (.cons (.var .zero) (.cons (.uscalarLit .Usize 0 (by decide)) (.cons (.var (.succ .zero)) .nil))))
     .var (.ret (.tuple (.cons (.var (.succ .zero)) (.cons (.var .zero) .nil))))
 
-#guard (ownFn (fun _ => Summary.any) updateDrop).toOption == some ([true, false], [true, false])
+#guard (ownFn (fun _ _ => Summary.any) updateDrop).toOption == some ([true, false], [true, false])
 
-#guard match ownFn (fun _ => Summary.any) updateKeep with
+#guard match ownFn (fun _ _ => Summary.any) updateKeep with
   | .error (.useAfterStore 1) => true
   | _ => false
 
@@ -176,7 +184,7 @@ def arr_from_slice.deep : DeepExpr ⟨[], []⟩ [Arr4, SliceT] (.result Arr4) :=
 def lives {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
     (e : Expr TypeName FunName GlobalName σ Γ τ) : Bool :=
   match Compile.compile e with
-  | .ok s => lifeFn (fun _ => Summary.any) s
+  | .ok s => lifeFn (fun _ _ => Summary.any) s
   | .error _ => false
 
 -- the iterator on an array parameter is a view of a local of the function: it is returned
@@ -211,10 +219,10 @@ def branchParam : TStmt ⟨[], []⟩ [.bool, Arr4, SliceT] (.result UsizeT) :=
     (.ret (.call (.prim .sliceLen) [U32T] [] [SliceT] UsizeT rfl rfl (.cons (.var .zero) .nil)))
 
 -- both pass the ownership discipline: no cell is stored into
-#guard (ownFn (fun _ => Summary.any) branchLocal).toOption.isSome
-#guard (ownFn (fun _ => Summary.any) branchParam).toOption.isSome
-#guard !lifeFn (fun _ => Summary.any) branchLocal
-#guard lifeFn (fun _ => Summary.any) branchParam
+#guard (ownFn (fun _ _ => Summary.any) branchLocal).toOption.isSome
+#guard (ownFn (fun _ _ => Summary.any) branchParam).toOption.isSome
+#guard !lifeFn (fun _ _ => Summary.any) branchLocal
+#guard lifeFn (fun _ _ => Summary.any) branchParam
 
 /-! ## The types which hold a view (phases M.4 and M.5)
 
@@ -316,7 +324,7 @@ def pair_local.deep : DeepExpr ⟨[], []⟩ [Arr4, U32T] PairSU :=
 
 -- a structure is killed by a store into the cell of its field
 #guard match Compile.compile pair_view_keep.deep with
-  | .ok s => match ownFn (fun _ => Summary.any) s with
+  | .ok s => match ownFn (fun _ _ => Summary.any) s with
     | .error (.useAfterStore _) => true
     | _ => false
   | .error _ => false
@@ -492,7 +500,7 @@ def vs_local.deep : DeepExpr ⟨[], []⟩ [Arr4] (.result (.adt (.builtin .vec) 
 def refusal {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
     (e : Expr TypeName FunName GlobalName σ Γ τ) : Option String :=
   match Compile.compile e with
-  | .ok s => match ownFn (fun _ => Summary.any) s with
+  | .ok s => match ownFn (fun _ _ => Summary.any) s with
     | .error v => some (reprStr v)
     | .ok _ => none
   | .error _ => some "not compiled"
@@ -532,5 +540,69 @@ def refusal {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
 #guard !lives vs_local.deep
 -- the iterators are not rendered on a buffer of memory values
 #guard refusal ss_iter.deep == some "Aeneas.Deep.Mem.Violation.nested \"Aeneas.Deep.Prim.sliceIter\""
+
+/-! ## The type parameters which hold views (phase M.5c)
+
+The body of a generic function is checked at an instance: the discipline knows which type
+parameters are instantiated with a type which holds views (`TVars`). A value at the type of
+such a parameter has roots, and a container of such values is a buffer of memory values. -/
+
+/-- The summary of a term at the instance whose type parameters hold views as `bits` say -/
+def summaryAt {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName} (bits : List Bool)
+    (e : Expr TypeName FunName GlobalName σ Γ τ) : Option (List Bool × List Bool) :=
+  letI : TVars TypeName := ⟨fun i => bits.getD i false, fun _ => none⟩
+  match Compile.compile e with
+  | .ok s => (ownFn (fun _ _ => Summary.any) s).toOption
+  | .error _ => none
+
+/-- `fn gen_push<T>(v: Vec<T>, x: T) -> Vec<T> { v.push(x); v }` -/
+def gen_push.deep {T : Type} :
+    DeepExpr ⟨[T], []⟩ [.adt (.builtin .vec) [.var 0] [], .var 0] (.result (.adt (.builtin .vec) [.var 0] [])) :=
+  .call (.prim .vecPush) [.var 0] [] [.adt (.builtin .vec) [.var 0] [], .var 0]
+    (.result (.adt (.builtin .vec) [.var 0] [])) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))
+
+-- a type parameter may hold a view at an instance, and not at another
+#guard (letI : TVars TypeName := ⟨fun _ => true, fun _ => none⟩; viewShape (N := TypeName) (.var 0))
+#guard (letI : TVars TypeName := ⟨fun _ => true, fun _ => none⟩; deepTy (N := TypeName) (.var 0))
+#guard !viewShape (N := TypeName) (.var 0) && !deepTy (N := TypeName) (.var 0)
+
+-- `pair_swap<T>`: its value is a value of the model when `T` holds no view, and refers to its
+-- argument when it does
+#guard summaryAt [false] (pair_swap.deep (T := Unit)) == some ([false], [false])
+#guard summaryAt [true] (pair_swap.deep (T := Unit)) == some ([false], [true])
+#guard summaryAt [true] (mk_some.deep (T := Unit)) == some ([false], [true])
+-- `gen_push<T>`: the vector refers to the element pushed when `T` holds views (the buffer is
+-- then a buffer of memory values)
+#guard summaryAt [false] (gen_push.deep (T := Unit)) == some ([true, false], [true, false])
+#guard summaryAt [true] (gen_push.deep (T := Unit)) == some ([true, false], [true, true])
+
+local notation "PairSS" => Ty.adt (TypeRef.crate TypeName.Pair) [SliceT, SliceT] []
+
+/-- `let p = pair_swap(Pair { x: s, y: t }); p.x.update(0, v)`: `pair_swap` at a type of
+slices; the first slice of the swapped pair is `t` -/
+def swap_set.deep : DeepExpr ⟨[], []⟩ [SliceT, SliceT, U32T] (.result SliceT) :=
+  .let_ (.call (.crate FunName.pair_swap) [SliceT] [] [PairSS] PairSS rfl rfl
+          (.cons (.ctor (.crate TypeName.Pair) 0 [SliceT, SliceT] [] [SliceT, SliceT] rfl
+            (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .nil)) .var
+    -- p=0, s=1, t=2, v=3
+    (.call (.prim .sliceUpdate) [U32T] [] [SliceT, UsizeT, U32T] (.result SliceT) rfl rfl
+      (.cons (.proj (.crate TypeName.Pair) 0 [SliceT, SliceT] [] SliceT rfl (.var .zero))
+        (.cons (.uscalarLit .Usize 0 (by decide))
+          (.cons (.var (.succ (.succ (.succ .zero)))) .nil))))
+
+/-- The summaries the printer computes for `pair_swap` and its caller: one for each instance
+of `pair_swap` -/
+def swapTable : List ((String × List Bool) × List Bool × List Bool) :=
+  (CPrint.memOracle (N := TypeName) (F := FunName) (G := GlobalName)
+    [⟨CPrint.ctorName FunName.pair_swap, 1, 0, _, _, _, pair_swap.deep (T := Unit)⟩,
+     ⟨"swap_set", 0, 0, _, _, _, swap_set.deep⟩]).1
+
+-- the instance of `pair_swap` at a type which holds views is found from the call
+#guard swapTable.lookup ("pair_swap", [false]) == some ([false], [false])
+#guard swapTable.lookup ("pair_swap", [true]) == some ([false], [true])
+-- the caller: the store through the slice of the swapped pair is into both arguments (the
+-- pair has the roots of both), and its value refers to them
+#guard swapTable.lookup ("swap_set", []) == some ([true, true, false], [true, true, false])
 
 end Aeneas.Deep.Tests.Mem

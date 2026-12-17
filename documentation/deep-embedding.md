@@ -562,11 +562,12 @@ afterwards. The printer runs three checks on every body, and reports a refusal b
   variable, a temporary) leaves the block which declares it. Not proved: the memory
   semantics does not free the locals.
 - a type `holding a view`: an array or a slice iterator with elements holding a slice, a
-  vector or an iterator; a type argument of a function or a global holding one. The memory
-  semantics holds these by value, where the C would hold a pointer. A structure or an
-  enumeration with a field which is a view is supported (phase M.5): the memory semantics
-  holds it with its fields, as the C `struct` holds the pointer. So is a vector or a slice
-  whose elements hold views (phase M.5b): its buffer is a buffer of memory values.
+  vector or an iterator; a global holding one. The memory semantics holds these by value,
+  where the C would hold a pointer. A structure or an enumeration with a field which is a
+  view is supported (phase M.5): the memory semantics holds it with its fields, as the C
+  `struct` holds the pointer. So is a vector or a slice whose elements hold views (phase
+  M.5b): its buffer is a buffer of memory values. So is a generic function at a type which
+  holds views (phase M.5c): each instance is checked on its own.
 - `ownership: nested …`: an operation on a vector or a slice whose elements hold views which
   the memory semantics does not render on such a buffer (the slice iterators).
 
@@ -644,7 +645,7 @@ The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
 
 ```lean
 -- Aeneas/Deep/Tests/Mem.lean: the summary of `fn(s: &mut [u32], x: u32) { s[0] = x }`
-#guard (ownFn (fun _ => Summary.any) updateDrop).toOption == some ([true, false], [true, false])
+#guard (ownFn (fun _ _ => Summary.any) updateDrop).toOption == some ([true, false], [true, false])
 ```
 
 ```lean
@@ -670,9 +671,25 @@ The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
 #guard refusal vv_push_twice.deep == some "Aeneas.Deep.Mem.Violation.aliasedArgs"
 ```
 
-The model does not represent a view held inside an array or at the type of a type parameter
-of a function (an array of slices, `f::<&mut [u8]>`): there a value is a snapshot, which a C
-pointer is not, and the printer refuses these types. A value has one set of roots, so a loop
+- **An instance of a generic function** (phase M.5c). The body of a generic function is one
+  statement, with type variables; the C is printed once per instance. The memory semantics,
+  the read-back and the discipline are those of the body at an instance (`Mem.TVars`): which
+  type parameters are instantiated with a type which holds views, and with which descriptor.
+  A value at the type of such a parameter is a view like another, which the body only moves;
+  it is read back at the descriptor of the instance. A summary is the summary of an instance:
+  the oracle of the callees is asked for a function at the type parameters which hold views
+  at the call.
+
+```lean
+-- Aeneas/Deep/Tests/Mem.lean: `pair_swap<T>` returns a value of the model when `T` holds no
+-- view, and a value which refers to its argument when it does
+#guard summaryAt [false] (pair_swap.deep (T := Unit)) == some ([false], [false])
+#guard summaryAt [true] (pair_swap.deep (T := Unit)) == some ([false], [true])
+```
+
+The model does not represent a view held inside an array (an array of slices): there a value
+is a snapshot, which a C pointer is not, and the printer refuses these types. A value has
+one set of roots, so a loop
 whose state holds two views is refused, a structure is killed as a whole by a store through
 one of its fields, and a row of a vector of vectors which is borrowed and stored into cannot
 be written back (`vv[i].push(x)`). The contracts of the callees are

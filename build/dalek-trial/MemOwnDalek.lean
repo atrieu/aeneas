@@ -6,13 +6,18 @@ import Curve25519Dalek.SubtleModels
 `Mem.execM_of_execU`; the C printer runs it since phase M.4) against the former discipline of
 the printer (`Own.check`, phase M.0), on the generic bodies of a crate: how many bodies each
 accepts, the bodies the former accepts which the proved one refuses, and the bodies the check
-of the lifetime of the locals (`Mem.lifeFn`) refuses. -/
+of the lifetime of the locals (`Mem.lifeFn`) refuses. The bodies are checked at the instances
+none of whose type parameters holds a view (`Mem.TVars.flat`). -/
 
 namespace MemOwn
 open Lean Meta Elab Command Aeneas.Deep Aeneas.Deep.CPrint Aeneas.Deep.Compile
 
 def run {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
-    [DecidableEq N] (fns : List (AnyDeep N F G)) : String := Id.run do
+    [DecidableEq N] (fns : List (AnyDeep N F G)) : String :=
+  -- the generic bodies, at the instances none of whose type parameters holds a view (the
+  -- summaries are those of the instances, phase M.5c)
+  letI : Mem.TVars N := Mem.TVars.flat
+  Id.run do
   let lookup (table : List (String × List Bool)) (f : F) (i : Nat) : Bool :=
     match table.lookup (ctorName f) with
     | some flags => flags.getD i true

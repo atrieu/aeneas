@@ -2,7 +2,7 @@ module
 public import Aeneas.Deep.Mem
 @[expose] public section
 
-/-! # The memory semantics of the IR (phases M.2, M.5 and M.5b)
+/-! # The memory semantics of the IR (phases M.2, M.5, M.5b and M.5c)
 
 `Stmt.execM` interprets a statement of the IR over the heap of `Aeneas/Deep/Mem.lean`, on
 memory values: it is the unchecked semantics `Stmt.execU` (`Aeneas/Deep/Unchecked.lean`) with
@@ -32,7 +32,11 @@ of the model on the values its operands read back to (`ofM`), its result held by
   `push` and the store of an element (`sliceUpdate`, the setter of a borrow) store the memory
   value of the element, and an element read (`[i]`, a borrow) is its memory value, a view of
   what the container refers to. The slice iterators and the arrays of such elements are not
-  rendered on memory values: the discipline refuses them.
+  rendered on memory values: the discipline refuses them;
+- **the type parameters** (phase M.5c): the semantics is the one of an instance of the body
+  (`TVars`). A value at the type of a type parameter is passed as it is, a view when the
+  parameter is instantiated with a type which holds views, and a container of such values is
+  then a buffer of memory values (`deepTy` of a type variable is its instance's).
 
 Everything else (the scalar operations, the ADTs none of whose fields refers to a cell, the
 arrays held by value, the range iterators, the borrows of the elements of an array, whose
@@ -68,7 +72,7 @@ def MVal.usize? : MVal → Option Usize
   | _ => none
 
 section
-variable {N : Type} [TypeNames N]
+variable {N : Type} [TypeNames N] [TVars N]
 
 
 /-! ## Bindings
@@ -324,7 +328,7 @@ structure Impl (N F : Type) : Type 1 where
 /-- A call, on the memory values of its arguments: the memory implementation of a function of
 the crate; a primitive on views, or else the function of the model (`flat`: its value on the
 values of the arguments) -/
-def callM {N F : Type} [TypeNames N] (I : Impl N F) (σ : TyEnv) (f : FunRef F) (targs : List (Ty N))
+def callM {N F : Type} [TypeNames N] [TVars N] (I : Impl N F) (σ : TyEnv) (f : FunRef F) (targs : List (Ty N))
     (cargs : List CArg) (inputs : List (Ty N)) (ent : Option MVal) (ms : List MVal) (h : Heap)
     (flat : Option (MVal × Heap)) : Option (MVal × Heap) :=
   match f with
@@ -332,7 +336,7 @@ def callM {N F : Type} [TypeNames N] (I : Impl N F) (σ : TyEnv) (f : FunRef F) 
   | .prim p => (primM σ p targs inputs ent ms h).getD flat
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [TVars N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
 
 variable (I : Impl N F)
 

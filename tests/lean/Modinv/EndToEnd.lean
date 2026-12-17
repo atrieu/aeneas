@@ -149,7 +149,7 @@ printer runs its checks on the body with nothing known of the callees) -/
 def showC {Γ : List (Ty TypeName)} {τ : Ty TypeName} (f : String)
     (e : Expr TypeName FunName GlobalName ⟨[], []⟩ Γ τ) : IO Unit :=
   IO.println (CPrint.printFunction (N := TypeName) (F := FunName) (G := GlobalName)
-    (fun _ => Mem.Summary.any) [] [] [] f e).text
+    (fun _ _ => Mem.Summary.any) [] [] [] f e).text
 
 /--
 info: uint64_t inv_mod(uint64_t p0) {

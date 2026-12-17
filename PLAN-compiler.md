@@ -341,9 +341,10 @@ the views and its simulation" and "M.4 The printer on the memory semantics".
 
 M.5 was started on 2026-12-15 with the structures and the enumerations which hold a view (the
 log, "M.5 The structures which hold a view"), and continued on 2026-12-17 with the vectors
-and the slices whose elements hold views ("M.5b The containers of containers"); the arrays of
-such elements, the stores into an element of a container of containers, and the type
-parameters of the functions are left.
+and the slices whose elements hold views ("M.5b The containers of containers") and with the
+type parameters of the functions ("M.5c The type parameters which hold views"); the arrays of
+elements which hold views, the iterators on them, and the stores into an element of a
+container of containers are left.
 
 ### Risks
 
@@ -3861,3 +3862,81 @@ vector by its pointer, the store through a row is into its buffer): 47 checks, a
 - *A store into an element* (above), with the roots by field and by position.
 - *M.5c*, the type parameters of the functions; the crate level and the lifetimes in the
   model, as after M.4.
+
+### M.5c The type parameters which hold views (2026-12-17)
+
+The body of a generic function is one statement, over descriptors with type variables, and
+the C is printed once per instance. The memory model read a value at the type of a type
+parameter by value only, and the discipline gave it no root: sound for the instances at
+types which hold no view, which is what the printer required (`a type argument holding a
+view` was refused). The memory semantics, the read-back and the discipline are now those of
+the body *at an instance*, and the printer checks and prints the instances at types which
+hold views. On dalek nothing changes: no instance was refused for its type arguments.
+
+**The instance: `TVars`.** Which type parameters are instantiated with a type which holds
+views (`holds`), and the closed descriptors they are instantiated with (`desc`). It is a
+class, for one reason: nearly every definition and lemma of phase M depends on it (through
+the read-back), and an instance argument threads it through the 7,000 lines without touching
+their text; the sections declare `[TVars N]`. There is no global instance (`TVars.flat`, no
+parameter holds a view, is a definition which the tests make a local instance): a definition
+which forgot the variable would silently be about the flat instances, and it does not
+elaborate instead. `execM_of_execU` and `fnM_ok` hold for any instance.
+
+**The read-back.** At `.var i`: a value held by value as before; any other memory value, when
+`holds i`, at the descriptor `desc i`, cast to the type of the parameter (`ofM_var`). The
+descriptor is closed (`Ty.vars = 0`, checked by the clause): the measure of the read-back
+gets a component before the size of the type, the number of type variables of the type, which
+is what decreases there (the memory value is the same, and the descriptor is no smaller).
+When `holds i` is false only values of the model read back, so a type parameter which holds
+no view is a flat type (`locs_of_flat`), whatever the descriptor.
+
+**The types.** `holdsF` and `viewShapeF` at `.var i` are `holds i`: a value at the type of
+the parameter has roots, a variable of that type keeps them, and a vector or a slice of such
+values is a buffer of memory values (M.5b), so that `Vec<T>` in a generic body is, at each
+instance, the buffer the C has.
+
+**The semantics** has no new clause: a generic body can only move a value of the type of a
+parameter (into a variable, a tuple, a structure, a buffer, a call), and `execM` moves memory
+values as they are. What it does with one by value (an array literal, a primitive on arrays)
+is refused at such an instance, by the type check of the printer or as `nested` (M.5b).
+
+**The summaries are those of an instance.** `pair_swap<T>(p: Pair<T, T>) -> Pair<T, T>`
+returns a value of the model when `T` holds no view, and a value which refers to its
+argument when it does. The oracle is `F → List Bool → Summary`: at a call, the discipline
+asks for the callee at the type parameters which hold views there (`targs.map deepTy`, the
+type variables of the caller resolved by its own instance), and `CallOK` is the contract for
+that summary. `ownFn` returns the summary of the body at the instance it is checked at.
+
+**The proof** is the same proof: the instance is a variable of the sections, 28 lemmas which
+do not depend on it say so (`omit`), one case is new in the frame of the read-back and one
+in `locs_of_flat` (a type parameter which holds no view). No `sorry`; `propext`,
+`Classical.choice`, `Quot.sound`.
+
+**The printer.** `printFunction` checks the body at the instance it prints (`tvarsOf`: the
+bits are `deepTy` of the closed type arguments), and the refusal of the type arguments is
+gone. `memOracle` computes a summary for each function at each instance: the instances with
+no type parameter holding a view, as before, and those which the bodies call, transitively
+(found from the call sites, `Stmt.calls`); the table is keyed by the name and the bits.
+
+**Tests.** `Tests/Mem.lean`: `viewShape` and `deepTy` of a type variable at two instances; the
+summaries of `pair_swap`, `mk_some` and of a generic `push` (`gen_push`) at the instance
+where `T` holds no view and at the one where it does (the vector then refers to the element
+pushed); `swap_set`, a closed function which calls `pair_swap` at a type of slices and stores
+through the first slice of the result; the table `memOracle` computes for the two: one entry
+for each instance of `pair_swap`, the one at slices found from the call. `swap_set` is in the
+differential test of the C, which prints `pair_swap__slice_u32` (refused before) next to
+`pair_swap__u32`: the store is into the buffer of the second argument. 48 checks, and the 9
+of `loops`, pass. `Aeneas` and `tests/lean` build.
+
+**On curve25519-dalek** (run M5e): 1,341 of the 1,616 instances, the same C file as M.5
+(`c/dalek-M5.c`); the discipline accepts the same 1,378 generic bodies at the instances with
+no view-holding parameter, and the summaries are a fixpoint. The L program is unchanged.
+
+**Left.**
+- *The crate level*, as before, of which one part is now explicit: the body of a callee is
+  checked at an instance (`TVars`), and the caller reads the arguments at its own descriptors;
+  the two read-backs agree by the clause at a type parameter (`ofM_var`), and the induction
+  over the calls has to say so.
+- *Arrays whose elements hold views*, *the iterators* on a slice of such elements, *a store
+  into an element* of a container of containers, with the roots by field and by position
+  (M.5b); the lifetimes in the model (M.4).

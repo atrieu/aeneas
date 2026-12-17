@@ -4,7 +4,7 @@ public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 @[expose] public section
 
-/-! # A memory model for the views (phases M.1, M.5 and M.5b)
+/-! # A memory model for the views (phases M.1, M.5, M.5b and M.5c)
 
 The semantics of the IR is functional: a slice is a list, and the store through a mutable
 borrow returns a new slice, the old one still being a value. The C printer renders slices,
@@ -56,8 +56,13 @@ a recursion on the number of cells the memory value refers to (a view of a cell 
 values refers to one cell more than its elements do), then on the memory value, then on the
 type.
 
-What this model does *not* represent is a view held inside an array or at the type of a type
-parameter of a function: an array of slices, a type parameter instantiated with a slice. Such
+**The type parameters** (phase M.5c). The body of a generic function has descriptors with type
+variables, and the read-back is the one of an *instance* (`TVars`): a value at the type of a
+type parameter is a value of the model, unless the parameter is instantiated with a type which
+holds views; it is then read back at the (closed) descriptor of that type. The types which
+hold a view (`deepTy`), the semantics and the discipline are those of the instance too.
+
+What this model does *not* represent is a view held inside an array: an array of slices. Such
 a value is its functional value (a snapshot), which a C pointer is not: the printer refuses
 these types. -/
 
@@ -460,6 +465,41 @@ def fieldsByVal {N : Type} : List (Ty N) → List MVal → Bool
   | τ :: tys, m :: ms => (!isArray τ || m.isVal) && fieldsByVal tys ms
   | _, _ => true
 
+/-! ## The type parameters of an instance (phase M.5c)
+
+The body of a generic function is one statement, over descriptors with type variables; the C
+is printed once per instance. The memory semantics, the read-back and the discipline are
+those of an *instance*: they know which type parameters are instantiated with a type which
+holds views, and at which descriptor a view held at the type of a parameter reads back. -/
+
+/-- The type parameters of the instance of a function: which are instantiated with a type
+which holds views, and the (closed) descriptors of the types they are instantiated with. With
+the default instance no type parameter holds a view: a value at the type of a parameter is a
+value of the model. -/
+class TVars (N : Type) where
+  holds : Nat → Bool
+  desc : Nat → Option (Ty N)
+
+/-- No type parameter holds a view -/
+@[instance_reducible] def TVars.flat {N : Type} : TVars N := ⟨fun _ => false, fun _ => none⟩
+
+mutual
+  /-- The number of type variables of a descriptor -/
+  def _root_.Aeneas.Deep.Ty.vars {N : Type} : Ty N → Nat
+    | .var _ => 1
+    | .tuple tys => Tys.vars tys
+    | .adt _ targs _ => Tys.vars targs
+    | .array τ _ => τ.vars
+    | .slice τ => τ.vars
+    | .result τ => τ.vars
+    | .arrow a b => a.vars + b.vars
+    | .controlFlow a b => a.vars + b.vars
+    | _ => 0
+  def _root_.Aeneas.Deep.Tys.vars {N : Type} : List (Ty N) → Nat
+    | [] => 0
+    | τ :: tys => τ.vars + Tys.vars tys
+end
+
 section
 variable {N : Type} [TypeNames N]
 
@@ -520,12 +560,16 @@ theorem structOf_of_canon {T : TypeRef N} {ρ : TyEnv} {v : Nat} {Δ' : List Typ
   rw [dite_eq_left_of_eq_true (eq_true ⟨rfl, rfl, rfl, hv⟩)]
   exact ite_eq_left hc
 
+variable [TVars N]
+
 /-! ## The types which hold a view (phase M.5b) -/
 
 /-- May a value of this type hold a view (a slice, a vector, a slice iterator, the setter of a
 borrow)? The buffer of a container whose elements may is a cell of memory values. `fuel`
 bounds the nesting of the types: a type deeper than that is taken to. -/
 def holdsF : Nat → Ty N → Bool
+  -- a type parameter, at the instance (phase M.5c)
+  | _, .var i => TVars.holds (N := N) i
   | _, .slice _ => true
   | _, .arrow _ β => β.isSlice || β.isVec
   | 0, .array _ _ => true
@@ -547,12 +591,14 @@ def deepTy (τ : Ty N) : Bool := holdsF 64 τ
 
 /-- The measure of the read-back decreases: the number of cells the memory value refers to (a
 view of a cell of memory values refers to more cells than its elements), then its size, then
-the size of the type -/
+the number of type variables of the type (a type parameter is read at a closed descriptor),
+then the size of the type -/
 macro "mval_decreasing" : tactic => `(tactic| (
   try subst_vars
   simp_wf
   try simp only [Prod.lex_def]
-  try simp only [MVal.locs, MVal.locsL, List.length_append, List.length_cons, List.length_nil] at *
+  try simp only [MVal.locs, MVal.locsL, List.length_append, List.length_cons, List.length_nil,
+    Ty.vars, Tys.vars] at *
   try dsimp only at *
   try simp only [true_and, Nat.lt_irrefl, false_or]
   omega))
@@ -641,14 +687,26 @@ mutual
               else none
         else none
       | _ => none
-    | .var i, m => match m with | .val x => castTo (tyAt σ.types i) x | _ => none
+    | .var i, m =>
+      match m with
+      | .val x => castTo (tyAt σ.types i) x
+      -- a view at the type of a type parameter which holds views (phase M.5c): it is read at
+      -- the descriptor of the instance, a closed one
+      | m =>
+        if TVars.holds (N := N) i then
+          match TVars.desc (N := N) i with
+          | some ρ =>
+            if _hρ : ρ.vars = 0 then (ofM σ h ρ m).bind fun x => castTo (tyAt σ.types i) x
+            else none
+          | none => none
+        else none
     | .scalar ty, m => match m with | .val x => castTo ty.denote x | _ => none
     | .bool, m => match m with | .val x => castTo Bool x | _ => none
     | .char, m => match m with | .val x => castTo Char x | _ => none
     | .unit, m => match m with | .val x => castTo Unit x | _ => none
     | .str, m => match m with | .val x => castTo Str x | _ => none
     | .result τ, m => match m with | .val x => castTo (Result (τ.denote σ)) x | _ => none
-  termination_by τ m => (m.locs.length, sizeOf m, sizeOf τ)
+  termination_by τ m => (m.locs.length, sizeOf m, τ.vars, sizeOf τ)
   decreasing_by all_goals mval_decreasing
   /-- The value of a tuple -/
   noncomputable def ofMT (σ : TyEnv) (h : Heap) : (tys : List (Ty N)) → MVal → Option (Tys.denoteTuple σ tys)
@@ -660,14 +718,14 @@ mutual
         (ofM σ h τ a).bind fun x => (ofMT σ h (τ' :: tys) b).map fun y => (x, y)
       | .val x => castTo (τ.denote σ × Tys.denoteTuple σ (τ' :: tys)) x
       | _ => none
-  termination_by tys m => (m.locs.length, sizeOf m, sizeOf tys)
+  termination_by tys m => (m.locs.length, sizeOf m, Tys.vars tys, sizeOf tys)
   decreasing_by all_goals mval_decreasing
   /-- The values of a list of memory values, at their types -/
   noncomputable def ofMs (σ : TyEnv) (h : Heap) : (tys : List (Ty N)) → List MVal → Option (Env N σ tys)
     | [], [] => some .nil
     | τ :: tys, m :: ms => (ofM σ h τ m).bind fun x => (ofMs σ h tys ms).map fun xs => x ::ₑ xs
     | _, _ => none
-  termination_by tys ms => ((MVal.locsL ms).length, sizeOf ms, sizeOf tys)
+  termination_by tys ms => ((MVal.locsL ms).length, sizeOf ms, Tys.vars tys, sizeOf tys)
   decreasing_by all_goals mval_decreasing
   /-- The values of the memory values of a cell, at the type of its elements. Each refers to
   `bound` cells at most: the read-back of the elements of a cell terminates because a view
@@ -679,7 +737,7 @@ mutual
       if _hb : m.locs.length ≤ bound then
         (ofM σ h τ m).bind fun x => (ofML σ h τ bound ms).map fun xs => x :: xs
       else none
-  termination_by ms => (bound, sizeOf ms, sizeOf τ)
+  termination_by ms => (bound, sizeOf ms, τ.vars, sizeOf τ)
   decreasing_by all_goals mval_decreasing
 end
 
@@ -739,6 +797,15 @@ end
 @[simp] theorem ofM_val_self (τ : Ty N) (x : τ.denote σ) : ofM σ h τ (.val x) = some x := by
   rw [ofM_val, castTo_self]
 
+/-- A memory value which is not held by value, at the type of a type parameter which holds
+views (phase M.5c): it reads back at the descriptor the parameter is instantiated with -/
+theorem ofM_var {i : Nat} {ρ : Ty N} {m : MVal} (hh : TVars.holds (N := N) i = true)
+    (hd : TVars.desc (N := N) i = some ρ) (hρ : ρ.vars = 0) (hm : m.isVal = false) :
+    ofM (N := N) σ h (.var i) m = (ofM σ h ρ m).bind fun x => castTo (tyAt σ.types i) x := by
+  cases m
+  case val => simp [MVal.isVal] at hm
+  all_goals simp only [ofM, hh, hd, hρ, ite_true, dite_true]
+
 mutual
   /-- The memory value of a value reads back to it -/
   theorem ofM_toM : ∀ (τ : Ty N) (x : τ.denote σ), ofM σ h τ (toM σ τ x) = some x
@@ -766,6 +833,7 @@ mutual
       simp [toMT, ofMT, ofM_toM τ x.1, ofMT_toMT (τ' :: tys) x.2]
 end
 
+omit [TVars N] in
 mutual
   /-- The memory value of a value of the model refers to no cell -/
   theorem locs_toM : ∀ (τ : Ty N) (x : τ.denote σ), (toM σ τ x).locs = []
@@ -864,14 +932,40 @@ mutual
               rw [ofML_congr β.elem inner.length ms
                 (fun ℓ' hℓ' => hm ℓ' (by simp [MVal.locs, hin ℓ' hℓ']))]
       all_goals simp only [ofM]
-    | .var _, m, _ => by cases m <;> simp [ofM]
+    | .var i, m, hm => by
+      -- a view at the type of a type parameter: the frame at the descriptor of the instance
+      have key : ∀ m' : MVal, m' = m →
+          (if TVars.holds (N := N) i then
+            match TVars.desc (N := N) i with
+            | some ρ =>
+              if _hρ : ρ.vars = 0 then (ofM σ h' ρ m').bind fun x => castTo (tyAt σ.types i) x
+              else none
+            | none => none
+          else none) =
+          (if TVars.holds (N := N) i then
+            match TVars.desc (N := N) i with
+            | some ρ =>
+              if _hρ : ρ.vars = 0 then (ofM σ h ρ m').bind fun x => castTo (tyAt σ.types i) x
+              else none
+            | none => none
+          else none) := by
+        intro m' hm'
+        subst hm'
+        cases hd : TVars.desc (N := N) i with
+        | none => rfl
+        | some ρ =>
+          by_cases hρ : ρ.vars = 0
+          · simp only [hρ, dite_true]
+            rw [ofM_congr ρ m' hm]
+          · simp only [hρ, dite_false]
+      cases m <;> simp only [ofM] <;> exact key _ rfl
     | .scalar _, m, _ => by cases m <;> simp [ofM]
     | .bool, m, _ => by cases m <;> simp [ofM]
     | .char, m, _ => by cases m <;> simp [ofM]
     | .unit, m, _ => by cases m <;> simp [ofM]
     | .str, m, _ => by cases m <;> simp [ofM]
     | .result _, m, _ => by cases m <;> simp [ofM]
-  termination_by τ m => (m.locs.length, sizeOf m, sizeOf τ)
+  termination_by τ m => (m.locs.length, sizeOf m, τ.vars, sizeOf τ)
   decreasing_by all_goals mval_decreasing
   theorem ofMT_congr {h h' : Heap} : ∀ (tys : List (Ty N)) (m : MVal),
       (∀ ℓ ∈ m.locs, h'.slot ℓ = h.slot ℓ) → ofMT σ h' tys m = ofMT σ h tys m
@@ -882,7 +976,7 @@ mutual
       case pair a b =>
         rw [ofM_congr τ a (fun ℓ hℓ => hm ℓ (by simp [MVal.locs, hℓ])),
           ofMT_congr (τ' :: tys) b (fun ℓ hℓ => hm ℓ (by simp [MVal.locs, hℓ]))]
-  termination_by tys m => (m.locs.length, sizeOf m, sizeOf tys)
+  termination_by tys m => (m.locs.length, sizeOf m, Tys.vars tys, sizeOf tys)
   decreasing_by all_goals mval_decreasing
   /-- The values of a list of memory values only depend on the cells they refer to -/
   theorem ofMs_congr {h h' : Heap} : ∀ (tys : List (Ty N)) (ms : List MVal),
@@ -893,7 +987,7 @@ mutual
     | τ :: tys, m :: ms, hm => by
       rw [ofMs, ofMs, ofM_congr τ m (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ])),
         ofMs_congr tys ms (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ]))]
-  termination_by tys ms => ((MVal.locsL ms).length, sizeOf ms, sizeOf tys)
+  termination_by tys ms => ((MVal.locsL ms).length, sizeOf ms, Tys.vars tys, sizeOf tys)
   decreasing_by all_goals mval_decreasing
   /-- The values of the elements of a cell only depend on the cells they refer to -/
   theorem ofML_congr {h h' : Heap} : ∀ (τ : Ty N) (bound : Nat) (ms : List MVal),
@@ -905,7 +999,7 @@ mutual
         rw [ofM_congr τ m (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ])),
           ofML_congr τ bound ms (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ]))]
       · simp only [ofML, hb, ↓reduceDIte]
-  termination_by τ bound ms => (bound, sizeOf ms, sizeOf τ)
+  termination_by τ bound ms => (bound, sizeOf ms, τ.vars, sizeOf τ)
   decreasing_by all_goals mval_decreasing
 end
 

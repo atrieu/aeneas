@@ -4,7 +4,7 @@ public import Aeneas.Deep.MemExec
 public import Aeneas.Deep.MemOwn
 @[expose] public section
 
-/-! # The memory semantics simulates the functional one (phases M.3, M.5 and M.5b)
+/-! # The memory semantics simulates the functional one (phases M.3, M.5, M.5b and M.5c)
 
 On a body which passes the ownership discipline (`ownStmt`, `Aeneas/Deep/MemOwn.lean`), a run
 of the unchecked semantics which returns a value is a run of the memory semantics
@@ -39,7 +39,12 @@ location holds (`Heap.slot`): a cell of values or a cell of memory values. A vie
 memory values which reads back refers to the cells of its elements (`Heap.segN_locs`), so the
 invariants on the cells a memory value refers to need no reachability; the stores of an
 element are `Heap.storeN_ok` and `ofML_store`, and the element stored shares no cell with the
-container because their roots are disjoint. -/
+container because their roots are disjoint.
+
+**The instances** (phase M.5c). Everything here is about the body of a function at an
+instance of its type parameters (`TVars`, any): a value at the type of a parameter which
+holds views is a memory value like another, which the body only moves. The contract of a
+call is for the summary of the callee at its instance. -/
 
 namespace Aeneas.Deep.Mem
 
@@ -194,7 +199,7 @@ theorem Step.putN {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) {ℓ r : 
   · exact Heap.slot_putN_ne h ms hℓ
 
 section
-variable {N : Type} [TypeNames N] {σ : TyEnv}
+variable {N : Type} [TypeNames N] [TVars N] {σ : TyEnv}
 
 /-- A memory value rooted away from the stores of a step reads back to the same value after
 it, and is rooted at the same roots -/
@@ -559,7 +564,11 @@ theorem locs_of_flatF : ∀ (f : Nat) (τ : Ty N) (m : MVal) (x : τ.denote σ),
           rw [Bool.not_eq_true, List.any_eq_false] at hΔ'
           simpa [ha] using hΔ' φ hφΔ
       · cases hx
-  | f, .var _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+  | f, .var i, m, _, hv, hx => by
+    -- a type parameter which holds no view at the instance
+    have hh : TVars.holds (N := N) i = false := by cases f <;> simpa [viewShapeF] using hv
+    cases m <;> simp only [ofM, hh, Bool.false_eq_true, ite_false] at hx <;>
+      first | rfl | contradiction
   | f, .scalar _, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
   | f, .bool, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
   | f, .char, m, _, _, hx => by cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
@@ -789,7 +798,7 @@ back one by one (`ofML`), in a heap which holds the same at the cells they refer
 among the cells of the view (`Heap.segN`). -/
 
 section
-variable {N : Type} [TypeNames N] {σ : TyEnv}
+variable {N : Type} [TypeNames N] [TVars N] {σ : TyEnv}
 
 theorem sliceOf_of_le {α : Type} {xs : List α} (hl : xs.length ≤ Usize.max) :
     sliceOf xs = some (Slice.from xs hl) := by
@@ -1087,7 +1096,7 @@ end
 /-! ## The application of a closure -/
 
 section
-variable {N : Type} [TypeNames N] [DecidableEq N] {σ : TyEnv}
+variable {N : Type} [TypeNames N] [TVars N] [DecidableEq N] {σ : TyEnv}
 
 /-- A store through a view: the step it is, on a heap where only the cell `ℓ` changed -/
 theorem Step.of_store {ρ : Nat → Option Nat} {h h' : Heap} {ℓ r : Nat} {S : List Nat} (hd : Dom ρ h)
@@ -1393,8 +1402,8 @@ theorem mem_argRoots {may : Nat → Bool} : ∀ {rss : List (List Nat)} (k i : N
     exact Or.inr (mem_argRoots (k + 1) i hi (by rw [← hm]; congr 1; omega) hr)
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
-  (I : Impl N F) (oracle : F → Summary)
+variable {N F G : Type} [TypeNames N] [TVars N] [FunNames F N] [GlobalNames G N] {σ : TyEnv}
+  (I : Impl N F) (oracle : F → List Bool → Summary)
 
 /-- The contract of the memory implementation of a function of the crate, at a call: on
 arguments which read back to values of the model and refer to pairwise disjoint cells of the
@@ -1414,10 +1423,10 @@ def CallOK (fn : F) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty
     ∃ m h', I.call fn targs cargs ms h = some (m, h') ∧ ofM σ h' output.value m = some v ∧
       h.length ≤ h'.length ∧
       (∀ ℓ, ℓ < h.length →
-        (∀ i m', ms[i]? = some m' → (oracle fn).stores i = true → ℓ ∉ m'.locs) →
+        (∀ i m', ms[i]? = some m' → (oracle fn (targs.map deepTy)).stores i = true → ℓ ∉ m'.locs) →
         h'.slot ℓ = h.slot ℓ) ∧
       (∀ ℓ ∈ m.locs, ℓ < h'.length ∧
-        (ℓ < h.length → ∃ i m', ms[i]? = some m' ∧ (oracle fn).refers i = true ∧ ℓ ∈ m'.locs))
+        (ℓ < h.length → ∃ i m', ms[i]? = some m' ∧ (oracle fn (targs.map deepTy)).refers i = true ∧ ℓ ∈ m'.locs))
 
 /-- A call to a function of the crate which meets its contract -/
 theorem crateCall_ok {fn : F} {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
@@ -1428,8 +1437,8 @@ theorem crateCall_ok {fn : F} {targs : List (Ty N)} {cargs : List CArg} {inputs 
     (hv : Ty.toValue (h₂ ▸ Fn.apply (FunRef.impl (N := N) (.crate fn) (Ty.argEnv σ targs cargs))
       (h₁ ▸ xs.toHList) : output.denote σ) = some v) :
     ∃ m h' ρ', I.call fn targs cargs ms h = some (m, h') ∧ ofM σ h' output.value m = some v ∧
-      Rooted ρ' (argRoots (oracle fn).refers 0 rss ++ [n]) m ∧
-      Step ρ h ρ' h' (argRoots (oracle fn).stores 0 rss) := by
+      Rooted ρ' (argRoots (oracle fn (targs.map deepTy)).refers 0 rss ++ [n]) m ∧
+      Step ρ h ρ' h' (argRoots (oracle fn (targs.map deepTy)).stores 0 rss) := by
   have halloc : ∀ m ∈ ms, ∀ ℓ ∈ m.locs, ℓ < h.length := by
     intro m hm ℓ hℓ
     obtain ⟨i, hi⟩ := List.getElem?_of_mem hm
@@ -1467,7 +1476,7 @@ canonical form (`Canon`): the constructors are (the law `CtorFn.elim_ctor`), and
 of such a value is one of its fields (`ProjFn.proj_elim`). -/
 
 section
-variable {N : Type} [TypeNames N] {σ : TyEnv}
+variable {N : Type} [TypeNames N] [TVars N] {σ : TyEnv}
 
 theorem apply_curry {τ : Type} : ∀ (Δ : List Type) (g : HList Δ → τ) (xs : HList Δ),
     Fn.apply (HList.curry Δ g) xs = g xs
@@ -1482,6 +1491,7 @@ theorem apply_map {τ τ' : Type} (f : τ → τ') :
 theorem get_of_eq_some {α : Type u} (o : Option α) (a : α) (h : o = some a) (h' : o.isSome = true) :
     o.get h' = a := by subst h; rfl
 
+omit [TVars N] in
 /-- The eliminator of the instance on a value in canonical form -/
 theorem Canon.elim {T : TypeRef N} [inst : ElimFn N T] {ρ : TyEnv} {x : TypeRef.denote T ρ} {v : Nat}
     {hv : v < (TypeRef.variants T).length} {fs : HList (Tys.denote ρ ((TypeRef.variants T).getD v []))}
@@ -1492,6 +1502,7 @@ theorem Canon.elim {T : TypeRef N} [inst : ElimFn N T] {ρ : TyEnv} {x : TypeRef
   rw [get_of_eq_some _ _ (inst.elim_canon ρ)] at this
   exact this
 
+omit [TVars N] in
 /-- A constructed value is in canonical form (the β-law of the constructor) -/
 theorem Canon.ctor (T : TypeRef N) [el : ElimFn N T] (v : Nat) [ct : CtorFn N T v] (ρ : TyEnv)
     (hv : v < (TypeRef.variants T).length) (xs : HList (TypeNames.fieldTys T v ρ)) :
@@ -1501,6 +1512,7 @@ theorem Canon.ctor (T : TypeRef N) [el : ElimFn N T] (v : Nat) [ct : CtorFn N T 
   show el.elim ρ (Fn.apply (ct.ctor ρ) xs) A = _
   rw [← ct.elim_ctor ρ hv A, apply_map]
 
+omit [TVars N] in
 /-- The alternative of a structure selecting a field, applied to the fields -/
 theorem getV_structAlt (ρ : TyEnv) (V : List (List (Ty N))) (h1 : V.length = 1) (hv : 0 < V.length) (f : Nat)
     (fs : HList (Tys.denote ρ (V.getD 0 []))) :
@@ -1509,6 +1521,7 @@ theorem getV_structAlt (ρ : TyEnv) (V : List (List (Ty N))) (h1 : V.length = 1)
   simp only [Alts.getV]
   exact apply_curry _ _ fs
 
+omit [TVars N] in
 /-- The projection of a structure (one variant) in canonical form: its field -/
 theorem Canon.proj {T : TypeRef N} [el : ElimFn N T] (f : Nat) [pj : ProjFn N T f] {ρ : TyEnv}
     {x : TypeRef.denote T ρ} (h1 : (TypeRef.variants T).length = 1) {hv : 0 < (TypeRef.variants T).length}
@@ -1569,6 +1582,7 @@ theorem MVal.fields?_of_locs_nil {m : MVal} (h : m.locs = []) : m.fields? = none
     simp only [MVal.locs] at h
     simp [h]
 
+omit [TVars N] in
 theorem Env.ofHList_toHList : ∀ {Δ : List (Ty N)} (env : Env N σ Δ), Env.ofHList Δ env.toHList = env
   | [], .nil => rfl
   | _ :: _, .cons x env => by simp only [Env.toHList, Env.ofHList, Env.ofHList_toHList env]
@@ -1585,12 +1599,14 @@ theorem apply_heq {A : Type} {Δ Δ' : List Type} (h : Δ = Δ') {f : Fn Δ A} {
     {xs : HList Δ} {xs' : HList Δ'} (hx : HEq xs xs') : Fn.apply f xs = Fn.apply f' xs' := by
   subst h; cases hf; cases hx; rfl
 
+omit [TVars N] in
 theorem getD_map_tys (ρ : TyEnv) : ∀ (vs : List (List (Ty N))) (k : Nat),
     (vs.map (Tys.denote ρ)).getD k [] = Tys.denote ρ (vs.getD k [])
   | [], _ => rfl
   | _ :: _, 0 => rfl
   | _ :: vs, k + 1 => getD_map_tys ρ vs k
 
+omit [TVars N] in
 theorem get_getV {A : Type} (ρ : TyEnv) : ∀ (vs : List (List (Ty N))) (k : Nat) (hk : k < (vs.map (Tys.denote ρ)).length)
     (hk' : k < vs.length) (E : Alts (vs.map (Tys.denote ρ)) A),
     HEq (Alts.get (vs.map (Tys.denote ρ)) k hk E) (Alts.getV ρ vs k hk' E)
@@ -1604,6 +1620,7 @@ theorem get_heq {A : Type} {L L' : List (List Type)} (h : L = L') (E : Alts L A)
     (k : Nat) (hk : k < L.length) (hk' : k < L'.length) : HEq (Alts.get L k hk E) (Alts.get L' k hk' E') := by
   subst h; cases hE; rfl
 
+omit [TVars N] in
 /-- The alternatives of a `switch`, cast to those of the eliminator of the structure: the
 alternative of a variant, on the same fields -/
 theorem getV_cast {A : Type} {ρ : TyEnv} {shape vs : List (List (Ty N))}
@@ -1622,7 +1639,7 @@ theorem getV_cast {A : Type} {ρ : TyEnv} {shape vs : List (List (Ty N))}
 
 variable [DecidableEq N]
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 /-- The descriptors of the fields of a branch of a `switch` which passes the check of the
 shapes: those of the variant -/
 theorem zipWith_beq_getD (targs : List (Ty N)) (cargs : List CArg) :
@@ -1639,6 +1656,7 @@ theorem zipWith_beq_getD (targs : List (Ty N)) (cargs : List CArg) :
     simp only [List.zipWith_cons_cons, List.all_cons, Bool.and_eq_true] at h
     simpa using zipWith_beq_getD targs cargs shape vs (by simpa using hl) h.2 k (by simpa using hk)
 
+omit [TVars N] in
 theorem switchShape_getD {T : TypeRef N} {targs : List (Ty N)} {cargs : List CArg}
     {shape : List (List (Ty N))} (h : switchShape T targs cargs shape = true) (k : Nat)
     (hk : k < (TypeRef.variants T).length) :
@@ -1667,7 +1685,7 @@ theorem fieldVals_ok (h : Heap) : ∀ {tys : List (Ty N)} {ms : List MVal} {xs :
     · exact ⟨m :: ms', by simp [fieldVals, ha, hf], by simp [ofMs, hx₁, hv],
         by simp [fieldsByVal, ha, hb]⟩
 
-omit [TypeNames N] [DecidableEq N] in
+omit [TVars N] [TypeNames N] [DecidableEq N] in
 /-- A field of array type of a structure held with its fields is held by value -/
 theorem fieldsByVal_getElem : ∀ {tys : List (Ty N)} {ms : List MVal}, fieldsByVal tys ms = true →
     ∀ (f : Nat) (τ : Ty N) (m : MVal), tys[f]? = some τ → ms[f]? = some m → isArray τ = true →
@@ -1789,8 +1807,8 @@ end
 /-! ## Expressions -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunNames F N] [GlobalNames G N] [DecidableEq N] {σ : TyEnv}
-  (I : Impl N F) (oracle : F → Summary)
+variable {N F G : Type} [TypeNames N] [TVars N] [FunNames F N] [GlobalNames G N] [DecidableEq N] {σ : TyEnv}
+  (I : Impl N F) (oracle : F → List Bool → Summary)
 
 /-- The outcome of the evaluation of an expression of value `x`, from a heap `h` and its
 ownership map: a memory value which reads back to `x`, rooted at `rs`, after a step which
@@ -1800,14 +1818,14 @@ def EvalOK (ρ : Nat → Option Nat) (h : Heap) (τ : Ty N) (x : τ.denote σ) (
   ∃ m h' ρ', res = some (m, h') ∧ ofM σ h' τ m = some x ∧ Rooted ρ' rs m ∧ Step ρ h ρ' h' S ∧
     ∀ r ∈ S, r ∉ held
 
-omit [DecidableEq N] in
+omit [TVars N] [DecidableEq N] in
 theorem headVar?_eq {Γ : List (Ty N)} {τ : Ty N} {tys : List (Ty N)} (e : IExpr N F G σ Γ τ)
     (es : IExprs N F G σ Γ tys) {j : Nat} (h : (IExprs.cons e es).headVar? = some j) :
     ∃ v : Var N Γ τ, e = .var v ∧ v.toNat = j := by
   cases e <;> simp [IExprs.headVar?, IExpr.var?] at h
   exact ⟨_, rfl, h⟩
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem arrayShape_eq {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     (h : arrayShape targs cargs inputs = true) :
     ∃ τ k, targs = [τ] ∧ cargs = [k] ∧ inputs = [.array τ k] := by
@@ -1890,7 +1908,7 @@ theorem ownCall_stored {Γ : List (Ty N)} {inputs : List (Ty N)} {ctx : List VIn
       · cases ho
       · own_same ho
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_arrayToSlice {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .arrayToSlice targs cargs inputs output = true) :
     ∃ τ k, targs = [τ] ∧ cargs = [k] ∧ inputs = [.array τ k] ∧ output = .slice τ := by
@@ -1902,7 +1920,7 @@ theorem primShape_arrayToSlice {targs : List (Ty N)} {cargs : List CArg} {inputs
     cases ht
     exact ⟨_, _, rfl, hc, hi, isSliceOf_eq h.2⟩
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_vecNew {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .vecNew targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [] ∧ output = .adt (.builtin .vec) [τ] [] := by
@@ -2537,7 +2555,7 @@ theorem Alts.all_map_mono {A : Type} {P Q : A → Prop} (hPQ : ∀ a, P a → Q 
   | [], _, _ => trivial
   | Δ :: shape, (a, as), h => ⟨Fn.all_map_mono hPQ Δ a h.1, Alts.all_map_mono hPQ shape as h.2⟩
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_arrayIntoIter {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .arrayIntoIter targs cargs inputs output = true) :
     ∃ τ k, targs = [τ] ∧ cargs = [k] ∧ inputs = [.array τ k] ∧
@@ -2550,7 +2568,7 @@ theorem primShape_arrayIntoIter {targs : List (Ty N)} {cargs : List CArg} {input
     cases ht
     exact ⟨_, _, rfl, hc, hi, isIterOf_eq h.2⟩
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_sliceIter {p : Prim} (hp : p = .sliceIter ∨ p = .sliceIntoIter) {targs : List (Ty N)}
     {cargs : List CArg} {inputs : List (Ty N)} {output : Ty N}
     (h : primShape p targs cargs inputs output = true) :
@@ -2564,7 +2582,7 @@ theorem primShape_sliceIter {p : Prim} (hp : p = .sliceIter ∨ p = .sliceIntoIt
     · exact ⟨_, rfl, hc, by rw [isSliceOf_eq hi], isIterOf_eq ho⟩
     · contradiction
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_sliceIterNext {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .sliceIterNext targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.adt (.builtin .sliceIter) [τ] []] ∧
@@ -2581,7 +2599,7 @@ theorem primShape_sliceIterNext {targs : List (Ty N)} {cargs : List CArg} {input
       · contradiction
     · contradiction
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_sliceUpdate {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .sliceUpdate targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.slice τ, .scalar (.u .Usize), τ] ∧ output = .slice τ := by
@@ -2595,7 +2613,7 @@ theorem primShape_sliceUpdate {targs : List (Ty N)} {cargs : List CArg} {inputs 
       exact ⟨_, rfl, hc, by rw [isSliceOf_eq hi.1.1, isUsize_eq hi.1.2, Ty.eq_of_beq hi.2], isSliceOf_eq ho⟩
     · contradiction
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_vecPush {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .vecPush targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.adt (.builtin .vec) [τ] [], τ] ∧
@@ -2610,7 +2628,7 @@ theorem primShape_vecPush {targs : List (Ty N)} {cargs : List CArg} {inputs : Li
       exact ⟨_, rfl, hc, by rw [isVecOf_eq hi.1, Ty.eq_of_beq hi.2], isVecOf_eq ho⟩
     · contradiction
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_sliceIndex {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .sliceIndex targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.slice τ, .scalar (.u .Usize)] ∧ output = τ := by
@@ -2624,7 +2642,7 @@ theorem primShape_sliceIndex {targs : List (Ty N)} {cargs : List CArg} {inputs :
       exact ⟨_, rfl, hc, by rw [isSliceOf_eq hi.1, isUsize_eq hi.2], Ty.eq_of_beq ho⟩
     · contradiction
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_vecIndex {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .vecIndex targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.adt (.builtin .vec) [τ] [], .scalar (.u .Usize)] ∧
@@ -2683,7 +2701,7 @@ theorem RootedL.head {ρ : Nat → Option Nat} {rss : List (List Nat)} {m : MVal
   | nil => simp [RootedL] at hr
   | cons rs rss => exact hr.1
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem primShape_lift {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .lift targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [τ] ∧ output = τ := by
@@ -3398,7 +3416,7 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
                     simp [Nat.ne_of_lt (hd ℓ' r' hρ'), hρ']⟩
       · cases hpm
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem borrowShape_slice {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)} {α : Ty N}
     (h : borrowShape .slice targs cargs inputs α = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.slice τ, .scalar (.u .Usize)] ∧
@@ -3416,7 +3434,7 @@ theorem borrowShape_slice {targs : List (Ty N)} {cargs : List CArg} {inputs : Li
       · contradiction
     · contradiction
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem borrowShape_vec {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)} {α : Ty N}
     (h : borrowShape .vec targs cargs inputs α = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.adt (.builtin .vec) [τ] [], .scalar (.u .Usize)] ∧
@@ -3434,7 +3452,7 @@ theorem borrowShape_vec {targs : List (Ty N)} {cargs : List CArg} {inputs : List
       · contradiction
     · contradiction
 
-omit [TypeNames N] in
+omit [TVars N] [TypeNames N] in
 theorem borrowShape_arraySlice {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {α : Ty N} (h : borrowShape .arraySlice targs cargs inputs α = true) :
     ∃ τ k, targs = [τ] ∧ cargs = [k] ∧ inputs = [.array τ k] ∧
@@ -4210,7 +4228,7 @@ def paramOwn : List (Ty N) → List MVal → Nat → Nat → Option Nat
   | τ :: Γ, m :: ms, j, ℓ => if !isArray τ && m.locs.contains ℓ then some j else paramOwn Γ ms (j + 1) ℓ
   | _, _, _, _ => none
 
-omit [TypeNames N] [DecidableEq N] in
+omit [TVars N] [TypeNames N] [DecidableEq N] in
 theorem paramOwn_some : ∀ {Γ : List (Ty N)} {ms : List MVal} {j ℓ r : Nat}, paramOwn Γ ms j ℓ = some r →
     ∃ i τ m, r = j + i ∧ Γ[i]? = some τ ∧ ms[i]? = some m ∧ isArray τ = false ∧ ℓ ∈ m.locs
   | [], _, _, _, _, h => by simp [paramOwn] at h
@@ -4225,7 +4243,7 @@ theorem paramOwn_some : ∀ {Γ : List (Ty N)} {ms : List MVal} {j ℓ r : Nat},
     · obtain ⟨i, τ', m', rfl, hΓ, hms, ha, hℓ⟩ := paramOwn_some h
       exact ⟨i + 1, τ', m', by omega, by simpa using hΓ, by simpa using hms, ha, hℓ⟩
 
-omit [TypeNames N] [DecidableEq N] in
+omit [TVars N] [TypeNames N] [DecidableEq N] in
 theorem paramOwn_of_disjoint : ∀ {Γ : List (Ty N)} {ms : List MVal} (j : Nat) {i ℓ : Nat} {τ : Ty N}
     {m : MVal}, DisjointLocs ms → Γ[i]? = some τ → ms[i]? = some m → isArray τ = false → ℓ ∈ m.locs →
     paramOwn Γ ms j ℓ = some (j + i)
