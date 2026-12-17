@@ -24,7 +24,9 @@ which leaves a block of depth `d` must have a level of `d` at most. Only the val
 may hold a view have a level (`viewShape`, as in the ownership discipline), and the value of
 a call to the crate has the levels of the arguments its summary says it may refer to. A
 structure has the deepest level of its fields, and its fields have its level (phase M.5: a
-structure is held with its fields when one of them refers to a cell). -/
+structure is held with its fields when one of them refers to a cell). A container has the
+deepest level of the elements stored into it, and an element read from it has its level
+(phase M.5b). -/
 
 namespace Aeneas.Deep.Mem
 
@@ -93,8 +95,11 @@ def lifeCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List LInfo) (d : N
       | some j => (ctx[j]?).map fun i => if i.cell = 0 then d + 1 else i.cell
       | none => some (d + 1)
     -- the view itself
-    | .sliceIter | .sliceIntoIter | .sliceIterNext | .sliceUpdate | .vecPush | .lift =>
-      some (ls.headD 0)
+    | .sliceIter | .sliceIntoIter | .sliceIterNext | .lift => some (ls.headD 0)
+    -- the container, and the element stored into it, which may hold views (phase M.5b)
+    | .sliceUpdate | .vecPush => some (ls.foldl max 0)
+    -- an element which holds views is a view of what the container refers to
+    | .sliceIndex | .vecIndex => some (if deepTy output then ls.headD 0 else 0)
     | _ => some 0
 
 mutual
@@ -103,10 +108,11 @@ mutual
   def lifeExpr {Γ : List (Ty N)} : {τ : Ty N} → List LInfo → Nat → IExpr N F G σ Γ τ → Option Nat
     -- the value of an array variable is a copy of the array
     | _, ctx, _, .var v => (ctx[v.toNat]?).map fun i => if i.cell = 0 then i.lv else 0
-    -- the setter of a borrow gives the container back
-    | _, ctx, d, .appVar f a => do
-      let _ ← lifeExpr ctx d a
-      (ctx[f.toNat]?).map (·.lv)
+    -- the setter of a borrow gives the container back, with the element stored into it
+    -- (which may hold views, phase M.5b)
+    | _, ctx, d, .appVar (α := α) (β := β) f a => do
+      let la ← lifeExpr ctx d a
+      (ctx[f.toNat]?).map fun i => max i.lv (if (β.isSlice || β.isVec) && deepTy α then la else 0)
     | _, _, _, .uscalarLit .. => some 0
     | _, _, _, .iscalarLit .. => some 0
     | _, _, _, .boolLit _ => some 0

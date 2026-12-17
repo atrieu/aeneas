@@ -114,6 +114,30 @@ int main(void) {
   option__slice_u32 pn = { .tag = 0 };
   pq = Mem_opt_view_set(pn, 3);
   CHECK(pq.tag == 0 && pbuf[0] == 9, "Mem_opt_view_set: none");
+  /* the containers of containers (phase M.5b): a vector of vectors holds the rows by their
+     pointers; a row read from it is a view of the same buffer; a row is replaced by the store
+     of the pointer of another */
+  uint32_t row0[2] = { 10, 11 }, row1[3] = { 20, 21, 22 }, row2[1] = { 30 };
+  vec__u32 vr0 = { row0, 2, 2 }, vr1 = { row1, 3, 3 }, vr2 = { row2, 1, 1 };
+  vec__vec__u32 vv = Mem_vv_new(vr0);
+  CHECK(vv.len == 1 && vv.ptr[0].ptr == row0, "Mem_vv_new: the row is in the vector, by its pointer");
+  vv = Mem_vv_push(vv, vr1);
+  CHECK(vv.len == 2 && vv.ptr[0].ptr == row0 && vv.ptr[1].ptr == row1 && vv.ptr[1].len == 3,
+        "Mem_vv_push: the rows, by their pointers");
+  CHECK(Mem_vv_get(vv, 1, 2) == 22 && Mem_vv_get(vv, 0, 1) == 11, "Mem_vv_get");
+  vv = Mem_vv_set(vv, 0, vr2);
+  CHECK(vv.len == 2 && vv.ptr[0].ptr == row2 && vv.ptr[0].len == 1 && vv.ptr[1].ptr == row1 &&
+        Mem_vv_get(vv, 0, 0) == 30, "Mem_vv_set: the row is replaced, by its pointer");
+  vec__u32 rr = Mem_vv_row_set(vv, 1, 0, 99);
+  CHECK(rr.ptr == row1 && rr.len == 3 && row1[0] == 99 && row1[1] == 21,
+        "Mem_vv_row_set: the store is into the buffer of the row");
+  slice_u32 sls[2] = { { row0, 2 }, { row1, 3 } };
+  slice_slice_u32 ssl = { sls, 2 };
+  CHECK(Mem_ss_get(ssl, 1, 1) == 21 && Mem_ss_get(ssl, 0, 0) == 10, "Mem_ss_get");
+  slice_u32 sl2 = { row2, 1 };
+  ssl = Mem_ss_set(ssl, 0, sl2);
+  CHECK(ssl.ptr == sls && sls[0].ptr == row2 && sls[0].len == 1 && sls[1].ptr == row1 &&
+        Mem_ss_get(ssl, 0, 0) == 30, "Mem_ss_set: the slice is replaced in the buffer of the caller");
   printf("%d failure(s)\n", failures);
   return failures;
 }

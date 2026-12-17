@@ -4,7 +4,7 @@ public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 @[expose] public section
 
-/-! # A memory model for the views (phases M.1 and M.5)
+/-! # A memory model for the views (phases M.1, M.5 and M.5b)
 
 The semantics of the IR is functional: a slice is a list, and the store through a mutable
 borrow returns a new slice, the old one still being a value. The C printer renders slices,
@@ -16,7 +16,9 @@ values, and how a memory value reads back to a value of the model.
 
 **The heap** is a list of *cells*, each a buffer of elements of one type: the storage of a
 vector, of a variable of array type, of a temporary an array is viewed through. A location is
-an index in the list; a freed cell is `none`.
+an index in the list; a freed cell is `none`. The buffer of a vector or of a slice whose
+elements hold views is a cell *of memory values* (phase M.5b, `Slot.nest`): it holds the views,
+as the C holds the pointers.
 
 **The memory values** (`MVal`) are *flat by default*: a value which is not a view is the value
 of the model itself (`val x`), the scalars as the structures and the arrays, which C holds by
@@ -34,7 +36,13 @@ value. The other constructors are the views and what holds them:
 - `struct v mk ms` (phase M.5), a structure or an enumeration *held with its fields*: its
   variant, the memory values of its fields, one of which at least refers to a cell, and the
   constructor of the variant (a ghost: the C holds the tag and the fields). A field of array
-  type is held by value (`fieldsByVal`), as the C `struct` holds the array.
+  type is held by value (`fieldsByVal`), as the C `struct` holds the array;
+- `deep c inner` (phase M.5b), a view `c` (a slice, a vector) of a cell of memory values,
+  with the cells `inner` its elements refer to. The list is a ghost which the
+  read-back checks (`Heap.segN`): the cells a memory value which reads back refers to
+  (`MVal.locs`) are then all the cells it reaches through the heap, and what is stated on the
+  cells a value refers to (the roots, the frames, the contract of the calls) holds of the
+  elements of its elements.
 
 **Read-back** (`ofM h τ m`) is a function: the value of type `τ` the memory value `m` stands
 for in the heap `h`, when there is one. A `val` reads back to itself at any type; a view reads
@@ -42,36 +50,121 @@ the elements of its cell; a structure held with its fields reads back to the val
 constructor gives from the values of the fields, read at the types of the fields of the
 variant, provided this value is the variant with these fields (`Canon`, a property of the
 constructors by the law of their instance). `toM` is its section on the values of the model:
-tuples and `ControlFlow` values structurally, anything else by value. The read-back is a
-recursion on the memory value, then on the type.
+tuples and `ControlFlow` values structurally, anything else by value. A view of a cell of
+memory values reads its elements back at the type of the elements (`ofML`). The read-back is
+a recursion on the number of cells the memory value refers to (a view of a cell of memory
+values refers to one cell more than its elements do), then on the memory value, then on the
+type.
 
-What this model does *not* represent is a view held inside a cell or at the type of a type
-parameter of a function: a slice of slices, a vector of structures holding a slice, a type
-parameter instantiated with a slice. Such a value is its functional value (a snapshot), which
-a C pointer is not: the printer refuses these types. -/
+What this model does *not* represent is a view held inside an array or at the type of a type
+parameter of a function: an array of slices, a type parameter instantiated with a slice. Such
+a value is its functional value (a snapshot), which a C pointer is not: the printer refuses
+these types. -/
 
 namespace Aeneas.Deep.Mem
 
 open Aeneas.Std Aeneas.Deep.IR
 
+/-! ## Memory values -/
+
+/-- A memory value: the value of the model itself, unless it is a view (see the header) -/
+inductive MVal : Type 1 where
+  /-- A value held by value -/
+  | val {α : Type} (x : α)
+  /-- A variable of array type: the array held by the cell -/
+  | ref (ℓ : Nat)
+  /-- A slice: `len` elements at `off` of the cell -/
+  | view (ℓ off len : Nat)
+  /-- A vector: the first `len` elements of the cell, of capacity `cap` -/
+  | vec (ℓ len cap : Nat)
+  /-- A tuple of two components at least: the first, and the tuple of the others -/
+  | pair (a b : MVal)
+  | cont (m : MVal)
+  | done (m : MVal)
+  /-- A slice iterator: the slice and the index of the next element -/
+  | iter (ℓ off len i : Nat)
+  /-- The backward function of the borrow of the element `i` of a slice or a vector -/
+  | setter (c : MVal) (i : Usize)
+  /-- A structure or an enumeration held with its fields, one of which at least is not held by
+  value (phase M.5): the variant, the memory values of its fields, and the constructor of the
+  variant, which gives the value of the model from those of the fields. The C holds the tag
+  and the fields; the constructor is the type's. -/
+  | struct {Δ : List Type} {β : Type} (v : Nat) (mk : HList Δ → β) (ms : List MVal)
+  /-- A view (a slice, a vector) of a cell *of memory values*, the buffer of a container
+  whose elements hold views (phase M.5b): the view, and the cells its elements refer to. The
+  list is a ghost, which the read-back checks: the cells a memory value which reads back
+  refers to are all the cells it reaches. -/
+  | deep (c : MVal) (inner : List Nat)
+
+mutual
+  /-- The cells a memory value refers to -/
+  def MVal.locs : MVal → List Nat
+    | .val _ => []
+    | .ref ℓ => [ℓ]
+    | .view ℓ _ _ => [ℓ]
+    | .vec ℓ _ _ => [ℓ]
+    | .pair a b => a.locs ++ b.locs
+    | .cont m => m.locs
+    | .done m => m.locs
+    | .iter ℓ _ _ _ => [ℓ]
+    | .setter c _ => c.locs
+    | .struct _ _ ms => MVal.locsL ms
+    | .deep c inner => c.locs ++ inner
+  /-- The cells the memory values of a list refer to -/
+  def MVal.locsL : List MVal → List Nat
+    | [] => []
+    | m :: ms => m.locs ++ MVal.locsL ms
+end
+
+theorem MVal.mem_locsL {ms : List MVal} {ℓ : Nat} : ℓ ∈ MVal.locsL ms ↔ ∃ m ∈ ms, ℓ ∈ m.locs := by
+  induction ms with
+  | nil => simp [MVal.locsL]
+  | cons m ms ih => simp [MVal.locsL, ih]
+
 /-! ## Cells and heaps -/
 
-/-- A buffer of elements of one type -/
+/-- A buffer of elements of one type, held by value -/
 structure Cell : Type 1 where
   α : Type
   elems : List α
 
-/-- The heap: the cells, by location (`none` for a freed cell) -/
-abbrev Heap : Type 1 := List (Option Cell)
+/-- What a location holds: a buffer of elements held by value, or a buffer of memory values
+(phase M.5b: the elements hold views) -/
+inductive Slot : Type 1 where
+  | flat (c : Cell)
+  | nest (ms : List MVal)
 
-/-- The cell at a location, when it is allocated and live -/
-def Heap.cell (h : Heap) (ℓ : Nat) : Option Cell := (h[ℓ]?).join
+/-- The heap: what the locations hold (`none` for a freed cell) -/
+abbrev Heap : Type 1 := List (Option Slot)
+
+/-- What a location holds, when it is allocated and live -/
+def Heap.slot (h : Heap) (ℓ : Nat) : Option Slot := (h[ℓ]?).join
+
+def Slot.cell? : Slot → Option Cell
+  | .flat c => some c
+  | .nest _ => none
+
+def Slot.nest? : Slot → Option (List MVal)
+  | .nest ms => some ms
+  | .flat _ => none
+
+/-- The cell at a location, when it is a live cell of elements held by value -/
+def Heap.cell (h : Heap) (ℓ : Nat) : Option Cell := (h.slot ℓ).bind Slot.cell?
+
+/-- The memory values at a location, when it is a live cell of memory values -/
+def Heap.nest (h : Heap) (ℓ : Nat) : Option (List MVal) := (h.slot ℓ).bind Slot.nest?
 
 /-- Allocation: the new cell is at the location `h.length` -/
-def Heap.alloc (h : Heap) (c : Cell) : Heap := h ++ [some c]
+def Heap.alloc (h : Heap) (c : Cell) : Heap := h ++ [some (.flat c)]
 
 /-- The update (or the release) of a cell -/
-def Heap.put (h : Heap) (ℓ : Nat) (c : Option Cell) : Heap := h.set ℓ c
+def Heap.put (h : Heap) (ℓ : Nat) (c : Option Cell) : Heap := h.set ℓ (c.map .flat)
+
+/-- Allocation of a cell of memory values -/
+def Heap.allocN (h : Heap) (ms : List MVal) : Heap := h ++ [some (.nest ms)]
+
+/-- The update (or the release) of a cell of memory values -/
+def Heap.putN (h : Heap) (ℓ : Nat) (ms : Option (List MVal)) : Heap := h.set ℓ (ms.map .nest)
 
 @[simp] theorem Heap.length_alloc (h : Heap) (c : Cell) : (h.alloc c).length = h.length + 1 := by
   simp [Heap.alloc]
@@ -80,26 +173,80 @@ def Heap.put (h : Heap) (ℓ : Nat) (c : Option Cell) : Heap := h.set ℓ c
     (h.put ℓ c).length = h.length := by
   simp [Heap.put]
 
+@[simp] theorem Heap.length_allocN (h : Heap) (ms : List MVal) : (h.allocN ms).length = h.length + 1 := by
+  simp [Heap.allocN]
+
+@[simp] theorem Heap.length_putN (h : Heap) (ℓ : Nat) (ms : Option (List MVal)) :
+    (h.putN ℓ ms).length = h.length := by
+  simp [Heap.putN]
+
+theorem Heap.slot_alloc_lt (h : Heap) (c : Cell) {ℓ : Nat} (hℓ : ℓ < h.length) :
+    (h.alloc c).slot ℓ = h.slot ℓ := by
+  simp [Heap.slot, Heap.alloc, List.getElem?_append_left hℓ]
+
+theorem Heap.slot_allocN_lt (h : Heap) (ms : List MVal) {ℓ : Nat} (hℓ : ℓ < h.length) :
+    (h.allocN ms).slot ℓ = h.slot ℓ := by
+  simp [Heap.slot, Heap.allocN, List.getElem?_append_left hℓ]
+
+theorem Heap.slot_put_ne (h : Heap) (c : Option Cell) {ℓ ℓ' : Nat} (hne : ℓ ≠ ℓ') :
+    (h.put ℓ c).slot ℓ' = h.slot ℓ' := by
+  simp [Heap.slot, Heap.put, List.getElem?_set_ne hne]
+
+theorem Heap.slot_putN_ne (h : Heap) (ms : Option (List MVal)) {ℓ ℓ' : Nat} (hne : ℓ ≠ ℓ') :
+    (h.putN ℓ ms).slot ℓ' = h.slot ℓ' := by
+  simp [Heap.slot, Heap.putN, List.getElem?_set_ne hne]
+
+/-- Two heaps which hold the same at a location have the same cell there -/
+theorem Heap.cell_congr {h h' : Heap} {ℓ : Nat} (hs : h'.slot ℓ = h.slot ℓ) : h'.cell ℓ = h.cell ℓ := by
+  simp [Heap.cell, hs]
+
+theorem Heap.nest_congr {h h' : Heap} {ℓ : Nat} (hs : h'.slot ℓ = h.slot ℓ) : h'.nest ℓ = h.nest ℓ := by
+  simp [Heap.nest, hs]
+
 theorem Heap.cell_alloc_lt (h : Heap) (c : Cell) {ℓ : Nat} (hℓ : ℓ < h.length) :
-    (h.alloc c).cell ℓ = h.cell ℓ := by
-  simp [Heap.cell, Heap.alloc, List.getElem?_append_left hℓ]
+    (h.alloc c).cell ℓ = h.cell ℓ :=
+  Heap.cell_congr (Heap.slot_alloc_lt h c hℓ)
 
 @[simp] theorem Heap.cell_alloc_self (h : Heap) (c : Cell) : (h.alloc c).cell h.length = some c := by
-  simp [Heap.cell, Heap.alloc]
+  simp [Heap.cell, Heap.slot, Heap.alloc, Slot.cell?]
 
 theorem Heap.cell_put_self (h : Heap) (c : Option Cell) {ℓ : Nat} (hℓ : ℓ < h.length) :
     (h.put ℓ c).cell ℓ = c := by
-  simp [Heap.cell, Heap.put, hℓ]
+  cases c <;> simp [Heap.cell, Heap.slot, Heap.put, hℓ, Slot.cell?]
 
 theorem Heap.cell_put_ne (h : Heap) (c : Option Cell) {ℓ ℓ' : Nat} (hne : ℓ ≠ ℓ') :
-    (h.put ℓ c).cell ℓ' = h.cell ℓ' := by
-  simp [Heap.cell, Heap.put, List.getElem?_set_ne hne]
+    (h.put ℓ c).cell ℓ' = h.cell ℓ' :=
+  Heap.cell_congr (Heap.slot_put_ne h c hne)
+
+@[simp] theorem Heap.nest_allocN_self (h : Heap) (ms : List MVal) :
+    (h.allocN ms).nest h.length = some ms := by
+  simp [Heap.nest, Heap.slot, Heap.allocN, Slot.nest?]
+
+theorem Heap.nest_putN_self (h : Heap) (ms : Option (List MVal)) {ℓ : Nat} (hℓ : ℓ < h.length) :
+    (h.putN ℓ ms).nest ℓ = ms := by
+  cases ms <;> simp [Heap.nest, Heap.slot, Heap.putN, hℓ, Slot.nest?]
+
+theorem Heap.nest_putN_ne (h : Heap) (ms : Option (List MVal)) {ℓ ℓ' : Nat} (hne : ℓ ≠ ℓ') :
+    (h.putN ℓ ms).nest ℓ' = h.nest ℓ' :=
+  Heap.nest_congr (Heap.slot_putN_ne h ms hne)
+
+/-- A live location is allocated -/
+theorem Heap.lt_of_slot {h : Heap} {ℓ : Nat} {c : Slot} (hc : h.slot ℓ = some c) : ℓ < h.length := by
+  rcases Nat.lt_or_ge ℓ h.length with hlt | hge
+  · exact hlt
+  · simp [Heap.slot, List.getElem?_eq_none hge] at hc
 
 /-- A live cell is allocated -/
 theorem Heap.lt_of_cell {h : Heap} {ℓ : Nat} {c : Cell} (hc : h.cell ℓ = some c) : ℓ < h.length := by
-  rcases Nat.lt_or_ge ℓ h.length with hlt | hge
-  · exact hlt
-  · simp [Heap.cell, List.getElem?_eq_none hge] at hc
+  cases hs : h.slot ℓ with
+  | none => simp [Heap.cell, hs] at hc
+  | some c' => exact Heap.lt_of_slot hs
+
+theorem Heap.lt_of_nest {h : Heap} {ℓ : Nat} {ms : List MVal} (hc : h.nest ℓ = some ms) :
+    ℓ < h.length := by
+  cases hs : h.slot ℓ with
+  | none => simp [Heap.nest, hs] at hc
+  | some c' => exact Heap.lt_of_slot hs
 
 /-! ## Casts
 
@@ -206,55 +353,62 @@ theorem readArray_val {h : Heap} {α : Type} {n : Usize} {ℓ : Nat} {a : Array 
       simp
     · contradiction
 
-/-! ## Memory values -/
+/-! ## Reading the cells of memory values (phase M.5b) -/
 
-/-- A memory value: the value of the model itself, unless it is a view (see the header) -/
-inductive MVal : Type 1 where
-  /-- A value held by value -/
-  | val {α : Type} (x : α)
-  /-- A variable of array type: the array held by the cell -/
-  | ref (ℓ : Nat)
-  /-- A slice: `len` elements at `off` of the cell -/
-  | view (ℓ off len : Nat)
-  /-- A vector: the first `len` elements of the cell, of capacity `cap` -/
-  | vec (ℓ len cap : Nat)
-  /-- A tuple of two components at least: the first, and the tuple of the others -/
-  | pair (a b : MVal)
-  | cont (m : MVal)
-  | done (m : MVal)
-  /-- A slice iterator: the slice and the index of the next element -/
-  | iter (ℓ off len i : Nat)
-  /-- The backward function of the borrow of the element `i` of a slice or a vector -/
-  | setter (c : MVal) (i : Usize)
-  /-- A structure or an enumeration held with its fields, one of which at least is not held by
-  value (phase M.5): the variant, the memory values of its fields, and the constructor of the
-  variant, which gives the value of the model from those of the fields. The C holds the tag
-  and the fields; the constructor is the type's. -/
-  | struct {Δ : List Type} {β : Type} (v : Nat) (mk : HList Δ → β) (ms : List MVal)
+/-- The `len` memory values at `off` of the cell of memory values `ℓ`, for a view whose
+elements refer to the cells `inner`: the cell is not one of them, and they are all the cells
+the elements refer to -/
+def Heap.segN (h : Heap) (ℓ off len : Nat) (inner : List Nat) : Option (List MVal) :=
+  (h.nest ℓ).bind fun ms =>
+    if off + len ≤ ms.length ∧ ℓ ∉ inner ∧ ∀ ℓ' ∈ MVal.locsL ((ms.drop off).take len), ℓ' ∈ inner then
+      some ((ms.drop off).take len)
+    else none
 
-mutual
-  /-- The cells a memory value refers to -/
-  def MVal.locs : MVal → List Nat
-    | .val _ => []
-    | .ref ℓ => [ℓ]
-    | .view ℓ _ _ => [ℓ]
-    | .vec ℓ _ _ => [ℓ]
-    | .pair a b => a.locs ++ b.locs
-    | .cont m => m.locs
-    | .done m => m.locs
-    | .iter ℓ _ _ _ => [ℓ]
-    | .setter c _ => c.locs
-    | .struct _ _ ms => MVal.locsL ms
-  /-- The cells the memory values of a list refer to -/
-  def MVal.locsL : List MVal → List Nat
-    | [] => []
-    | m :: ms => m.locs ++ MVal.locsL ms
-end
+theorem Heap.segN_congr {h h' : Heap} {ℓ : Nat} (hc : h'.slot ℓ = h.slot ℓ) (off len : Nat)
+    (inner : List Nat) : h'.segN ℓ off len inner = h.segN ℓ off len inner := by
+  simp [Heap.segN, Heap.nest_congr hc]
 
-theorem MVal.mem_locsL {ms : List MVal} {ℓ : Nat} : ℓ ∈ MVal.locsL ms ↔ ∃ m ∈ ms, ℓ ∈ m.locs := by
-  induction ms with
-  | nil => simp [MVal.locsL]
-  | cons m ms ih => simp [MVal.locsL, ih]
+/-- What a segment of a cell of memory values is -/
+theorem Heap.segN_some {h : Heap} {ℓ off len : Nat} {inner : List Nat} {ms : List MVal}
+    (hs : h.segN ℓ off len inner = some ms) :
+    ∃ all, h.nest ℓ = some all ∧ off + len ≤ all.length ∧ ms = (all.drop off).take len ∧
+      ℓ ∉ inner ∧ ∀ ℓ' ∈ MVal.locsL ms, ℓ' ∈ inner := by
+  unfold Heap.segN at hs
+  cases hn : h.nest ℓ with
+  | none => simp [hn] at hs
+  | some all =>
+    simp only [hn, Option.bind_some] at hs
+    split at hs
+    · rename_i hc
+      cases hs
+      exact ⟨all, rfl, hc.1, rfl, hc.2.1, hc.2.2⟩
+    · cases hs
+
+theorem Heap.segN_of_nest {h : Heap} {ℓ off len : Nat} {inner : List Nat} {all : List MVal}
+    (hn : h.nest ℓ = some all) (hlen : off + len ≤ all.length) (hℓ : ℓ ∉ inner)
+    (hin : ∀ ℓ' ∈ MVal.locsL ((all.drop off).take len), ℓ' ∈ inner) :
+    h.segN ℓ off len inner = some ((all.drop off).take len) := by
+  simp only [Heap.segN, hn, Option.bind_some]
+  split
+  · rfl
+  · rename_i hc
+    exact absurd ⟨hlen, hℓ, hin⟩ hc
+
+theorem Heap.segN_length {h : Heap} {ℓ off len : Nat} {inner : List Nat} {ms : List MVal}
+    (hs : h.segN ℓ off len inner = some ms) : ms.length = len := by
+  obtain ⟨all, -, hlen, rfl, -, -⟩ := Heap.segN_some hs
+  simp only [List.length_take, List.length_drop]
+  omega
+
+/-- The slice of a list of elements -/
+def sliceOf {α : Type} (xs : List α) : Option (Slice α) :=
+  if hl : xs.length ≤ Usize.max then some (Slice.from xs hl) else none
+
+theorem sliceOf_val {α : Type} {xs : List α} {s : Slice α} (h : sliceOf xs = some s) : s.val = xs := by
+  unfold sliceOf at h
+  split at h
+  · cases h; simp
+  · cases h
 
 /-- The tuple of the memory values of the components -/
 def MVal.tuple : List MVal → MVal
@@ -294,16 +448,16 @@ def isArray {N : Type} : Ty N → Bool
   | .array _ _ => true
   | _ => false
 
-/-- The entry of a variable of array type: its cell -/
-def MVal.isRef : MVal → Bool
-  | .ref _ => true
+/-- A value held by value -/
+def MVal.isVal : MVal → Bool
+  | .val _ => true
   | _ => false
 
 /-- The fields of array type of a structure held with its fields are held by value (the C
 `struct` holds the array): the cell of a variable of array type is an entry of an environment
 only -/
 def fieldsByVal {N : Type} : List (Ty N) → List MVal → Bool
-  | τ :: tys, m :: ms => !(isArray τ && m.isRef) && fieldsByVal tys ms
+  | τ :: tys, m :: ms => (!isArray τ || m.isVal) && fieldsByVal tys ms
   | _, _ => true
 
 section
@@ -366,7 +520,42 @@ theorem structOf_of_canon {T : TypeRef N} {ρ : TyEnv} {v : Nat} {Δ' : List Typ
   rw [dite_eq_left_of_eq_true (eq_true ⟨rfl, rfl, rfl, hv⟩)]
   exact ite_eq_left hc
 
+/-! ## The types which hold a view (phase M.5b) -/
+
+/-- May a value of this type hold a view (a slice, a vector, a slice iterator, the setter of a
+borrow)? The buffer of a container whose elements may is a cell of memory values. `fuel`
+bounds the nesting of the types: a type deeper than that is taken to. -/
+def holdsF : Nat → Ty N → Bool
+  | _, .slice _ => true
+  | _, .arrow _ β => β.isSlice || β.isVec
+  | 0, .array _ _ => true
+  | 0, .adt _ _ _ => true
+  | 0, .tuple _ => true
+  | 0, .controlFlow _ _ => true
+  | f + 1, .array τ _ => holdsF f τ
+  | f + 1, .adt T targs cargs =>
+    T.isVec || T.isSliceIter ||
+      (TypeRef.variants T).any fun Δ => Δ.any fun φ => holdsF f (subst targs cargs φ)
+  | f + 1, .tuple tys => tys.any (holdsF f)
+  | f + 1, .controlFlow a b => holdsF f a || holdsF f b
+  | _, _ => false
+
+/-- The elements of a container of this element type are held as memory values -/
+def deepTy (τ : Ty N) : Bool := holdsF 64 τ
+
 /-! ## Read-back -/
+
+/-- The measure of the read-back decreases: the number of cells the memory value refers to (a
+view of a cell of memory values refers to more cells than its elements), then its size, then
+the size of the type -/
+macro "mval_decreasing" : tactic => `(tactic| (
+  try subst_vars
+  simp_wf
+  try simp only [Prod.lex_def]
+  try simp only [MVal.locs, MVal.locsL, List.length_append, List.length_cons, List.length_nil] at *
+  try dsimp only at *
+  try simp only [true_and, Nat.lt_irrefl, false_or]
+  omega))
 
 mutual
   /-- The value of type `τ` a memory value stands for in the heap `h` -/
@@ -381,6 +570,9 @@ mutual
     | .slice τ, m =>
       match m with
       | .view ℓ off len => readSlice h (τ.denote σ) ℓ off len
+      -- a slice of memory values (phase M.5b): its elements, read at their type
+      | .deep (.view ℓ off len) inner =>
+        (h.segN ℓ off len inner).bind fun ms => (ofML σ h τ inner.length ms).bind sliceOf
       | .val x => castTo (Slice (τ.denote σ)) x
       | _ => none
     | .array τ n, m =>
@@ -402,6 +594,13 @@ mutual
         if T.isSliceIter then
           (readSlice h ((targs.headD .unit).denote σ) ℓ off len).bind fun s =>
             castTo ((Ty.adt T targs cargs).denote σ) (⟨s, i⟩ : core.slice.iter.Iter _)
+        else none
+      -- a vector of memory values (phase M.5b)
+      | .deep (.vec ℓ len _) inner =>
+        if T.isVec then
+          (h.segN ℓ 0 len inner).bind fun ms =>
+            (ofML σ h (targs.headD .unit) inner.length ms).bind fun xs => (sliceOf xs).bind fun s =>
+              castTo ((Ty.adt T targs cargs).denote σ) (⟨s⟩ : alloc.vec.Vec _)
         else none
       -- a structure held with its fields: the fields are read at the descriptors of the
       -- variant, at the arguments of the type
@@ -426,6 +625,21 @@ mutual
           (readSlice h (β.elem.denote σ) ℓ 0 len).bind fun s =>
             if i.val < len then castTo (α.denote σ → β.denote σ) (alloc.vec.Vec.set ⟨s⟩ i) else none
         else none
+      -- the setter of an element of a slice or of a vector of memory values (phase M.5b)
+      | .setter (.deep (.view ℓ off len) inner) i =>
+        if β.isSlice then
+          (h.segN ℓ off len inner).bind fun ms =>
+            (ofML σ h β.elem inner.length ms).bind fun xs => (sliceOf xs).bind fun s =>
+              if i.val < len then castTo (α.denote σ → β.denote σ) (Slice.set s i) else none
+        else none
+      | .setter (.deep (.vec ℓ len _) inner) i =>
+        if β.isVec then
+          (h.segN ℓ 0 len inner).bind fun ms =>
+            (ofML σ h β.elem inner.length ms).bind fun xs => (sliceOf xs).bind fun s =>
+              if i.val < len then
+                castTo (α.denote σ → β.denote σ) (alloc.vec.Vec.set ⟨s⟩ i)
+              else none
+        else none
       | _ => none
     | .var i, m => match m with | .val x => castTo (tyAt σ.types i) x | _ => none
     | .scalar ty, m => match m with | .val x => castTo ty.denote x | _ => none
@@ -434,7 +648,8 @@ mutual
     | .unit, m => match m with | .val x => castTo Unit x | _ => none
     | .str, m => match m with | .val x => castTo Str x | _ => none
     | .result τ, m => match m with | .val x => castTo (Result (τ.denote σ)) x | _ => none
-  termination_by τ m => (sizeOf m, sizeOf τ)
+  termination_by τ m => (m.locs.length, sizeOf m, sizeOf τ)
+  decreasing_by all_goals mval_decreasing
   /-- The value of a tuple -/
   noncomputable def ofMT (σ : TyEnv) (h : Heap) : (tys : List (Ty N)) → MVal → Option (Tys.denoteTuple σ tys)
     | [], m => match m with | .val x => castTo Unit x | _ => none
@@ -445,13 +660,27 @@ mutual
         (ofM σ h τ a).bind fun x => (ofMT σ h (τ' :: tys) b).map fun y => (x, y)
       | .val x => castTo (τ.denote σ × Tys.denoteTuple σ (τ' :: tys)) x
       | _ => none
-  termination_by tys m => (sizeOf m, sizeOf tys)
+  termination_by tys m => (m.locs.length, sizeOf m, sizeOf tys)
+  decreasing_by all_goals mval_decreasing
   /-- The values of a list of memory values, at their types -/
   noncomputable def ofMs (σ : TyEnv) (h : Heap) : (tys : List (Ty N)) → List MVal → Option (Env N σ tys)
     | [], [] => some .nil
     | τ :: tys, m :: ms => (ofM σ h τ m).bind fun x => (ofMs σ h tys ms).map fun xs => x ::ₑ xs
     | _, _ => none
-  termination_by tys ms => (sizeOf ms, sizeOf tys)
+  termination_by tys ms => ((MVal.locsL ms).length, sizeOf ms, sizeOf tys)
+  decreasing_by all_goals mval_decreasing
+  /-- The values of the memory values of a cell, at the type of its elements. Each refers to
+  `bound` cells at most: the read-back of the elements of a cell terminates because a view
+  refers to more cells than its elements do. -/
+  noncomputable def ofML (σ : TyEnv) (h : Heap) (τ : Ty N) (bound : Nat) :
+      List MVal → Option (List (τ.denote σ))
+    | [] => some []
+    | m :: ms =>
+      if _hb : m.locs.length ≤ bound then
+        (ofM σ h τ m).bind fun x => (ofML σ h τ bound ms).map fun xs => x :: xs
+      else none
+  termination_by ms => (bound, sizeOf ms, sizeOf τ)
+  decreasing_by all_goals mval_decreasing
 end
 
 mutual
@@ -565,33 +794,75 @@ end
 
 /-! ### The frame
 
-The read-back of a memory value only depends on the cells it refers to. -/
+The read-back of a memory value only depends on what the cells it refers to hold. -/
 
 mutual
   theorem ofM_congr {h h' : Heap} : ∀ (τ : Ty N) (m : MVal),
-      (∀ ℓ ∈ m.locs, h'.cell ℓ = h.cell ℓ) → ofM σ h' τ m = ofM σ h τ m
+      (∀ ℓ ∈ m.locs, h'.slot ℓ = h.slot ℓ) → ofM σ h' τ m = ofM σ h τ m
     | .tuple tys, m, hm => by rw [ofM, ofM]; exact ofMT_congr tys m hm
     | .controlFlow α β, m, hm => by
       cases m <;> simp only [ofM]
       case cont a => rw [ofM_congr α a hm]
       case done b => rw [ofM_congr β b hm]
     | .slice τ, m, hm => by
-      cases m <;> simp only [ofM]
-      case view ℓ off len => exact readSlice_congr (hm ℓ (by simp [MVal.locs])) _ _ _
+      cases m <;> try simp only [ofM]
+      case view ℓ off len =>
+        exact readSlice_congr (Heap.cell_congr (hm ℓ (by simp [MVal.locs]))) _ _ _
+      case deep c inner =>
+        cases c <;> simp only [ofM]
+        case view ℓ off len =>
+          rw [Heap.segN_congr (hm ℓ (by simp [MVal.locs]))]
+          cases hseg : h.segN ℓ off len inner with
+          | none => rfl
+          | some ms =>
+            obtain ⟨_, _, _, _, _, hin⟩ := Heap.segN_some hseg
+            simp only [Option.bind_some]
+            rw [ofML_congr τ inner.length ms (fun ℓ' hℓ' => hm ℓ' (by simp [MVal.locs, hin ℓ' hℓ']))]
     | .array τ n, m, hm => by
       cases m <;> simp only [ofM]
-      case ref ℓ => exact readArray_congr (hm ℓ (by simp [MVal.locs])) _ _
+      case ref ℓ => exact readArray_congr (Heap.cell_congr (hm ℓ (by simp [MVal.locs]))) _ _
     | .adt T targs cargs, m, hm => by
-      cases m <;> simp only [ofM]
-      case vec ℓ len cap => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
-      case iter ℓ off len i => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
+      cases m <;> try simp only [ofM]
+      case vec ℓ len cap => rw [readSlice_congr (Heap.cell_congr (hm ℓ (by simp [MVal.locs])))]
+      case iter ℓ off len i => rw [readSlice_congr (Heap.cell_congr (hm ℓ (by simp [MVal.locs])))]
       case struct v mk ms => rw [ofMs_congr _ ms (fun ℓ hℓ => hm ℓ (by simpa [MVal.locs] using hℓ))]
+      case deep c inner =>
+        cases c <;> simp only [ofM]
+        case vec ℓ len cap =>
+          rw [Heap.segN_congr (hm ℓ (by simp [MVal.locs]))]
+          cases hseg : h.segN ℓ 0 len inner with
+          | none => rfl
+          | some ms =>
+            obtain ⟨_, _, _, _, _, hin⟩ := Heap.segN_some hseg
+            simp only [Option.bind_some]
+            rw [ofML_congr (targs.headD .unit) inner.length ms
+              (fun ℓ' hℓ' => hm ℓ' (by simp [MVal.locs, hin ℓ' hℓ']))]
     | .arrow α β, m, hm => by
       cases m
       case setter c i =>
-        cases c <;> simp only [ofM]
-        case view ℓ off len => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
-        case vec ℓ len cap => rw [readSlice_congr (hm ℓ (by simp [MVal.locs]))]
+        cases c <;> try simp only [ofM]
+        case view ℓ off len => rw [readSlice_congr (Heap.cell_congr (hm ℓ (by simp [MVal.locs])))]
+        case vec ℓ len cap => rw [readSlice_congr (Heap.cell_congr (hm ℓ (by simp [MVal.locs])))]
+        case deep c inner =>
+          cases c <;> simp only [ofM]
+          case view ℓ off len =>
+            rw [Heap.segN_congr (hm ℓ (by simp [MVal.locs]))]
+            cases hseg : h.segN ℓ off len inner with
+            | none => rfl
+            | some ms =>
+              obtain ⟨_, _, _, _, _, hin⟩ := Heap.segN_some hseg
+              simp only [Option.bind_some]
+              rw [ofML_congr β.elem inner.length ms
+                (fun ℓ' hℓ' => hm ℓ' (by simp [MVal.locs, hin ℓ' hℓ']))]
+          case vec ℓ len cap =>
+            rw [Heap.segN_congr (hm ℓ (by simp [MVal.locs]))]
+            cases hseg : h.segN ℓ 0 len inner with
+            | none => rfl
+            | some ms =>
+              obtain ⟨_, _, _, _, _, hin⟩ := Heap.segN_some hseg
+              simp only [Option.bind_some]
+              rw [ofML_congr β.elem inner.length ms
+                (fun ℓ' hℓ' => hm ℓ' (by simp [MVal.locs, hin ℓ' hℓ']))]
       all_goals simp only [ofM]
     | .var _, m, _ => by cases m <;> simp [ofM]
     | .scalar _, m, _ => by cases m <;> simp [ofM]
@@ -600,9 +871,10 @@ mutual
     | .unit, m, _ => by cases m <;> simp [ofM]
     | .str, m, _ => by cases m <;> simp [ofM]
     | .result _, m, _ => by cases m <;> simp [ofM]
-  termination_by τ m => (sizeOf m, sizeOf τ)
+  termination_by τ m => (m.locs.length, sizeOf m, sizeOf τ)
+  decreasing_by all_goals mval_decreasing
   theorem ofMT_congr {h h' : Heap} : ∀ (tys : List (Ty N)) (m : MVal),
-      (∀ ℓ ∈ m.locs, h'.cell ℓ = h.cell ℓ) → ofMT σ h' tys m = ofMT σ h tys m
+      (∀ ℓ ∈ m.locs, h'.slot ℓ = h.slot ℓ) → ofMT σ h' tys m = ofMT σ h tys m
     | [], m, _ => by cases m <;> simp [ofMT]
     | [τ], m, hm => by rw [ofMT, ofMT]; exact ofM_congr τ m hm
     | τ :: τ' :: tys, m, hm => by
@@ -610,17 +882,31 @@ mutual
       case pair a b =>
         rw [ofM_congr τ a (fun ℓ hℓ => hm ℓ (by simp [MVal.locs, hℓ])),
           ofMT_congr (τ' :: tys) b (fun ℓ hℓ => hm ℓ (by simp [MVal.locs, hℓ]))]
-  termination_by tys m => (sizeOf m, sizeOf tys)
+  termination_by tys m => (m.locs.length, sizeOf m, sizeOf tys)
+  decreasing_by all_goals mval_decreasing
   /-- The values of a list of memory values only depend on the cells they refer to -/
   theorem ofMs_congr {h h' : Heap} : ∀ (tys : List (Ty N)) (ms : List MVal),
-      (∀ ℓ ∈ MVal.locsL ms, h'.cell ℓ = h.cell ℓ) → ofMs σ h' tys ms = ofMs σ h tys ms
+      (∀ ℓ ∈ MVal.locsL ms, h'.slot ℓ = h.slot ℓ) → ofMs σ h' tys ms = ofMs σ h tys ms
     | [], [], _ => by simp [ofMs]
     | [], _ :: _, _ => by simp [ofMs]
     | _ :: _, [], _ => by simp [ofMs]
     | τ :: tys, m :: ms, hm => by
       rw [ofMs, ofMs, ofM_congr τ m (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ])),
         ofMs_congr tys ms (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ]))]
-  termination_by tys ms => (sizeOf ms, sizeOf tys)
+  termination_by tys ms => ((MVal.locsL ms).length, sizeOf ms, sizeOf tys)
+  decreasing_by all_goals mval_decreasing
+  /-- The values of the elements of a cell only depend on the cells they refer to -/
+  theorem ofML_congr {h h' : Heap} : ∀ (τ : Ty N) (bound : Nat) (ms : List MVal),
+      (∀ ℓ ∈ MVal.locsL ms, h'.slot ℓ = h.slot ℓ) → ofML σ h' τ bound ms = ofML σ h τ bound ms
+    | _, _, [], _ => by simp [ofML]
+    | τ, bound, m :: ms, hm => by
+      by_cases hb : m.locs.length ≤ bound
+      · simp only [ofML, hb, ↓reduceDIte]
+        rw [ofM_congr τ m (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ])),
+          ofML_congr τ bound ms (fun ℓ hℓ => hm ℓ (by simp [MVal.locsL, hℓ]))]
+      · simp only [ofML, hb, ↓reduceDIte]
+  termination_by τ bound ms => (bound, sizeOf ms, sizeOf τ)
+  decreasing_by all_goals mval_decreasing
 end
 
 end

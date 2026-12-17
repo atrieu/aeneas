@@ -340,7 +340,9 @@ flat by default, read-back as a function): see the log, "M.1 to M.3 The memory s
 the views and its simulation" and "M.4 The printer on the memory semantics".
 
 M.5 was started on 2026-12-15 with the structures and the enumerations which hold a view (the
-log, "M.5 The structures which hold a view"); the containers of containers and the type
+log, "M.5 The structures which hold a view"), and continued on 2026-12-17 with the vectors
+and the slices whose elements hold views ("M.5b The containers of containers"); the arrays of
+such elements, the stores into an element of a container of containers, and the type
 parameters of the functions are left.
 
 ### Risks
@@ -3745,3 +3747,117 @@ bodies (`memown.txt` is unchanged), and `lifeFn` refuses none. The L program is 
   structure (`{ self with v := v.push(x) }` reads `self` after the store and is refused),
   as a loop state holding two views is.
 - As after M.4: the crate level (`CallOK` across the crate), the lifetimes in the model.
+
+### M.5b The containers of containers (2026-12-17)
+
+The buffer of a vector or of a slice held values of the model: an element which holds a view
+(a vector of vectors, a slice of slices, a vector of structures holding a slice) was a
+snapshot there, and a pointer in the C, and the printer refused these types. The buffer of
+such a container is now a cell *of memory values*, in the model, the semantics, the
+discipline and the theorem, and the printer renders vectors and slices of such elements.
+Arrays of such elements, the iterators on such slices, and the views at the type of a type
+parameter of a function are still refused. On dalek nothing changes: no instance was refused
+for such a type.
+
+**The heap.** A location holds a `Slot`: a cell of elements held by value, as before
+(`flat`), or a list of memory values (`nest`). `Heap.cell` and the operations on the cells of
+values are unchanged (the whole layer on them, `seg`, `store`, `readSlice`, is untouched);
+`Heap.nest`, `allocN`, `putN`, `storeN` are their counterparts. The frames are stated on what
+a location holds (`Heap.slot`): `Step.frame`, `ofM_congr`, the contract of the calls.
+
+**The views of such a cell: `MVal.deep c inner`.** The view `c` (a slice, a vector), with the
+list `inner` of the cells its elements refer to. The list is a ghost, and it is what keeps the
+rest of the development as it was. The cells a memory value refers to (`MVal.locs`) were the
+cells it reaches, because a cell held values of the model; with memory values in the cells
+this would be a reachability through the heap, and every invariant on `locs` (`Rooted`, the
+frame of the read-back, the contract of the calls, the roots of the arguments) would have to
+be restated on it. Instead `locs (deep c inner) = c.locs ++ inner`, and the read-back *checks*
+the list: `Heap.segN` gives the elements of a segment only if the cell is not in `inner` and
+the cells the elements refer to all are. A memory value which reads back then refers
+(syntactically) to every cell it reaches: `Rooted`, `Inv`, `Valid.step`, `CallOK`, `fnM_ok`
+keep their statements, and hold hereditarily. The semantics maintains the list: a store of
+`m` in the buffer appends `m.locs`. A stale list (an alias from before a store) makes the
+alias unreadable, which the discipline does not need: it is dead.
+
+**The read-back and its termination.** `ofM` at a slice or a vector type, on a `deep` view:
+the elements of the segment, read at the element type by `ofML`. The recursion was on the
+memory value, then on the type (M.5); the elements of a cell are not parts of the view. The
+measure gets a first component, the number of cells the memory value refers to: a `deep`
+view refers to one more cell than `inner` has, and `ofML` reads an element only if it refers
+to `inner.length` cells at most (a bound it carries: no hypothesis on the heap is needed in
+the termination proof). Parts of a memory value refer to fewer cells or as many, and are
+smaller. The termination goals are arithmetic (`mval_decreasing`).
+
+**The semantics.** A buffer is a cell of memory values when its elements may hold a view,
+which is a property of the element type: `deepTy` (`holdsF`, with fuel through the ADTs: the
+predicate of the printer, `holdsView`). `Vec::new` allocates one at such a type. On a `deep`
+view at such a type: `push` stores the memory value of the element (the buffer moves when it
+is full, as before); an element read (`[i]` on a vector or a slice) *is* its memory value, a
+view of what the container refers to; a store of an element (`sliceUpdate`, the setter of a
+borrow) stores the memory value; the borrow of an element is its memory value and its setter.
+`len` is the function of the model on the read-back, as before.
+
+**The discipline.** An element read from a container of memory values has the roots of the
+container. An element stored into one is *moved* into it: its roots must be disjoint from
+the roots of the container (`aliasedArgs`: the same row pushed twice, a row of a vector
+stored into the vector), and the container then has the roots of both. The disjointness is
+what the proof needs to read the element back after the store (the cell stored into is not
+one the element refers to, which would be a cycle). The operations the semantics does not
+render on memory values are refused on a container whose element type is `deepTy`
+(`Violation.nested`): the slice iterators, the primitives and the borrows on arrays. The
+shapes of `[i]` are checked when the elements hold views (the type of the element read is the
+descriptor the elements are read back at).
+
+**What the discipline still refuses: a store into an element.** `vv[i].push(x)` borrows the
+row, stores into it, and writes it back. The row and its setter have the roots of the vector,
+so the store into the row kills the setter (`useAfterStore`). Accepting it needs the borrow
+to split the roots (the row apart from the rest of the vector) and the elements of a cell to
+refer to disjoint cells, an invariant on the heap which nothing states yet: it is the same
+extension as the roots by field of a structure and by position of a loop state. A row read
+from a vector can be stored into (the vector is then dead), and a row can be replaced.
+
+**The proof** (`MemCorrect.lean`, 4,348 lines). The existing proofs were kept: the frames are
+restated on slots, a refusal is inverted by `OM.else_ok`, and the cases of the primitives are
+one more bullet each, after those of the cells of values (a primitive which the semantics
+does not render on a `deep` view falls back to the function of the model, the generic case).
+New: the lemmas on `ofML` (an element, a longer bound, an element appended or replaced), on
+the segments (`Heap.segN_locs`, `Heap.storeN_ok`), `ofML_push` and `ofML_store` (the elements
+read back after a store, in a heap which holds the same at the cells they refer to), and the
+cases: `Vec::new` at an element type which holds views, `[i]` on a slice and on a vector,
+`push`, `sliceUpdate`, the borrows of an element of a slice and of a vector, the application
+of their setters (`applyM_store`, which now takes the roots of the element). The statement
+of `execM_of_execU` has not changed (the frame of a `Step` is on slots); the frame of
+`fnM_ok`, and of the contract of the calls, is on slots. No `sorry`; `propext`,
+`Classical.choice`, `Quot.sound`.
+
+**The lifetimes** (`MemLife.lean`, not proved). A container has the deepest level of the
+elements stored into it (`push`, `sliceUpdate`, the setter of a borrow at an element type
+which holds views), and an element read from it has its level.
+
+**The printer.** `needType` no longer refuses a vector or a slice whose elements hold views;
+the C is what it was (an element is read and stored as a C value: the `struct` of a view is a
+pointer and a length). It still refuses an array or a slice iterator with such elements, a
+type argument of a function and a global.
+
+**Tests.** `Tests/Mem.lean`: a vector of vectors built (`vv_new`, `vv_push`), read
+(`vv_get`), a row stored through (`vv_row_set`) and replaced (`vv_set`); a slice of slices
+read and stored into (`ss_get`, `ss_set`): the summaries (`push` stores into the vector,
+which then refers to the row too). Refused: the same row twice (`vv_push_twice`), a row
+stored into its own vector (`vv_set_own`), the vector read after a store into a row
+(`vv_row_keep`), a row borrowed, stored into and written back (`vv_row_push`), an iterator
+(`ss_iter`); a vector holding a view of a local is refused by `lifeFn` (`vs_local`). Seven of
+these are in the differential test of the C, which checks the pointers (the row is in the
+vector by its pointer, the store through a row is into its buffer): 47 checks, and the 9 of
+`loops`, pass. `Aeneas` and `tests/lean` build.
+
+**On curve25519-dalek** (run M5d): 1,341 of the 1,616 instances, the same C file as M.5
+(`c/dalek-M5.c`), the same 55 refusals of the discipline; the L program is unchanged.
+
+**Left.**
+- *Arrays whose elements hold views* (`[&[u8]; 2]`, the usual way to build a slice of
+  slices): an array held with its elements as a value, a variable of such a type as a cell of
+  memory values, the literals, `arrayToSlice`.
+- *The iterators* on a slice whose elements hold views (`next` builds an `Option` of a view).
+- *A store into an element* (above), with the roots by field and by position.
+- *M.5c*, the type parameters of the functions; the crate level and the lifetimes in the
+  model, as after M.4.

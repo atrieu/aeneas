@@ -561,11 +561,14 @@ afterwards. The printer runs three checks on every body, and reports a refusal b
 - `lifetime: …`: `Mem.lifeFn` (`Aeneas/Deep/MemLife.lean`): no view of a C local (an array
   variable, a temporary) leaves the block which declares it. Not proved: the memory
   semantics does not free the locals.
-- a type `holding a view`: a container (an array, a slice, a vector) with elements holding a
-  slice, a vector or an iterator; a type argument of a function or a global holding one. The
-  memory semantics holds these by value, where the C would hold a pointer. A structure or an
+- a type `holding a view`: an array or a slice iterator with elements holding a slice, a
+  vector or an iterator; a type argument of a function or a global holding one. The memory
+  semantics holds these by value, where the C would hold a pointer. A structure or an
   enumeration with a field which is a view is supported (phase M.5): the memory semantics
-  holds it with its fields, as the C `struct` holds the pointer.
+  holds it with its fields, as the C `struct` holds the pointer. So is a vector or a slice
+  whose elements hold views (phase M.5b): its buffer is a buffer of memory values.
+- `ownership: nested …`: an operation on a vector or a slice whose elements hold views which
+  the memory semantics does not render on such a buffer (the slice iterators).
 
 The C evaluates the operands of an operation in the order of the model: a call inside an
 expression is a statement of its own, and an operand is bound to a variable before the
@@ -651,11 +654,28 @@ The C stores in place through the views. `Aeneas/Deep/Mem.lean`, `MemExec.lean`,
 #guard mayRefer pair_view_set.deep == some [true, false]
 ```
 
-The model does not represent a view held inside a cell or at the type of a type parameter of
-a function (a slice of slices, a vector of structures holding a slice, `f::<&mut [u8]>`):
-there a value is a snapshot, which a C pointer is not, and the printer refuses these types. A
-value has one set of roots, so a loop whose state holds two views is refused, and a structure
-is killed as a whole by a store through one of its fields. The contracts of the callees are
+- **A container of containers** (phase M.5b). The buffer of a vector or of a slice whose
+  elements hold views (`Mem.deepTy` of the element type) is a cell of memory values, and its
+  views are `deep c inner`: the view `c`, and the cells `inner` its elements refer to, a ghost
+  list which the read-back checks, so that the cells a memory value refers to are all the
+  cells it reaches. `push` and the store of an element store its memory value; an element
+  read is its memory value, with the roots of the container; an element stored is moved: its
+  roots are disjoint from those of the container, which then has both.
+
+```lean
+-- Aeneas/Deep/Tests/Mem.lean: `vv.push(v); vv` on a `Vec<Vec<u32>>` stores into the vector,
+-- which then refers to the cells of the row too; the same row twice is refused
+#guard mayStore vv_push.deep == some [true, false]
+#guard mayRefer vv_push.deep == some [true, true]
+#guard refusal vv_push_twice.deep == some "Aeneas.Deep.Mem.Violation.aliasedArgs"
+```
+
+The model does not represent a view held inside an array or at the type of a type parameter
+of a function (an array of slices, `f::<&mut [u8]>`): there a value is a snapshot, which a C
+pointer is not, and the printer refuses these types. A value has one set of roots, so a loop
+whose state holds two views is refused, a structure is killed as a whole by a store through
+one of its fields, and a row of a vector of vectors which is borrowed and stored into cannot
+be written back (`vv[i].push(x)`). The contracts of the callees are
 not tied to their bodies across a crate, and the lifetime of the C locals is checked
 (`Mem.lifeFn`) but not in the model (`PLAN-compiler.md`, phase M). `Aeneas/Deep/Own.lean` is
 the check the printer ran before (phase M.0), kept for comparison.

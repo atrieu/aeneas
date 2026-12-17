@@ -3,7 +3,7 @@ public import Aeneas.Deep.Mem
 public import Aeneas.Deep.MemExec
 @[expose] public section
 
-/-! # The ownership discipline of the memory semantics (phases M.3 and M.5)
+/-! # The ownership discipline of the memory semantics (phases M.3, M.5 and M.5b)
 
 The memory semantics (`Stmt.execM`) stores in place through the views. It computes what the
 functional semantics (`Stmt.execU`) computes only if no value which refers to a stored cell is
@@ -30,6 +30,13 @@ semantics holds such a structure with its fields, read at the types of the field
 variant: where the structure has roots, the descriptors of the constructor, of the
 projection and of the branches of the `switch` are checked to be those of the variants at the
 arguments of the type (`ctorShape`, `projShape`, `switchShape`).
+
+**Containers of containers** (phase M.5b). An element read from a vector or a slice whose
+elements hold views (`deepTy`) has the roots of the container. An element stored into one
+(`push`, `sliceUpdate`, the setter of a borrow) is moved into it: its roots are disjoint from
+those of the container (`aliasedArgs`), which then has the roots of both. The operations the
+memory semantics does not render on memory values are refused there (`nested`): the slice
+iterators, the primitives and the borrows on arrays.
 
 **Stores.** A store (`sliceUpdate`, `vecPush`, the application of the backward function of a
 borrow on a slice or a vector, a call to a function which stores into an argument) *kills*
@@ -65,6 +72,9 @@ inductive Violation where
   | shape (p : String)
   /-- The roots of the state of a loop, or its stores, are not within the guess -/
   | loop
+  /-- An operation on a container whose elements hold views which the memory semantics does
+  not render on memory values (phase M.5b) -/
+  | nested (p : String)
   | unbound
   deriving Repr, Inhabited
 
@@ -186,7 +196,19 @@ def primShape (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (inputs : Lis
       isVecOf τ output && cargs.isEmpty
   | .vecNew, [τ] => inputs.isEmpty && isVecOf τ output && cargs.isEmpty
   | .lift, [τ] => (match inputs with | [x] => Ty.beq x τ | _ => false) && Ty.beq output τ && cargs.isEmpty
+  | .sliceIndex, [τ] =>
+    (match inputs with | [s, i] => isSliceOf τ s && isUsize i | _ => false) && Ty.beq output τ &&
+      cargs.isEmpty
+  | .vecIndex, [τ] =>
+    (match inputs with | [v, i] => isVecOf τ v && isUsize i | _ => false) && Ty.beq output τ &&
+      cargs.isEmpty
   | _, _ => false
+
+/-- The primitives the memory semantics renders on a container whose elements hold views
+(phase M.5b); the others are refused there -/
+def deepPrim : Prim → Bool
+  | .lift | .vecNew | .vecPush | .sliceUpdate | .sliceIndex | .vecIndex | .sliceLen | .vecLen => true
+  | _ => false
 
 /-- The descriptors of a borrow on a view have the shape of its signature: the container and
 the index, the element and its setter -/
@@ -275,6 +297,11 @@ structure Summary where
   /-- May its value refer to them? -/
   refers : Nat → Bool
 
+/-- The position of the element among the arguments of a store into a container -/
+def elemPos : Prim → Nat
+  | .vecPush => 1
+  | _ => 2
+
 /-- A function nothing is known about -/
 def Summary.any : Summary := ⟨fun _ => true, fun _ => true⟩
 
@@ -311,11 +338,17 @@ def ownCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List VInfo) (held :
         | none => pure ⟨[n], S, n + 1⟩
     | .sliceIter | .sliceIntoIter | .sliceIterNext =>
       if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
+      else if deepTy (targs.headD .unit) then throw (.nested (reprStr p))
       else pure ⟨rss.headD [], S, n⟩
     | .sliceUpdate | .vecPush =>
       if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
       else if inter (rss.headD []) held then throw .storeHeld
-      else pure ⟨rss.headD [], S ++ rss.headD [], n⟩
+      -- an element which holds views is moved into the container: it shares no cell with it,
+      -- and the container then refers to its cells too (phase M.5b)
+      else if deepTy (targs.headD .unit) && inter (rss.headD []) (rss.getD (elemPos p) []) then
+        throw .aliasedArgs
+      else pure ⟨rss.headD [] ++ (if deepTy (targs.headD .unit) then rss.getD (elemPos p) [] else []),
+        S ++ rss.headD [], n⟩
     | .vecNew =>
       if !primShape p targs cargs inputs output || fallible then throw (.shape (reprStr p))
       else pure ⟨[n], S, n + 1⟩
@@ -323,7 +356,15 @@ def ownCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List VInfo) (held :
     | .lift =>
       if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
       else pure ⟨rss.headD [], S, n⟩
-    | _ => pure ⟨[], S, n⟩
+    -- an element which holds views is its memory value: it refers to what the container
+    -- refers to (phase M.5b)
+    | .sliceIndex | .vecIndex =>
+      if !deepTy (targs.headD .unit) then pure ⟨[], S, n⟩
+      else if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
+      else pure ⟨rss.headD [], S, n⟩
+    | _ =>
+      if deepTy (targs.headD .unit) && !deepPrim p then throw (.nested (reprStr p))
+      else pure ⟨[], S, n⟩
 
 mutual
   /-- The check of a pure expression, in a context `ctx`, the enclosing expression holding
@@ -342,7 +383,10 @@ mutual
       if i.roots.isEmpty || !(β.isSlice || β.isVec) then pure ⟨[], ra.stored, ra.n⟩
       else if !setterShape α β then throw (.shape "appVar")
       else if inter i.roots held then throw .storeHeld
-      else pure ⟨i.roots, ra.stored ++ i.roots, ra.n⟩
+      -- an element which holds views is moved into the container: it shares no cell with it,
+      -- and the container then refers to its cells too (phase M.5b)
+      else if deepTy α && inter i.roots ra.roots then throw .aliasedArgs
+      else pure ⟨i.roots ++ (if deepTy α then ra.roots else []), ra.stored ++ i.roots, ra.n⟩
     | _, _, _, n, .uscalarLit .. => pure ⟨[], [], n⟩
     | _, _, _, n, .iscalarLit .. => pure ⟨[], [], n⟩
     | _, _, _, n, .boolLit _ => pure ⟨[], [], n⟩
@@ -456,14 +500,16 @@ def loopGuess (fb : List Nat → List Nat → OM Res) : Nat → List Nat → Lis
 /-- The roots of the value of a borrow (the element and its setter), from the roots `rss` of its
 arguments: those of the container for a slice or a vector; a new cell for an array viewed as a
 slice; none for an element of an array, whose setter copies. With the next fresh root. -/
-def ownBorrow {N : Type} [DecidableEq N] (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg)
+def ownBorrow {N : Type} [TypeNames N] [DecidableEq N] (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg)
     (inputs : List (Ty N)) (α : Ty N) (rss : List (List Nat)) (n : Nat) : OM (List Nat × Nat) :=
   match m with
   | .slice | .vec =>
     if borrowShape m targs cargs inputs α then pure (rss.headD [], n) else throw (.shape "borrow")
+  -- the arrays of elements which hold views are not rendered on memory values
   | .arraySlice =>
-    if borrowShape m targs cargs inputs α then pure ([n], n + 1) else throw (.shape "borrow")
-  | .array => pure ([], n)
+    if deepTy (targs.headD .unit) then throw (.nested "borrow")
+    else if borrowShape m targs cargs inputs α then pure ([n], n + 1) else throw (.shape "borrow")
+  | .array => if deepTy (targs.headD .unit) then throw (.nested "borrow") else pure ([], n)
 
 mutual
   /-- The check of a statement -/

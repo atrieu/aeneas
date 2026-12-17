@@ -43,15 +43,18 @@ is trusted for:
   local dies with its block. The printer runs `Mem.lifeFn` (`Aeneas.Deep.MemLife`, not
   proved) on every body: no view of a local leaves the block which declares it (a branch, a
   loop body, the function). The buffers of the vectors are never freed.
-- *The types.* The memory semantics holds the elements of a container and the values of the
+- *The types.* The memory semantics holds the elements of an array and the values of the
   type of a type parameter *by value*: a view there would be a snapshot in the model and a
-  pointer in the C. The printer refuses the types which hold one there (`noViewIn`: an array,
-  a slice or a vector with elements, a type argument of a function, a global holding a slice,
+  pointer in the C. The printer refuses the types which hold one there (`noViewIn`: an array
+  or a slice iterator with elements, a type argument of a function, a global holding a slice,
   a vector or an iterator). A tuple and a `ControlFlow` hold views as they are, and so does a
   structure or an enumeration (phase M.5: a structure one of whose fields refers to a cell is
-  held with its fields, `MVal.struct`, as the C `struct` holds the pointer). With `lift` on a
-  view the view itself, every value of a slice, vector or iterator type is then a view in the
-  model, as it is in the C.
+  held with its fields, `MVal.struct`, as the C `struct` holds the pointer). The buffer of a
+  vector or of a slice whose elements hold views is a buffer of memory values (phase M.5b,
+  `MVal.deep`): it holds the views, as the C buffer holds the pointers, and the discipline
+  refuses the operations which the memory semantics does not render on such a buffer (the
+  slice iterators). With `lift` on a view the view itself, every value of a slice, vector or
+  iterator type is then a view in the model, as it is in the C.
 - *The order.* The memory semantics evaluates the operands of an operation in order, each
   having its value before the stores of the next. C does not order them: a call to the crate
   in an expression is a statement of its own, and an operand is bound to a variable before
@@ -354,8 +357,8 @@ partial def holdsView (t : Ty N) (fuel : Nat := 32) : M N Bool := do
   | _ => pure false
 
 /-- The types the memory model (`Aeneas/Deep/Mem.lean`) holds by value must hold no view: a
-view in an element of a container, or at the type of a type parameter of a function, would
-be a value of the model there (a snapshot), and a pointer in the C -/
+view in an element of an array, or at the type of a type parameter of a function, would be a
+value of the model there (a snapshot), and a pointer in the C -/
 def noViewIn (what : String) (t : Ty N) : M N Unit := do
   if ← holdsView t then
     throw s!"{what} holding a view (a slice, a vector, an iterator) is not supported"
@@ -387,8 +390,8 @@ mutual
       | .adt T targs cargs =>
         match T with
         | .builtin .vec => do
+          -- (the elements may hold views: a buffer of memory values, phase M.5b)
           let e ← cType (targs.getD 0 .unit)
-          noViewIn "a vector of elements" (targs.getD 0 .unit)
           pure s!"struct {m} \{ {e} *ptr; size_t len; size_t cap; };"
         | _ => do
           let variants := (TypeRef.variants T).map (·.map (subst targs cargs))
@@ -417,7 +420,6 @@ mutual
         | .var i => throw s!"unresolved const-generic variable N{i}"
       | .slice τ => do
         let e ← cType τ
-        noViewIn "a slice of elements" τ
         pure s!"struct {m} \{ {e} *ptr; size_t len; };"
       | .controlFlow a b => do
         let a ← cType a

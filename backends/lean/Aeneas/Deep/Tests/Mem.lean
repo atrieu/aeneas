@@ -25,7 +25,13 @@ for the differential test of the C (`Tests/C/harness.c`): the order of the opera
 
 The structures which hold a view (phase M.5): a structure and an option of a slice, built,
 projected, matched and stored through (`pair_view_set`, `opt_view_set`, also in the
-differential test of the C), and read after a store into the cell of their field (refused). -/
+differential test of the C), and read after a store into the cell of their field (refused).
+
+The containers of containers (phase M.5b): a vector of vectors built, read, and its rows
+stored through (`vv_new`, `vv_get`, `vv_row_set`), a slice of slices read (`ss_get`), a row
+replaced (`ss_set`, `vv_set`): all in the differential test of the C. The same row pushed
+twice, a row stored into its own vector, a row borrowed and stored into before it is written
+back, and the iterators, which are not rendered on a buffer of memory values, are refused. -/
 
 namespace Aeneas.Deep.Tests.Mem
 
@@ -119,7 +125,7 @@ def updateKeep : TStmt ⟨[], []⟩ [.slice U32T, U32T] (.result (.tuple [.slice
 /-! ## The heap: a store through a view is seen through every view of the cell -/
 
 /-- A cell of two elements -/
-def cell12 : Heap := [some ⟨Nat, [1, 2]⟩]
+def cell12 : Heap := [some (.flat ⟨Nat, [1, 2]⟩)]
 
 theorem cell12_seg : cell12.seg Nat 0 0 2 = some [1, 2] := by
   rw [Heap.seg_of_cell (xs := [1, 2]) rfl]
@@ -224,11 +230,13 @@ is a view holds the view (phase M.5). -/
 /-- Is the type one the printer renders? -/
 def rendered (t : Ty TypeName) : Bool := ((CPrint.cType t).run' {}).toOption.isSome
 
--- a structure and an option holding a slice are rendered; an array of them is not
+-- a structure and an option holding a slice are rendered, and a vector or a slice of them
+-- (phase M.5b: a buffer of memory values); an array of them is not
 #guard rendered (.adt (.crate TypeName.Pair) [SliceT, U32T] [])
 #guard rendered (.adt (.builtin .option) [SliceT] [])
+#guard rendered (.adt (.builtin .vec) [.adt (.crate TypeName.Pair) [SliceT, U32T] []] [])
+#guard rendered (.slice SliceT)
 #guard !rendered (.array (.adt (.builtin .option) [SliceT] []) (.lit 2 (by decide)))
-#guard !rendered (.adt (.builtin .vec) [.adt (.crate TypeName.Pair) [SliceT, U32T] []] [])
 
 /-! ## The structures which hold a view (phase M.5)
 
@@ -343,5 +351,186 @@ def pair_arr.deep : DeepExpr ⟨[], []⟩ [Arr4] (.adt (.crate TypeName.Pair) [A
 
 #guard mayRefer pair_arr.deep == some [false]
 #guard lives pair_arr.deep
+
+/-! ## The containers of containers (phase M.5b)
+
+The buffer of a vector or of a slice whose elements hold views is a cell of memory values:
+`push` stores the memory value of the element, which the vector then refers to, and an
+element read from it is a view of what the vector refers to. -/
+
+local notation "VecT" => Ty.adt (TypeRef.builtin BuiltinTy.vec) [Ty.scalar (ScalarTy.u UScalarTy.U32)] []
+local notation "VecVecT" =>
+  Ty.adt (TypeRef.builtin BuiltinTy.vec) [Ty.adt (TypeRef.builtin BuiltinTy.vec) [Ty.scalar (ScalarTy.u UScalarTy.U32)] []] []
+local notation "SliceSliceT" => Ty.slice (Ty.slice (Ty.scalar (ScalarTy.u UScalarTy.U32)))
+
+-- the element types whose buffers are cells of memory values
+#guard deepTy (N := TypeName) VecT
+#guard deepTy (N := TypeName) SliceT
+#guard deepTy (N := TypeName) PairSU
+#guard deepTy (N := TypeName) (.array SliceT (.lit 2 (by decide)))
+#guard !deepTy (N := TypeName) U32T
+#guard !deepTy (N := TypeName) Arr4
+#guard !deepTy (N := TypeName) (.adt (.crate TypeName.Pair) [Arr4, U32T] [])
+
+/-- `let mut vv = Vec::new(); vv.push(v); vv`: a vector of one row -/
+def vv_new.deep : DeepExpr ⟨[], []⟩ [VecT] (.result VecVecT) :=
+  .let_ (.call (.prim .vecNew) [VecT] [] [] VecVecT rfl rfl .nil) .var
+    -- vv=0, v=1
+    (.call (.prim .vecPush) [VecT] [] [VecVecT, VecT] (.result VecVecT) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
+
+/-- `vv.push(v); vv` -/
+def vv_push.deep : DeepExpr ⟨[], []⟩ [VecVecT, VecT] (.result VecVecT) :=
+  .call (.prim .vecPush) [VecT] [] [VecVecT, VecT] (.result VecVecT) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))
+
+/-- `vv[i][j]` -/
+def vv_get.deep : DeepExpr ⟨[], []⟩ [VecVecT, UsizeT, UsizeT] (.result U32T) :=
+  .bind (.call (.prim .vecIndex) [VecT] [] [VecVecT, UsizeT] (.result VecT) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- row=0, vv=1, i=2, j=3
+    (.call (.prim .vecIndex) [U32T] [] [VecT, UsizeT] (.result U32T) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))
+
+/-- `let row = vv[i]; row[j] = x; row`: the store is into the buffer of the row, a cell the
+vector of vectors refers to -/
+def vv_row_set.deep : DeepExpr ⟨[], []⟩ [VecVecT, UsizeT, UsizeT, U32T] (.result VecT) :=
+  .bind (.call (.prim .vecIndex) [VecT] [] [VecVecT, UsizeT] (.result VecT) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- row=0, vv=1, i=2, j=3, x=4
+    (.bind (.call (.prim .vecIndexMut) [U32T] [] [VecT, UsizeT]
+             (.result (.tuple [U32T, .arrow U32T VecT])) rfl rfl
+             (.cons (.var .zero) (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))
+      (.tuple (.cons .ignore (.cons .var .nil)))
+      -- back=0, row=1, vv=2, i=3, j=4, x=5
+      (.ok (.app (.var .zero) (.var (.succ (.succ (.succ (.succ (.succ .zero)))))))))
+
+/-- `ss[i][j]` on a slice of slices -/
+def ss_get.deep : DeepExpr ⟨[], []⟩ [SliceSliceT, UsizeT, UsizeT] (.result U32T) :=
+  .bind (.call (.prim .sliceIndex) [SliceT] [] [SliceSliceT, UsizeT] (.result SliceT) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- row=0, ss=1, i=2, j=3
+    (.call (.prim .sliceIndex) [U32T] [] [SliceT, UsizeT] (.result U32T) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))
+
+/-- `vv.push(v); vv.push(v)`: the row twice in the vector (a move in Rust) -/
+def vv_push_twice.deep : DeepExpr ⟨[], []⟩ [VecVecT, VecT] (.result VecVecT) :=
+  .bind (.call (.prim .vecPush) [VecT] [] [VecVecT, VecT] (.result VecVecT) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- vv1=0, vv=1, v=2
+    (.call (.prim .vecPush) [VecT] [] [VecVecT, VecT] (.result VecVecT) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ (.succ .zero))) .nil)))
+
+/-- `let row = vv[i]; let row1 = row.push(x); (vv, row1)`: the vector of vectors read after
+the store into the buffer of its row -/
+def vv_row_keep.deep : DeepExpr ⟨[], []⟩ [VecVecT, UsizeT, U32T] (.result (.tuple [VecVecT, VecT])) :=
+  .bind (.call (.prim .vecIndex) [VecT] [] [VecVecT, UsizeT] (.result VecT) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- row=0, vv=1, i=2, x=3
+    (.bind (.call (.prim .vecPush) [U32T] [] [VecT, U32T] (.result VecT) rfl rfl
+             (.cons (.var .zero) (.cons (.var (.succ (.succ (.succ .zero)))) .nil))) .var
+      -- row1=0, row=1, vv=2, i=3, x=4
+      (.ok (.tuple (.cons (.var (.succ (.succ .zero))) (.cons (.var .zero) .nil)))))
+
+/-- `ss[i] = s` on a slice of slices: the store of an element which holds views -/
+def ss_set.deep : DeepExpr ⟨[], []⟩ [SliceSliceT, UsizeT, SliceT] (.result SliceSliceT) :=
+  .call (.prim .sliceUpdate) [SliceT] [] [SliceSliceT, UsizeT, SliceT] (.result SliceSliceT) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) (.cons (.var (.succ (.succ .zero))) .nil)))
+
+/-- `vv[i] = v`: the borrow of a row, and its setter on another vector -/
+def vv_set.deep : DeepExpr ⟨[], []⟩ [VecVecT, UsizeT, VecT] (.result VecVecT) :=
+  .bind (.call (.prim .vecIndexMut) [VecT] [] [VecVecT, UsizeT]
+          (.result (.tuple [VecT, .arrow VecT VecVecT])) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
+    (.tuple (.cons .ignore (.cons .var .nil)))
+    -- back=0, vv=1, i=2, v=3
+    (.ok (.app (.var .zero) (.var (.succ (.succ (.succ .zero))))))
+
+/-- `let row = vv[i]; vv[j] = row`: a row of the vector stored into it (a move in Rust) -/
+def vv_set_own.deep : DeepExpr ⟨[], []⟩ [VecVecT, UsizeT, UsizeT] (.result VecVecT) :=
+  .bind (.call (.prim .vecIndex) [VecT] [] [VecVecT, UsizeT] (.result VecT) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+    -- row=0, vv=1, i=2, j=3
+    (.bind (.call (.prim .vecIndexMut) [VecT] [] [VecVecT, UsizeT]
+             (.result (.tuple [VecT, .arrow VecT VecVecT])) rfl rfl
+             (.cons (.var (.succ .zero)) (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))
+      (.tuple (.cons .ignore (.cons .var .nil)))
+      -- back=0, row=1, vv=2, i=3, j=4
+      (.ok (.app (.var .zero) (.var (.succ .zero)))))
+
+/-- `vv[i].push(x)`: the row is borrowed, stored into, and written back. In Rust the borrow
+splits the vector; the discipline gives the row and its setter the same roots. -/
+def vv_row_push.deep : DeepExpr ⟨[], []⟩ [VecVecT, UsizeT, U32T] (.result VecVecT) :=
+  .bind (.call (.prim .vecIndexMut) [VecT] [] [VecVecT, UsizeT]
+          (.result (.tuple [VecT, .arrow VecT VecVecT])) rfl rfl
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
+    (.tuple (.cons .var (.cons .var .nil)))
+    -- row=0, back=1, vv=2, i=3, x=4
+    (.bind (.call (.prim .vecPush) [U32T] [] [VecT, U32T] (.result VecT) rfl rfl
+             (.cons (.var .zero) (.cons (.var (.succ (.succ (.succ (.succ .zero))))) .nil))) .var
+      -- row1=0, row=1, back=2, vv=3, i=4, x=5
+      (.ok (.app (.var (.succ (.succ .zero))) (.var .zero))))
+
+/-- `ss.iter()` on a slice of slices -/
+def ss_iter.deep : DeepExpr ⟨[], []⟩ [SliceSliceT]
+    (.result (.adt (.builtin .sliceIter) [SliceT] [])) :=
+  .call (.prim .sliceIter) [SliceT] [] [SliceSliceT] (.result (.adt (.builtin .sliceIter) [SliceT] []))
+    rfl rfl (.cons (.var .zero) .nil)
+
+/-- `let mut vs = Vec::new(); vs.push(&a[..]); vs`: the vector holds a view of the array, a
+local of the function -/
+def vs_local.deep : DeepExpr ⟨[], []⟩ [Arr4] (.result (.adt (.builtin .vec) [SliceT] [])) :=
+  .let_ (.call (.prim .vecNew) [SliceT] [] [] (.adt (.builtin .vec) [SliceT] []) rfl rfl .nil) .var
+    -- vs=0, a=1
+    (.call (.prim .vecPush) [SliceT] [] [.adt (.builtin .vec) [SliceT] [], SliceT]
+      (.result (.adt (.builtin .vec) [SliceT] [])) rfl rfl
+      (.cons (.var .zero)
+        (.cons (.call (.prim .arrayToSlice) [U32T] [.lit 4 (by decide)] [Arr4] SliceT rfl rfl
+          (.cons (.var (.succ .zero)) .nil)) .nil)))
+
+/-- Why the discipline refuses the term, if it does -/
+def refusal {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
+    (e : Expr TypeName FunName GlobalName σ Γ τ) : Option String :=
+  match Compile.compile e with
+  | .ok s => match ownFn (fun _ => Summary.any) s with
+    | .error v => some (reprStr v)
+    | .ok _ => none
+  | .error _ => some "not compiled"
+
+-- `push` stores into the vector, which then refers to the cells of the row too
+#guard mayStore vv_push.deep == some [true, false]
+#guard mayRefer vv_push.deep == some [true, true]
+-- a new vector refers to its own buffer, and to the row
+#guard mayStore vv_new.deep == some [false]
+#guard mayRefer vv_new.deep == some [true]
+-- the reads store into nothing
+#guard mayStore vv_get.deep == some [false, false, false]
+#guard mayStore ss_get.deep == some [false, false, false]
+-- a row is a view of what the vector refers to: a store through it is into the argument
+#guard mayStore vv_row_set.deep == some [true, false, false, false]
+#guard mayRefer vv_row_set.deep == some [true, false, false, false]
+#guard lives vv_new.deep && lives vv_get.deep && lives vv_row_set.deep && lives ss_get.deep
+
+-- the same row twice in a vector: the second `push` is of a value the vector refers to
+#guard refusal vv_push_twice.deep == some "Aeneas.Deep.Mem.Violation.aliasedArgs"
+-- the vector of vectors is dead after a store into the buffer of one of its rows
+#guard refusal vv_row_keep.deep == some "Aeneas.Deep.Mem.Violation.useAfterStore 2"
+-- an element stored into a container is moved into it: the container is stored into, and
+-- refers to the cells of the element too
+#guard mayStore ss_set.deep == some [true, false, false]
+#guard mayRefer ss_set.deep == some [true, false, true]
+#guard mayStore vv_set.deep == some [true, false, false]
+#guard mayRefer vv_set.deep == some [true, false, true]
+#guard lives ss_set.deep && lives vv_set.deep
+-- a row of the vector stored into the vector: the element shares its cells
+#guard refusal vv_set_own.deep == some "Aeneas.Deep.Mem.Violation.aliasedArgs"
+-- the row borrowed, stored into, and written back: the setter has the roots of the row
+#guard refusal vv_row_push.deep == some "Aeneas.Deep.Mem.Violation.useAfterStore 2"
+-- a container has the level of the elements stored into it: the vector of a view of a local
+-- does not leave the function
+#guard accepted vs_local.deep
+#guard !lives vs_local.deep
+-- the iterators are not rendered on a buffer of memory values
+#guard refusal ss_iter.deep == some "Aeneas.Deep.Mem.Violation.nested \"Aeneas.Deep.Prim.sliceIter\""
 
 end Aeneas.Deep.Tests.Mem

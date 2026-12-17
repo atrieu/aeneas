@@ -4,7 +4,7 @@ public import Aeneas.Deep.MemExec
 public import Aeneas.Deep.MemOwn
 @[expose] public section
 
-/-! # The memory semantics simulates the functional one (phases M.3 and M.5)
+/-! # The memory semantics simulates the functional one (phases M.3, M.5 and M.5b)
 
 On a body which passes the ownership discipline (`ownStmt`, `Aeneas/Deep/MemOwn.lean`), a run
 of the unchecked semantics which returns a value is a run of the memory semantics
@@ -32,7 +32,14 @@ the memory implementation of a function from the check of its body.
 (`Canon`): the eliminator of the type on it is the alternative of its variant on the values of
 its fields, which is what a projection and a `switch` of the memory semantics compute from the
 memory values of the fields (`ofM_struct_ctor`, `ofM_struct_proj`, and the third part of
-`execM_ok_aux` for the branches). -/
+`execM_ok_aux` for the branches).
+
+**The cells of memory values** (phase M.5b). The steps and the frames are stated on what a
+location holds (`Heap.slot`): a cell of values or a cell of memory values. A view of a cell of
+memory values which reads back refers to the cells of its elements (`Heap.segN_locs`), so the
+invariants on the cells a memory value refers to need no reachability; the stores of an
+element are `Heap.storeN_ok` and `ofML_store`, and the element stored shares no cell with the
+container because their roots are disjoint. -/
 
 namespace Aeneas.Deep.Mem
 
@@ -56,7 +63,7 @@ theorem inter_true {a b : List Nat} (h : inter a b = true) : ∃ r ∈ a, r ∈ 
 theorem Heap.store_ok {h : Heap} {α : Type} {ℓ off len i : Nat} {xs : List α} (x : α)
     (hs : h.seg α ℓ off len = some xs) (hi : i < len) :
     ∃ h', h.store α ℓ (off + i) x = some h' ∧ h'.seg α ℓ off len = some (xs.set i x) ∧
-      h'.length = h.length ∧ ℓ < h.length ∧ ∀ ℓ', ℓ' ≠ ℓ → h'.cell ℓ' = h.cell ℓ' := by
+      h'.length = h.length ∧ ℓ < h.length ∧ ∀ ℓ', ℓ' ≠ ℓ → h'.slot ℓ' = h.slot ℓ' := by
   unfold Heap.seg at hs
   cases hc : h.cell ℓ with
   | none => simp [hc] at hs
@@ -92,7 +99,7 @@ theorem Heap.store_ok {h : Heap} {α : Type} {ℓ off len i : Nat} {xs : List α
             intro hij
             exact absurd (hij ▸ hi) hj
         · intro ℓ' hne
-          exact Heap.cell_put_ne h _ (Ne.symm hne)
+          exact Heap.slot_put_ne h _ (Ne.symm hne)
       · contradiction
 
 /-! ## The ownership map -/
@@ -129,7 +136,7 @@ structure Step (ρ : Nat → Option Nat) (h : Heap) (ρ' : Nat → Option Nat) (
   len : h.length ≤ h'.length
   own : ∀ ℓ, ℓ < h.length → ρ' ℓ = ρ ℓ
   dom : Dom ρ' h'
-  frame : ∀ ℓ, ℓ < h.length → (∀ r ∈ S, ρ ℓ ≠ some r) → h'.cell ℓ = h.cell ℓ
+  frame : ∀ ℓ, ℓ < h.length → (∀ r ∈ S, ρ ℓ ≠ some r) → h'.slot ℓ = h.slot ℓ
 
 theorem Step.refl {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) (S : List Nat) : Step ρ h ρ h S :=
   ⟨Nat.le_refl _, fun _ _ => rfl, hd, fun _ _ _ => rfl⟩
@@ -150,8 +157,19 @@ theorem Step.trans {ρ ρ₁ ρ₂ : Nat → Option Nat} {h h₁ h₂ : Heap} {S
 theorem Step.alloc {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) (c : Cell) (r : Nat) (S : List Nat) :
     Step ρ h (fun ℓ => if ℓ = h.length then some r else ρ ℓ) (h.alloc c) S := by
   refine ⟨by simp, fun ℓ hℓ => by simp [Nat.ne_of_lt hℓ], fun ℓ r' hρ => ?_, fun ℓ hℓ _ =>
-    Heap.cell_alloc_lt h c hℓ⟩
+    Heap.slot_alloc_lt h c hℓ⟩
   simp only [Heap.length_alloc]
+  split at hρ
+  · omega
+  · exact Nat.lt_succ_of_lt (hd ℓ r' hρ)
+
+/-- The allocation of a cell of memory values: it belongs to the root `r` -/
+theorem Step.allocN {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) (ms : List MVal) (r : Nat)
+    (S : List Nat) :
+    Step ρ h (fun ℓ => if ℓ = h.length then some r else ρ ℓ) (h.allocN ms) S := by
+  refine ⟨by simp, fun ℓ hℓ => by simp [Nat.ne_of_lt hℓ], fun ℓ r' hρ => ?_, fun ℓ hℓ _ =>
+    Heap.slot_allocN_lt h ms hℓ⟩
+  simp only [Heap.length_allocN]
   split at hρ
   · omega
   · exact Nat.lt_succ_of_lt (hd ℓ r' hρ)
@@ -163,7 +181,17 @@ theorem Step.put {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) {ℓ r : N
   by_cases hℓ : ℓ = ℓ'
   · subst hℓ
     exact absurd hρ (hn r hr)
-  · exact Heap.cell_put_ne h c hℓ
+  · exact Heap.slot_put_ne h c hℓ
+
+/-- A store into (or the release of) a cell of memory values of a root of `S` -/
+theorem Step.putN {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) {ℓ r : Nat}
+    (ms : Option (List MVal)) (hρ : ρ ℓ = some r) {S : List Nat} (hr : r ∈ S) :
+    Step ρ h ρ (h.putN ℓ ms) S := by
+  refine ⟨by simp, fun _ _ => rfl, fun ℓ' r' h' => by simpa using hd ℓ' r' h', fun ℓ' _ hn => ?_⟩
+  by_cases hℓ : ℓ = ℓ'
+  · subst hℓ
+    exact absurd hρ (hn r hr)
+  · exact Heap.slot_putN_ne h ms hℓ
 
 section
 variable {N : Type} [TypeNames N] {σ : TyEnv}
@@ -451,11 +479,10 @@ theorem locs_of_flatL (P : Ty N → Prop)
     simp [MVal.locsL, hP τ m x (hv τ (by simp)) hx₁,
       locs_of_flatL P hP tys ms xs (fun t ht => hv t (by simp [ht])) hx₂]
 
-/-- A memory value of array type which is not the cell of a variable is held by value -/
-theorem locs_of_array {τ : Ty N} {m : MVal} {x : τ.denote σ} (ha : isArray τ = true)
-    (hr : m.isRef = false) (hx : ofM σ h τ m = some x) : m.locs = [] := by
-  cases τ <;> simp [isArray] at ha
-  cases m <;> simp only [ofM] at hx <;> first | rfl | contradiction
+omit [TypeNames N] in
+/-- A memory value held by value refers to no cell -/
+theorem locs_of_isVal {m : MVal} (hr : m.isVal = true) : m.locs = [] := by
+  cases m <;> first | rfl | simp [MVal.isVal] at hr
 
 /-- The fields of a structure held with its fields refer to no cell when the types of those
 which are not arrays hold no view -/
@@ -469,10 +496,10 @@ theorem locs_of_flatS (P : Ty N → Prop)
   | _ :: _, [], _, _, _, hx => by simp [ofMs] at hx
   | τ :: tys, m :: ms, .cons x xs, hv, hb, hx => by
     obtain ⟨hx₁, hx₂⟩ := ofMs_cons_inv h hx
-    simp only [fieldsByVal, Bool.and_eq_true, Bool.not_eq_true'] at hb
+    simp only [fieldsByVal, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hb
     have hm : m.locs = [] := by
       by_cases ha : isArray τ = true
-      · exact locs_of_array h ha (by simpa [ha] using hb.1) hx₁
+      · exact locs_of_isVal (by simpa [ha] using hb.1)
       · exact hP τ m x (hv τ (by simp) (by simpa using ha)) hx₁
     simp [MVal.locsL, hm, locs_of_flatS P hP tys ms xs (fun t ht => hv t (by simp [ht])) hb.2 hx₂]
 
@@ -486,7 +513,11 @@ theorem locs_of_flatF : ∀ (f : Nat) (τ : Ty N) (m : MVal) (x : τ.denote σ),
     simp only [Bool.or_eq_false_iff] at hv'
     cases m
     case setter c i =>
-      cases c <;> simp only [ofM, hv'.1, hv'.2, Bool.false_eq_true, ite_false] at hx <;> contradiction
+      cases c <;> (try simp only [ofM, hv'.1, hv'.2, Bool.false_eq_true, ite_false] at hx) <;>
+        try contradiction
+      case deep c inner =>
+        cases c <;> simp only [ofM, hv'.1, hv'.2, Bool.false_eq_true, ite_false] at hx <;>
+          contradiction
     all_goals (simp only [ofM] at hx; first | rfl | contradiction)
   | 0, .tuple _, _, _, hv, _ => by simp [viewShapeF] at hv
   | 0, .controlFlow _ _, _, _, hv, _ => by simp [viewShapeF] at hv
@@ -510,8 +541,10 @@ theorem locs_of_flatF : ∀ (f : Nat) (τ : Ty N) (m : MVal) (x : τ.denote σ),
   | f + 1, .adt T targs cargs, m, x, hv, hx => by
     simp only [viewShapeF, Bool.or_eq_false_iff, List.any_eq_false] at hv
     obtain ⟨⟨hvec, hiter⟩, hfields⟩ := hv
-    cases m <;> simp only [ofM, hvec, hiter, Bool.false_eq_true, ite_false] at hx <;>
+    cases m <;> (try simp only [ofM, hvec, hiter, Bool.false_eq_true, ite_false] at hx) <;>
       try (first | rfl | contradiction)
+    case deep c inner =>
+      cases c <;> simp only [ofM, hvec, Bool.false_eq_true, ite_false] at hx <;> contradiction
     case struct v mk ms =>
       split at hx
       · rename_i hbv
@@ -749,6 +782,235 @@ theorem bindFields_ok (fr : List Nat) : ∀ (Δ : List (Ty N)) {ms : List MVal} 
 
 end
 
+/-! ## The cells of memory values (phase M.5b)
+
+A container whose elements hold views is a view of a cell of memory values: its elements read
+back one by one (`ofML`), in a heap which holds the same at the cells they refer to, which are
+among the cells of the view (`Heap.segN`). -/
+
+section
+variable {N : Type} [TypeNames N] {σ : TyEnv}
+
+theorem sliceOf_of_le {α : Type} {xs : List α} (hl : xs.length ≤ Usize.max) :
+    sliceOf xs = some (Slice.from xs hl) := by
+  simp [sliceOf, hl]
+
+theorem ofML_cons {h : Heap} {τ : Ty N} {b : Nat} {m : MVal} {ms : List MVal}
+    {ys : List (τ.denote σ)} (hx : ofML σ h τ b (m :: ms) = some ys) :
+    ∃ x xs, ys = x :: xs ∧ m.locs.length ≤ b ∧ ofM σ h τ m = some x ∧ ofML σ h τ b ms = some xs := by
+  simp only [ofML] at hx
+  split at hx
+  · rename_i hb
+    cases hm : ofM σ h τ m with
+    | none => simp [hm] at hx
+    | some x =>
+      cases hr : ofML σ h τ b ms with
+      | none => simp [hm, hr] at hx
+      | some xs =>
+        simp only [hm, hr, Option.bind_some, Option.map_some, Option.some.injEq] at hx
+        exact ⟨x, xs, hx.symm, hb, rfl, rfl⟩
+  · cases hx
+
+theorem ofML_length {h : Heap} {τ : Ty N} {b : Nat} : ∀ {ms : List MVal} {xs : List (τ.denote σ)},
+    ofML σ h τ b ms = some xs → xs.length = ms.length
+  | [], xs, hx => by simp only [ofML, Option.some.injEq] at hx; subst hx; rfl
+  | m :: ms, ys, hx => by
+    obtain ⟨x, xs, rfl, _, _, hr⟩ := ofML_cons hx
+    simp [ofML_length hr]
+
+/-- An element of a cell of memory values reads back to the element of the values -/
+theorem ofML_getElem {h : Heap} {τ : Ty N} {b : Nat} : ∀ {ms : List MVal} {xs : List (τ.denote σ)},
+    ofML σ h τ b ms = some xs → ∀ (i : Nat) (m : MVal), ms[i]? = some m →
+    ∃ x, xs[i]? = some x ∧ ofM σ h τ m = some x ∧ m.locs.length ≤ b
+  | [], _, _, i, m, hm => by simp at hm
+  | m₀ :: ms, ys, hx, 0, m, hm => by
+    obtain ⟨x, xs, rfl, hb, hm₀, _⟩ := ofML_cons hx
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hm
+    subst hm
+    exact ⟨x, rfl, hm₀, hb⟩
+  | m₀ :: ms, ys, hx, i + 1, m, hm => by
+    obtain ⟨x, xs, rfl, _, _, hr⟩ := ofML_cons hx
+    simp only [List.getElem?_cons_succ] at hm
+    simpa using ofML_getElem hr i m hm
+
+theorem ofML_mono {h : Heap} {τ : Ty N} {b b' : Nat} (hb : b ≤ b') : ∀ {ms : List MVal}
+    {xs : List (τ.denote σ)}, ofML σ h τ b ms = some xs → ofML σ h τ b' ms = some xs
+  | [], xs, hx => by simpa [ofML] using hx
+  | m :: ms, ys, hx => by
+    obtain ⟨x, xs, rfl, hb₀, hm, hr⟩ := ofML_cons hx
+    have : m.locs.length ≤ b' := Nat.le_trans hb₀ hb
+    simp [ofML, this, hm, ofML_mono hb hr]
+
+theorem ofML_append {h : Heap} {τ : Ty N} {b : Nat} {m : MVal} {x : τ.denote σ}
+    (hb : m.locs.length ≤ b) (hm : ofM σ h τ m = some x) : ∀ {ms : List MVal} {xs : List (τ.denote σ)},
+    ofML σ h τ b ms = some xs → ofML σ h τ b (ms ++ [m]) = some (xs ++ [x])
+  | [], xs, hx => by
+    simp only [ofML, Option.some.injEq] at hx
+    subst hx
+    simp [ofML, hb, hm]
+  | m₀ :: ms, ys, hx => by
+    obtain ⟨x₀, xs, rfl, hb₀, hm₀, hr⟩ := ofML_cons hx
+    simp [ofML, hb₀, hm₀, ofML_append hb hm hr]
+
+/-- A slice of memory values which reads back -/
+theorem ofM_deep_slice {h : Heap} {τ : Ty N} {ℓ off len : Nat} {inner : List Nat} {s : Slice (τ.denote σ)}
+    (hx : ofM σ h (.slice τ) (.deep (.view ℓ off len) inner) = some s) :
+    ∃ ms, h.segN ℓ off len inner = some ms ∧ ofML σ h τ inner.length ms = some s.val := by
+  simp only [ofM] at hx
+  cases hseg : h.segN ℓ off len inner with
+  | none => simp [hseg] at hx
+  | some ms =>
+    cases hxs : ofML σ h τ inner.length ms with
+    | none => simp [hseg, hxs] at hx
+    | some xs =>
+      simp only [hseg, hxs, Option.bind_some] at hx
+      exact ⟨ms, rfl, by rw [sliceOf_val hx]; exact hxs⟩
+
+/-- A vector of memory values which reads back -/
+theorem ofM_deep_vec {h : Heap} {τ : Ty N} {ℓ len cap : Nat} {inner : List Nat}
+    {v : alloc.vec.Vec (τ.denote σ)}
+    (hx : ofM σ h (.adt (.builtin .vec) [τ] []) (.deep (.vec ℓ len cap) inner) = some v) :
+    ∃ ms, h.segN ℓ 0 len inner = some ms ∧ ofML σ h τ inner.length ms = some v.val := by
+  simp only [ofM, TypeRef.isVec, ite_true, List.headD_cons] at hx
+  cases hseg : h.segN ℓ 0 len inner with
+  | none => simp [hseg] at hx
+  | some ms =>
+    cases hxs : ofML σ h τ inner.length ms with
+    | none => simp [hseg, hxs] at hx
+    | some xs =>
+      simp only [hseg, hxs, Option.bind_some] at hx
+      cases hs : sliceOf xs with
+      | none => simp [hs] at hx
+      | some s =>
+        simp only [hs, Option.bind_some] at hx
+        rw [castTo_self] at hx
+        cases hx
+        exact ⟨ms, rfl, by rw [hxs]; congr 1; exact (sliceOf_val hs).symm⟩
+
+/-- The vector of the elements of a cell of memory values -/
+theorem ofM_deep_vec_of {h : Heap} {τ : Ty N} {ℓ len cap : Nat} {inner : List Nat} {ms : List MVal}
+    {xs : List (τ.denote σ)} (hseg : h.segN ℓ 0 len inner = some ms)
+    (hxs : ofML σ h τ inner.length ms = some xs) (hl : xs.length ≤ Usize.max) :
+    ofM σ h (.adt (.builtin .vec) [τ] []) (.deep (.vec ℓ len cap) inner) =
+      some (⟨Slice.from xs hl⟩ : alloc.vec.Vec (τ.denote σ)) := by
+  simp only [ofM, TypeRef.isVec, ite_true, List.headD_cons, hseg, hxs, Option.bind_some,
+    sliceOf_of_le hl]
+  rw [castTo_self]
+
+/-- The cells an element of a segment refers to are among those of the view -/
+theorem Heap.segN_locs {h : Heap} {ℓ off len : Nat} {inner : List Nat} {ms : List MVal}
+    (hs : h.segN ℓ off len inner = some ms) {i : Nat} {m : MVal} (hm : ms[i]? = some m) :
+    ∀ ℓ' ∈ m.locs, ℓ' ∈ inner := by
+  obtain ⟨_, _, _, _, _, hin⟩ := Heap.segN_some hs
+  exact fun ℓ' hℓ' => hin ℓ' (MVal.mem_locsL.mpr ⟨m, List.mem_of_getElem? hm, hℓ'⟩)
+
+/-- The elements of a cell of memory values, with one more: they read back in a heap which
+holds the same at the cells they refer to -/
+theorem ofML_push {h h' : Heap} {τ : Ty N} {inner : List Nat} {ms : List MVal} {mx : MVal}
+    {xs : List (τ.denote σ)} {x : τ.denote σ} {ℓ off len : Nat}
+    (hseg : h.segN ℓ off len inner = some ms) (hxs : ofML σ h τ inner.length ms = some xs)
+    (hx : ofM σ h τ mx = some x)
+    (hsame : ∀ ℓ' ∈ inner ++ mx.locs, h'.slot ℓ' = h.slot ℓ') :
+    ofML σ h' τ (inner ++ mx.locs).length (ms ++ [mx]) = some (xs ++ [x]) := by
+  obtain ⟨_, _, _, _, _, hin⟩ := Heap.segN_some hseg
+  have h₁ : ofML σ h' τ inner.length ms = some xs := by
+    rw [ofML_congr σ τ inner.length ms (fun ℓ' hℓ' => hsame ℓ' (List.mem_append_left _ (hin ℓ' hℓ'))), hxs]
+  have h₂ : ofM σ h' τ mx = some x := by
+    rw [ofM_congr σ τ mx (fun ℓ' hℓ' => hsame ℓ' (List.mem_append_right _ hℓ')), hx]
+  exact ofML_append (by simp) h₂ (ofML_mono (by simp) h₁)
+
+
+theorem ofML_set {h : Heap} {τ : Ty N} {b : Nat} {m : MVal} {x : τ.denote σ}
+    (hb : m.locs.length ≤ b) (hm : ofM σ h τ m = some x) : ∀ {ms : List MVal} {xs : List (τ.denote σ)},
+    ofML σ h τ b ms = some xs → ∀ i, ofML σ h τ b (ms.set i m) = some (xs.set i x)
+  | [], xs, hx, i => by
+    simp only [ofML, Option.some.injEq] at hx
+    subst hx
+    simp [ofML]
+  | m₀ :: ms, ys, hx, 0 => by
+    obtain ⟨x₀, xs, rfl, hb₀, hm₀, hr⟩ := ofML_cons hx
+    simp [ofML, hb, hm, hr]
+  | m₀ :: ms, ys, hx, i + 1 => by
+    obtain ⟨x₀, xs, rfl, hb₀, hm₀, hr⟩ := ofML_cons hx
+    simp [ofML, hb₀, hm₀, ofML_set hb hm hr i]
+
+/-- The store of a memory value in a segment of a cell of memory values -/
+theorem Heap.storeN_ok {h : Heap} {ℓ off len i : Nat} {inner : List Nat} {ms : List MVal} (m : MVal)
+    (hs : h.segN ℓ off len inner = some ms) (hi : i < len) (hℓm : ℓ ∉ m.locs) :
+    ∃ h', h.storeN ℓ (off + i) m = some h' ∧
+      h'.segN ℓ off len (inner ++ m.locs) = some (ms.set i m) ∧
+      h'.length = h.length ∧ ℓ < h.length ∧ ∀ ℓ', ℓ' ≠ ℓ → h'.slot ℓ' = h.slot ℓ' := by
+  obtain ⟨all, hnest, hlen, rfl, hℓin, hin⟩ := Heap.segN_some hs
+  have hℓ := Heap.lt_of_nest hnest
+  have hlt : off + i < all.length := by omega
+  refine ⟨h.putN ℓ (some (all.set (off + i) m)), by simp [Heap.storeN, hnest, hlt], ?_, by simp, hℓ,
+    fun ℓ' hne => Heap.slot_putN_ne h _ (Ne.symm hne)⟩
+  have hseg : ((all.set (off + i) m).drop off).take len = ((all.drop off).take len).set i m := by
+    apply List.ext_getElem?
+    intro j
+    simp only [List.getElem?_take, List.getElem?_drop, List.getElem?_set]
+    by_cases hj : j < len
+    · simp only [hj, ite_true]
+      by_cases hij : i = j
+      · subst hij
+        have h₁ : i < all.length - off := by omega
+        simp [hlt, h₁, hi]
+      · simp [hij]
+    · have : ¬ (i = j ∧ i < len) := fun hh => hj (hh.1 ▸ hi)
+      simp [hj]
+      intro hij
+      exact absurd (hij ▸ hi) hj
+  have := Heap.segN_of_nest (h := h.putN ℓ (some (all.set (off + i) m))) (off := off) (len := len)
+    (inner := inner ++ m.locs) (Heap.nest_putN_self h _ hℓ) (by simpa using hlen)
+    (by simp [hℓin, hℓm]) (by
+      rw [hseg]
+      intro ℓ' hℓ'
+      obtain ⟨m', hm', hℓm'⟩ := MVal.mem_locsL.mp hℓ'
+      rcases List.mem_or_eq_of_mem_set hm' with hm' | rfl
+      · exact List.mem_append_left _ (hin ℓ' (MVal.mem_locsL.mpr ⟨m', hm', hℓm'⟩))
+      · exact List.mem_append_right _ hℓm')
+  rw [this, hseg]
+
+
+/-- The elements of a cell of memory values, one of them replaced: they read back in a heap
+which holds the same at the cells they refer to -/
+theorem ofML_store {h h' : Heap} {τ : Ty N} {inner : List Nat} {ms : List MVal} {mx : MVal}
+    {xs : List (τ.denote σ)} {x : τ.denote σ} {ℓ off len : Nat}
+    (hseg : h.segN ℓ off len inner = some ms) (hxs : ofML σ h τ inner.length ms = some xs)
+    (hx : ofM σ h τ mx = some x)
+    (hsame : ∀ ℓ' ∈ inner ++ mx.locs, h'.slot ℓ' = h.slot ℓ') (i : Nat) :
+    ofML σ h' τ (inner ++ mx.locs).length (ms.set i mx) = some (xs.set i x) := by
+  obtain ⟨_, _, _, _, _, hin⟩ := Heap.segN_some hseg
+  have h₁ : ofML σ h' τ inner.length ms = some xs := by
+    rw [ofML_congr σ τ inner.length ms (fun ℓ' hℓ' => hsame ℓ' (List.mem_append_left _ (hin ℓ' hℓ'))), hxs]
+  have h₂ : ofM σ h' τ mx = some x := by
+    rw [ofM_congr σ τ mx (fun ℓ' hℓ' => hsame ℓ' (List.mem_append_right _ hℓ')), hx]
+  exact ofML_set (by simp) h₂ (ofML_mono (by simp) h₁) i
+
+theorem sliceOf_slice {α : Type} (s : Slice α) : sliceOf s.val = some s := by
+  rw [sliceOf_of_le s.property]
+  congr 1
+  rw [Slice.eq_iff]
+  simp
+
+theorem sliceIndex_ok {α : Type} {s : Slice α} {i : Usize} {x : α}
+    (h : Slice.index_usize s i = .ok x) : s.val[i.val]? = some x := by
+  unfold Slice.index_usize at h
+  split at h
+  · exact absurd h fail_not_ok
+  · rename_i y hy
+    simp only [Result.ok.injEq] at h
+    subst h
+    exact hy
+
+theorem vecIndex_ok {α : Type} {v : alloc.vec.Vec α} {i : Usize} {x : α}
+    (h : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i = .ok x) :
+    v.val[i.val]? = some x := by
+  simp only [alloc.vec.Vec.index, core.slice.index.Usize.index] at h
+  exact sliceIndex_ok h
+
+end
+
 /-! ## The check, inverted -/
 
 theorem OM.bind_ok {α β : Type} {x : OM α} {f : α → OM β} {b : β} (h : (x >>= f) = .ok b) :
@@ -756,6 +1018,13 @@ theorem OM.bind_ok {α β : Type} {x : OM α} {f : α → OM β} {b : β} (h : (
   cases x with
   | error e => cases h
   | ok a => exact ⟨a, rfl, h⟩
+
+/-- A check which did not refuse -/
+theorem OM.else_ok {α : Type} {c : Prop} [Decidable c] {e : Violation} {x : OM α} {a : α}
+    (h : (if c then throw e else x) = .ok a) : ¬ c ∧ x = .ok a := by
+  split at h
+  · cases h
+  · exact ⟨‹_›, h⟩
 
 theorem OM.pure_ok {α : Type} {a b : α} (h : (pure a : OM α) = .ok b) : a = b := by
   cases h
@@ -822,7 +1091,7 @@ variable {N : Type} [TypeNames N] [DecidableEq N] {σ : TyEnv}
 
 /-- A store through a view: the step it is, on a heap where only the cell `ℓ` changed -/
 theorem Step.of_store {ρ : Nat → Option Nat} {h h' : Heap} {ℓ r : Nat} {S : List Nat} (hd : Dom ρ h)
-    (hlen : h'.length = h.length) (hne : ∀ ℓ', ℓ' ≠ ℓ → h'.cell ℓ' = h.cell ℓ') (hρ : ρ ℓ = some r)
+    (hlen : h'.length = h.length) (hne : ∀ ℓ', ℓ' ≠ ℓ → h'.slot ℓ' = h.slot ℓ') (hρ : ρ ℓ = some r)
     (hr : r ∈ S) : Step ρ h ρ h' S := by
   refine ⟨by omega, fun _ _ => rfl, fun ℓ' r' h'' => by rw [hlen]; exact hd ℓ' r' h'', fun ℓ' _ hn => ?_⟩
   by_cases hℓ : ℓ' = ℓ
@@ -838,7 +1107,7 @@ theorem applyM_flat {h : Heap} {α β : Ty N} {mf ma : MVal} {g : (Ty.arrow α �
     applyM σ α β mf ma h = some (toM σ β (g x), h) := by
   cases mf
   case setter c i =>
-    cases c <;> simp only [ofM] at hf <;> try contradiction
+    cases c <;> (try simp only [ofM] at hf) <;> try contradiction
     case view ℓ off len =>
       rcases hflat with hl | hb
       · simp [MVal.locs] at hl
@@ -849,19 +1118,159 @@ theorem applyM_flat {h : Heap} {α β : Ty N} {mf ma : MVal} {g : (Ty.arrow α �
       · simp [MVal.locs] at hl
       · simp only [Bool.or_eq_false_iff] at hb
         simp [hb.2] at hf
+    case deep c inner =>
+      cases c <;> simp only [ofM] at hf <;> try contradiction
+      case view ℓ off len =>
+        rcases hflat with hl | hb
+        · simp [MVal.locs] at hl
+        · simp only [Bool.or_eq_false_iff] at hb
+          simp [hb.1] at hf
+      case vec ℓ len cap =>
+        rcases hflat with hl | hb
+        · simp [MVal.locs] at hl
+        · simp only [Bool.or_eq_false_iff] at hb
+          simp [hb.2] at hf
   all_goals simp [applyM, hf, hx]
 
 /-- The application of the setter of a slice or of a vector stores in place: the container is
 the updated one -/
 theorem applyM_store {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) {α β : Ty N} {mf ma : MVal}
-    {g : (Ty.arrow α β).denote σ} {x : α.denote σ} {rs : List Nat}
+    {g : (Ty.arrow α β).denote σ} {x : α.denote σ} {rs rsx : List Nat}
     (hf : ofM σ h (.arrow α β) mf = some g) (hrf : Rooted ρ rs mf) (hx : ofM σ h α ma = some x)
+    (hrx : Rooted ρ rsx ma) (hdis : deepTy α = true → inter rs rsx = false)
     (hshape : setterShape α β = true) :
-    ∃ m h', applyM σ α β mf ma h = some (m, h') ∧ ofM σ h' β m = some (g x) ∧ Rooted ρ rs m ∧
-      Step ρ h ρ h' rs := by
+    ∃ m h', applyM σ α β mf ma h = some (m, h') ∧ ofM σ h' β m = some (g x) ∧
+      Rooted ρ (rs ++ if deepTy α then rsx else []) m ∧ Step ρ h ρ h' rs := by
+  have hf₀ := hf
   cases mf
   case setter c i =>
-    cases c <;> simp only [ofM] at hf <;> try contradiction
+    cases c <;> (try simp only [ofM] at hf) <;> try contradiction
+    case deep c inner =>
+      -- the setter of an element which holds views: the memory value is stored
+      cases c <;> simp only [ofM] at hf <;> try contradiction
+      case view ℓ off len =>
+        obtain ⟨r, hr, hρ⟩ := hrf ℓ (by simp [MVal.locs])
+        split at hf
+        swap
+        · contradiction
+        rename_i hsl
+        have hβ : β = .slice α := by
+          simp only [setterShape, Bool.or_eq_true] at hshape
+          rcases hshape with hs | hv
+          · exact isSliceOf_eq hs
+          · rw [isVecOf_eq hv] at hsl
+            simp [Ty.isSlice] at hsl
+        subst hβ
+        simp only [Ty.elem] at hf
+        cases hseg : h.segN ℓ off len inner with
+        | none => simp [hseg] at hf
+        | some ms =>
+          cases hxs : ofML σ h α inner.length ms with
+          | none => simp [hseg, hxs] at hf
+          | some xs =>
+            simp only [hseg, hxs, Option.bind_some] at hf
+            cases hs : sliceOf xs with
+            | none => simp [hs] at hf
+            | some s =>
+              simp only [hs, Option.bind_some] at hf
+              split at hf
+              swap
+              · contradiction
+              rename_i hi
+              rw [castTo_self] at hf
+              cases hf
+              have hsv := sliceOf_val hs
+              subst hsv
+              by_cases hdeep : deepTy α = true
+              · have hℓx : ℓ ∉ ma.locs := fun hℓ => by
+                  obtain ⟨r₁, hr₁, hρ₁⟩ := hrx ℓ hℓ
+                  rw [hρ] at hρ₁
+                  cases hρ₁
+                  exact inter_false (hdis hdeep) r hr hr₁
+                obtain ⟨_, _, _, _, hℓin, _⟩ := Heap.segN_some hseg
+                obtain ⟨h', hst, hseg', hlen, _, hne⟩ := Heap.storeN_ok ma hseg hi hℓx
+                have hxs' := ofML_store (h' := h') hseg hxs hx (fun ℓ' hℓ' =>
+                  hne ℓ' (fun he => by
+                    subst he
+                    rcases List.mem_append.mp hℓ' with hℓ' | hℓ'
+                    · exact hℓin hℓ'
+                    · exact hℓx hℓ')) i.val
+                refine ⟨.deep (.view ℓ off len) (inner ++ ma.locs), h', by simp [applyM, hdeep, hst],
+                  ?_, fun ℓ' hℓ' => ?_, Step.of_store hd hlen hne hρ hr⟩
+                · simp only [ofM, hseg', hxs', Option.bind_some]
+                  rw [sliceOf_of_le (by simp)]
+                  rfl
+                · simp only [MVal.locs, List.mem_append, List.mem_singleton] at hℓ'
+                  rcases hℓ' with rfl | hℓ' | hℓ'
+                  · exact ⟨r, List.mem_append_left _ hr, hρ⟩
+                  · obtain ⟨r', hr', hρ'⟩ := hrf ℓ' (by simp [MVal.locs, hℓ'])
+                    exact ⟨r', List.mem_append_left _ hr', hρ'⟩
+                  · obtain ⟨r', hr', hρ'⟩ := hrx ℓ' hℓ'
+                    exact ⟨r', List.mem_append_right _ (by simpa [hdeep] using hr'), hρ'⟩
+              · -- at an element type which holds no view, the closure is applied by value
+                exact ⟨toM σ _ _, h, by simp [applyM, hdeep, hf₀, hx], ofM_toM σ h _ _,
+                  Rooted.of_locs_nil (locs_toM σ _ _), Step.refl hd rs⟩
+      case vec ℓ len cap =>
+        obtain ⟨r, hr, hρ⟩ := hrf ℓ (by simp [MVal.locs])
+        split at hf
+        swap
+        · contradiction
+        rename_i hvc
+        have hβ : β = .adt (.builtin .vec) [α] [] := by
+          simp only [setterShape, Bool.or_eq_true] at hshape
+          rcases hshape with hs | hv
+          · rw [isSliceOf_eq hs] at hvc
+            simp [Ty.isVec] at hvc
+          · exact isVecOf_eq hv
+        subst hβ
+        simp only [Ty.elem, List.headD_cons] at hf
+        cases hseg : h.segN ℓ 0 len inner with
+        | none => simp [hseg] at hf
+        | some ms =>
+          cases hxs : ofML σ h α inner.length ms with
+          | none => simp [hseg, hxs] at hf
+          | some xs =>
+            simp only [hseg, hxs, Option.bind_some] at hf
+            cases hs : sliceOf xs with
+            | none => simp [hs] at hf
+            | some s =>
+              simp only [hs, Option.bind_some] at hf
+              split at hf
+              swap
+              · contradiction
+              rename_i hi
+              rw [castTo_self] at hf
+              cases hf
+              have hsv := sliceOf_val hs
+              subst hsv
+              by_cases hdeep : deepTy α = true
+              · have hℓx : ℓ ∉ ma.locs := fun hℓ => by
+                  obtain ⟨r₁, hr₁, hρ₁⟩ := hrx ℓ hℓ
+                  rw [hρ] at hρ₁
+                  cases hρ₁
+                  exact inter_false (hdis hdeep) r hr hr₁
+                obtain ⟨_, _, _, _, hℓin, _⟩ := Heap.segN_some hseg
+                obtain ⟨h', hst, hseg', hlen, _, hne⟩ := Heap.storeN_ok ma hseg hi hℓx
+                rw [Nat.zero_add] at hst
+                have hxs' := ofML_store (h' := h') hseg hxs hx (fun ℓ' hℓ' =>
+                  hne ℓ' (fun he => by
+                    subst he
+                    rcases List.mem_append.mp hℓ' with hℓ' | hℓ'
+                    · exact hℓin hℓ'
+                    · exact hℓx hℓ')) i.val
+                refine ⟨.deep (.vec ℓ len cap) (inner ++ ma.locs), h', by simp [applyM, hdeep, hst],
+                  ?_, fun ℓ' hℓ' => ?_, Step.of_store hd hlen hne hρ hr⟩
+                · rw [ofM_deep_vec_of hseg' hxs' (by simp)]
+                  rfl
+                · simp only [MVal.locs, List.mem_append, List.mem_singleton] at hℓ'
+                  rcases hℓ' with rfl | hℓ' | hℓ'
+                  · exact ⟨r, List.mem_append_left _ hr, hρ⟩
+                  · obtain ⟨r', hr', hρ'⟩ := hrf ℓ' (by simp [MVal.locs, hℓ'])
+                    exact ⟨r', List.mem_append_left _ hr', hρ'⟩
+                  · obtain ⟨r', hr', hρ'⟩ := hrx ℓ' hℓ'
+                    exact ⟨r', List.mem_append_right _ (by simpa [hdeep] using hr'), hρ'⟩
+              · exact ⟨toM σ _ _, h, by simp [applyM, hdeep, hf₀, hx], ofM_toM σ h _ _,
+                  Rooted.of_locs_nil (locs_toM σ _ _), Step.refl hd rs⟩
     case view ℓ off len =>
       split at hf
       · rename_i hsl
@@ -884,7 +1293,8 @@ theorem applyM_store {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) {α β
             obtain ⟨h', hst, hseg, hlen, _, hne⟩ := Heap.store_ok x (readSlice_val hs) hi
             obtain ⟨r, hr, hρ⟩ := hrf ℓ (by simp [MVal.locs])
             refine ⟨.view ℓ off len, h', by simp [applyM, hx, hst], ?_,
-              fun ℓ' hℓ' => hrf ℓ' (by simpa [MVal.locs] using hℓ'), Step.of_store hd hlen hne hρ hr⟩
+              Rooted.mono (fun ℓ' hℓ' => hrf ℓ' (by simpa [MVal.locs] using hℓ'))
+                (fun y hy => List.mem_append_left _ hy), Step.of_store hd hlen hne hρ hr⟩
             simp only [ofM]
             rw [readSlice_of_seg hseg (by simp)]
             rfl
@@ -912,7 +1322,8 @@ theorem applyM_store {ρ : Nat → Option Nat} {h : Heap} (hd : Dom ρ h) {α β
             rw [Nat.zero_add] at hst
             obtain ⟨r, hr, hρ⟩ := hrf ℓ (by simp [MVal.locs])
             refine ⟨.vec ℓ len cap, h', by simp [applyM, hx, hst], ?_,
-              fun ℓ' hℓ' => hrf ℓ' (by simpa [MVal.locs] using hℓ'), Step.of_store hd hlen hne hρ hr⟩
+              Rooted.mono (fun ℓ' hℓ' => hrf ℓ' (by simpa [MVal.locs] using hℓ'))
+                (fun y hy => List.mem_append_left _ hy), Step.of_store hd hlen hne hρ hr⟩
             simp only [ofM, TypeRef.isVec, ite_true, List.headD_cons]
             rw [readSlice_of_seg hseg (by simp)]
             simp only [Option.bind_some]
@@ -1004,7 +1415,7 @@ def CallOK (fn : F) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty
       h.length ≤ h'.length ∧
       (∀ ℓ, ℓ < h.length →
         (∀ i m', ms[i]? = some m' → (oracle fn).stores i = true → ℓ ∉ m'.locs) →
-        h'.cell ℓ = h.cell ℓ) ∧
+        h'.slot ℓ = h.slot ℓ) ∧
       (∀ ℓ ∈ m.locs, ℓ < h'.length ∧
         (ℓ < h.length → ∃ i m', ms[i]? = some m' ∧ (oracle fn).refers i = true ∧ ℓ ∈ m'.locs))
 
@@ -1248,25 +1659,25 @@ theorem fieldVals_ok (h : Heap) : ∀ {tys : List (Ty N)} {ms : List MVal} {xs :
     obtain ⟨hx₁, hx₂⟩ := ofMs_cons_inv h hx
     obtain ⟨ms', hf, hv, hb⟩ := fieldVals_ok h hx₂
     by_cases ha : isArray τ = true
-    · have hnr : (toM σ τ x).isRef = false := by
+    · have hnr : (toM σ τ x).isVal = true := by
         cases τ <;> simp [isArray] at ha
-        simp [toM, MVal.isRef]
+        simp [toM, MVal.isVal]
       exact ⟨toM σ τ x :: ms', by simp [fieldVals, ha, hx₁, hf], by simp [ofMs, ofM_toM, hv],
         by simp [fieldsByVal, hnr, hb]⟩
     · exact ⟨m :: ms', by simp [fieldVals, ha, hf], by simp [ofMs, hx₁, hv],
         by simp [fieldsByVal, ha, hb]⟩
 
 omit [TypeNames N] [DecidableEq N] in
-/-- A field of array type of a structure held with its fields is not the cell of a variable -/
+/-- A field of array type of a structure held with its fields is held by value -/
 theorem fieldsByVal_getElem : ∀ {tys : List (Ty N)} {ms : List MVal}, fieldsByVal tys ms = true →
     ∀ (f : Nat) (τ : Ty N) (m : MVal), tys[f]? = some τ → ms[f]? = some m → isArray τ = true →
-    m.isRef = false
+    m.isVal = true
   | [], _, _, f, _, _, hf, _, _ => by simp at hf
   | _ :: _, [], _, f, _, _, _, hm, _ => by simp at hm
   | τ₀ :: tys, m₀ :: ms, hb, 0, τ, m, hf, hm, ha => by
     simp only [List.getElem?_cons_zero, Option.some.injEq] at hf hm
     subst hf hm
-    simp only [fieldsByVal, Bool.and_eq_true, Bool.not_eq_true'] at hb
+    simp only [fieldsByVal, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hb
     simpa [ha] using hb.1
   | τ₀ :: tys, m₀ :: ms, hb, f + 1, τ, m, hf, hm, ha => by
     simp only [List.getElem?_cons_succ] at hf hm
@@ -1365,7 +1776,7 @@ theorem ofM_struct_proj (h : Heap) (T : TypeRef N) [el : ElimFn N T] (f : Nat) [
         have hty : (((TypeRef.variants T).getD 0 []).map (subst targs cargs))[f]? =
             some (subst targs cargs φ) := by rw [hvar]; simp [hφ]
         obtain ⟨m, y, hm, hy, he⟩ := ofMs_getElem h hys f (subst targs cargs φ) hty
-        refine ⟨m, hm, ?_, fun ha => locs_of_array h ha (fieldsByVal_getElem hbv f _ m hty hm ha) hy⟩
+        refine ⟨m, hm, ?_, fun ha => locs_of_isVal (fieldsByVal_getElem hbv f _ m hty hm ha)⟩
         rw [hy, Canon.proj f h1 hc]
         have key : ∀ {A B : Type} (e : A = B) (z : A), HEq z (e ▸ z) := by
           intro A B e z; subst e; rfl
@@ -1449,7 +1860,9 @@ theorem ownCall_stored {Γ : List (Ty N)} {inputs : List (Ty N)} {ctx : List VIn
     iterate 3
       split at ho
       · cases ho
-      · own_same ho
+      · split at ho
+        · cases ho
+        · own_same ho
     -- `sliceUpdate`, `vecPush`
     iterate 2
       split at ho
@@ -1457,14 +1870,25 @@ theorem ownCall_stored {Γ : List (Ty N)} {inputs : List (Ty N)} {ctx : List VIn
       · split at ho
         · cases ho
         · rename_i hheld
-          cases OM.pure_ok ho
-          exact hstore (by simpa using hheld)
+          split at ho
+          · cases ho
+          · cases OM.pure_ok ho
+            exact hstore (by simpa using hheld)
     -- `vecNew`, `lift`
     iterate 2
       split at ho
       · cases ho
       · own_same ho
-    · own_same ho
+    -- `sliceIndex`, `vecIndex`
+    iterate 2
+      split at ho
+      · own_same ho
+      · split at ho
+        · cases ho
+        · own_same ho
+    · split at ho
+      · cases ho
+      · own_same ho
 
 omit [TypeNames N] in
 theorem primShape_arrayToSlice {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
@@ -1633,21 +2057,48 @@ theorem callPure_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
           obtain ⟨τ, rfl, rfl, rfl, rfl⟩ := primShape_vecNew hsh.1
           cases OM.pure_ok ho
           cases args
-          refine ⟨_, _, fun ℓ => if ℓ = h.length then some n else ρ ℓ, rfl, ?_, ?_,
-            Step.alloc hd _ n _⟩
-          · simp only [ofM, TypeRef.isVec, ite_true, List.headD_cons]
-            have hnew := readSlice_alloc h ([] : List (τ.denote σ)) (by simp)
-            simp only [List.length_nil] at hnew
-            rw [hnew]
-            simp only [Option.bind_some, IExprs.denote, Env.toHList]
-            rw [castTo_self]
-            rfl
-          · intro ℓ hℓ
-            simp only [MVal.locs, List.mem_singleton] at hℓ
-            subst hℓ
-            exact ⟨n, by simp, by simp⟩
+          by_cases hdeep : deepTy τ = true
+          · -- the elements hold views: an empty cell of memory values
+            refine ⟨.deep (.vec h.length 0 0) [], h.allocN [],
+              fun ℓ => if ℓ = h.length then some n else ρ ℓ, by simp [hdeep], ?_, ?_,
+              Step.allocN hd _ n _⟩
+            · have hseg : (h.allocN []).segN h.length 0 0 [] = some [] := by
+                simpa using Heap.segN_of_nest (Heap.nest_allocN_self h []) (off := 0) (len := 0)
+                  (inner := []) (by simp) (by simp) (by simp [MVal.locsL])
+              rw [ofM_deep_vec_of hseg (xs := []) (by simp [ofML]) (by simp)]
+              simp only [IExprs.denote, Env.toHList]
+              rfl
+            · intro ℓ hℓ
+              simp only [MVal.locs, List.append_nil, List.mem_singleton] at hℓ
+              subst hℓ
+              exact ⟨n, by simp, by simp⟩
+          · refine ⟨.vec h.length 0 0, h.alloc ⟨τ.denote σ, []⟩,
+              fun ℓ => if ℓ = h.length then some n else ρ ℓ, by simp [hdeep], ?_, ?_,
+              Step.alloc hd _ n _⟩
+            · simp only [ofM, TypeRef.isVec, ite_true, List.headD_cons]
+              have hnew := readSlice_alloc h ([] : List (τ.denote σ)) (by simp)
+              simp only [List.length_nil] at hnew
+              rw [hnew]
+              simp only [Option.bind_some, IExprs.denote, Env.toHList]
+              rw [castTo_self]
+              rfl
+            · intro ℓ hℓ
+              simp only [MVal.locs, List.mem_singleton] at hℓ
+              subst hℓ
+              exact ⟨n, by simp, by simp⟩
       -- `lift` is refused in an expression
       · simp [ownCall] at ho
+      -- the element of a slice or of a vector of memory values, `push` on one: statements
+      iterate 2
+        split at hpm
+        · rename_i hdeep
+          unfold ownCall at ho
+          dsimp only at ho
+          simp only [hdeep, Bool.not_true, Bool.false_eq_true, ite_false, Bool.not_false,
+            Bool.or_true, ite_true] at ho
+          cases ho
+        · cases hpm
+      iterate 2 simp [ownCall] at ho
       · cases hpm
 
 omit [DecidableEq N] in
@@ -1694,7 +2145,7 @@ mutual
       obtain ⟨ra, hra, ho⟩ := OM.bind_ok ho
       obtain ⟨i, hi, ho⟩ := OM.bind_ok ho
       obtain ⟨hci, hk⟩ := lookupO_ok hi
-      obtain ⟨ma, h₁, ρ₁, hea, hva, _, hs₁, hh₁⟩ := evalM_ok a hra hinv hd
+      obtain ⟨ma, h₁, ρ₁, hea, hva, hra', hs₁, hh₁⟩ := evalM_ok a hra hinv hd
       obtain ⟨mf, hmf, hvf, hrf, _⟩ := (Inv.step hd hs₁ hinv).lookup f hci hk
       simp only [IExpr.evalM, hea, Option.bind_some, hmf, IExpr.denote]
       split at ho
@@ -1714,9 +2165,12 @@ mutual
           split at ho
           · cases ho
           · rename_i hheld
+            replace ho := OM.else_ok ho
+            obtain ⟨hali, ho⟩ := ho
             cases OM.pure_ok ho
             obtain ⟨m, h₂, hap, hv, hr, hs₂⟩ :=
-              applyM_store hs₁.dom hvf hrf hva (by simpa using hshape)
+              applyM_store hs₁.dom hvf hrf hva hra' (fun hdeep => by simpa [hdeep] using hali)
+                (by simpa using hshape)
             exact ⟨m, h₂, ρ₁, hap, hv, hr, hs₁.trans hs₂,
               mem_append_not hh₁ (inter_false (by simpa using hheld))⟩
     | _, .uscalarLit ty k hk, ctx, held, n, r, ho, ρ, env, me, h, hinv, hd => by
@@ -2156,6 +2610,60 @@ theorem primShape_vecPush {targs : List (Ty N)} {cargs : List CArg} {inputs : Li
       exact ⟨_, rfl, hc, by rw [isVecOf_eq hi.1, Ty.eq_of_beq hi.2], isVecOf_eq ho⟩
     · contradiction
 
+omit [TypeNames N] in
+theorem primShape_sliceIndex {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
+    {output : Ty N} (h : primShape .sliceIndex targs cargs inputs output = true) :
+    ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.slice τ, .scalar (.u .Usize)] ∧ output = τ := by
+  unfold primShape at h
+  split at h <;> try contradiction
+  all_goals
+    simp only [Bool.and_eq_true, List.isEmpty_iff] at h
+    obtain ⟨⟨hi, ho⟩, hc⟩ := h
+    split at hi
+    · simp only [Bool.and_eq_true] at hi
+      exact ⟨_, rfl, hc, by rw [isSliceOf_eq hi.1, isUsize_eq hi.2], Ty.eq_of_beq ho⟩
+    · contradiction
+
+omit [TypeNames N] in
+theorem primShape_vecIndex {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
+    {output : Ty N} (h : primShape .vecIndex targs cargs inputs output = true) :
+    ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.adt (.builtin .vec) [τ] [], .scalar (.u .Usize)] ∧
+      output = τ := by
+  unfold primShape at h
+  split at h <;> try contradiction
+  all_goals
+    simp only [Bool.and_eq_true, List.isEmpty_iff] at h
+    obtain ⟨⟨hi, ho⟩, hc⟩ := h
+    split at hi
+    · simp only [Bool.and_eq_true] at hi
+      exact ⟨_, rfl, hc, by rw [isVecOf_eq hi.1, isUsize_eq hi.2], Ty.eq_of_beq ho⟩
+    · contradiction
+
+omit [TypeNames N] [DecidableEq N] in
+/-- The second of the roots of a list of rooted memory values -/
+theorem RootedL.snd {ρ : Nat → Option Nat} {rss : List (List Nat)} {m m' : MVal} {ms : List MVal}
+    (hr : RootedL ρ rss (m :: m' :: ms)) : Rooted ρ (rss.getD 1 []) m' := by
+  cases rss with
+  | nil => simp [RootedL] at hr
+  | cons rs rss =>
+    cases rss with
+    | nil => simp [RootedL] at hr
+    | cons rs' rss => exact hr.2.1
+
+omit [TypeNames N] [DecidableEq N] in
+/-- The third of the roots of a list of rooted memory values -/
+theorem RootedL.third {ρ : Nat → Option Nat} {rss : List (List Nat)} {m m' m'' : MVal}
+    {ms : List MVal} (hr : RootedL ρ rss (m :: m' :: m'' :: ms)) : Rooted ρ (rss.getD 2 []) m'' := by
+  cases rss with
+  | nil => simp [RootedL] at hr
+  | cons rs rss =>
+    cases rss with
+    | nil => simp [RootedL] at hr
+    | cons rs' rss =>
+      cases rss with
+      | nil => simp [RootedL] at hr
+      | cons rs'' rss => exact hr.2.2.1
+
 omit [DecidableEq N] in
 theorem usize?_of_ofM {h : Heap} {m : MVal} {i : Usize}
     (hi : ofM (N := N) σ h (.scalar (.u .Usize)) m = some i) : m.usize? = some i := by
@@ -2339,6 +2847,8 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
         · rename_i hsh
           simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
           obtain ⟨τ₁, rfl, rfl, rfl, rfl⟩ := primShape_sliceIter (by simp) hsh.1
+          replace ho := OM.else_ok ho
+          obtain ⟨-, ho⟩ := ho
           cases OM.pure_ok ho
           generalize hxs : args.denote env = xs at hms hv
           cases xs with
@@ -2367,6 +2877,8 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
           simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
           obtain ⟨τ₁, rfl, rfl, hin, rfl⟩ := primShape_sliceIterNext hsh.1
           cases hin
+          replace ho := OM.else_ok ho
+          obtain ⟨-, ho⟩ := ho
           cases OM.pure_ok ho
           generalize hxs : args.denote env = xs at hms hv
           cases xs with
@@ -2430,7 +2942,9 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
           cases hin
           split at ho
           · cases ho
-          · cases OM.pure_ok ho
+          · replace ho := OM.else_ok ho
+            obtain ⟨-, ho⟩ := ho
+            cases OM.pure_ok ho
             generalize hxs : args.denote env = xs at hms hv
             cases xs with
             | cons s xs =>
@@ -2464,7 +2978,7 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
                       subst hpm
                       have hroot' : Rooted ρ (rss.headD []) (.view ℓ off len) := hroot.head
                       obtain ⟨r₀, hr₀, hρ⟩ := hroot' ℓ (by simp [MVal.locs])
-                      refine ⟨_, h', ρ, rfl, ?_, fun ℓ' hℓ' => hroot' ℓ' (by simpa [MVal.locs] using hℓ'),
+                      refine ⟨_, h', ρ, rfl, ?_, hroot'.mono (fun y hy => List.mem_append_left _ hy),
                         Step.of_store hd hlen' hne hρ (List.mem_append_right _ hr₀)⟩
                       simp only [ofM]
                       rw [readSlice_of_seg hseg' (by simp)]
@@ -2480,7 +2994,9 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
           cases hin
           split at ho
           · cases ho
-          · cases OM.pure_ok ho
+          · replace ho := OM.else_ok ho
+            obtain ⟨-, ho⟩ := ho
+            cases OM.pure_ok ho
             generalize hxs : args.denote env = xs at hms hv
             cases xs with
             | cons w xs =>
@@ -2539,8 +3055,9 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
                       · simp only [hcap, ite_true] at hpm
                         subst hpm
                         refine ⟨_, _, ρ, rfl, (hfin _ ℓ (Heap.cell_put_self h _ hℓ)).1,
-                          fun ℓ' hℓ' => hroot' ℓ' (by simpa [MVal.locs] using hℓ'),
-                          Step.put hd _ hρ (List.mem_append_right _ hr₀)⟩
+                          fun ℓ' hℓ' => ?_, Step.put hd _ hρ (List.mem_append_right _ hr₀)⟩
+                        obtain ⟨r', hr', hρ'⟩ := hroot' ℓ' (by simpa [MVal.locs] using hℓ')
+                        exact ⟨r', List.mem_append_left _ hr', hρ'⟩
                       · simp only [hcap, ite_false] at hpm
                         subst hpm
                         have hs₁ := Step.alloc (ρ := ρ) hd ⟨τx.denote σ, s.val ++ [x]⟩ r₀ (S ++ rss.headD [])
@@ -2555,7 +3072,7 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
                         intro ℓ' hℓ'
                         simp only [MVal.locs, List.mem_singleton] at hℓ'
                         subst hℓ'
-                        exact ⟨r₀, hr₀, by simp⟩
+                        exact ⟨r₀, List.mem_append_left _ hr₀, by simp⟩
                     · exact absurd hv' fail_not_ok
       -- `Vec::new` is refused as a statement
       · simp [ownCall] at ho
@@ -2581,6 +3098,304 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
               simp only [Std.lift, Result.ok.injEq] at hv'
               subst hv'
               exact ⟨_, h, ρ, rfl, hms0, hroot.head, Step.refl hd _⟩
+      · -- the element of a slice of memory values: its memory value
+        rename_i ℓ off len inner mi
+        split at hpm
+        swap
+        · cases hpm
+        rename_i hdeep
+        unfold ownCall at ho
+        dsimp only at ho
+        simp only [hdeep, Bool.not_true, Bool.false_eq_true, ite_false] at ho
+        replace ho := OM.else_ok ho
+        obtain ⟨hsh, ho⟩ := ho
+        simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
+        obtain ⟨τ₁, rfl, rfl, hin, rfl⟩ := primShape_sliceIndex hsh.1
+        cases hin
+        cases OM.pure_ok ho
+        generalize hxs : args.denote env = xs at hms hv
+        cases xs with
+        | cons s xs =>
+          cases xs with
+          | cons i xs =>
+            cases xs with
+            | nil =>
+              obtain ⟨hms0, hms'⟩ := ofMs_cons_inv h hms
+              obtain ⟨hmi, -⟩ := ofMs_cons_inv h hms'
+              obtain ⟨ms₀, hseg, hxs'⟩ := ofM_deep_slice hms0
+              simp only [Env.toHList] at hv
+              have hv' := (ofResult_eq_some _ _).mp hv
+              change Slice.index_usize s i = .ok v at hv'
+              have hget := sliceIndex_ok hv'
+              have hi : i.val < ms₀.length := by
+                have := (List.getElem?_eq_some_iff.mp hget).1
+                rw [← ofML_length hxs']
+                exact this
+              obtain ⟨x, hx, hmx, -⟩ := ofML_getElem hxs' i.val ms₀[i.val] (List.getElem?_eq_getElem hi)
+              rw [hget] at hx
+              cases hx
+              simp only [usize?_of_ofM hmi, Option.bind_some, hseg, List.getElem?_eq_getElem hi,
+                Option.map_some, Option.some.injEq] at hpm
+              subst hpm
+              exact ⟨_, h, ρ, rfl, hmx, fun ℓ' hℓ' => hroot.head ℓ' (by
+                simp only [MVal.locs, List.mem_append]
+                exact Or.inr (Heap.segN_locs hseg (List.getElem?_eq_getElem hi) ℓ' hℓ')),
+                Step.refl hd _⟩
+      · -- the element of a vector of memory values: its memory value
+        rename_i ℓ len cap inner mi
+        split at hpm
+        swap
+        · cases hpm
+        rename_i hdeep
+        unfold ownCall at ho
+        dsimp only at ho
+        simp only [hdeep, Bool.not_true, Bool.false_eq_true, ite_false] at ho
+        replace ho := OM.else_ok ho
+        obtain ⟨hsh, ho⟩ := ho
+        simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
+        obtain ⟨τ₁, rfl, rfl, hin, rfl⟩ := primShape_vecIndex hsh.1
+        cases hin
+        cases OM.pure_ok ho
+        generalize hxs : args.denote env = xs at hms hv
+        cases xs with
+        | cons w xs =>
+          cases xs with
+          | cons i xs =>
+            cases xs with
+            | nil =>
+              obtain ⟨hms0, hms'⟩ := ofMs_cons_inv h hms
+              obtain ⟨hmi, -⟩ := ofMs_cons_inv h hms'
+              obtain ⟨ms₀, hseg, hxs'⟩ := ofM_deep_vec hms0
+              simp only [Env.toHList] at hv
+              have hv' := (ofResult_eq_some _ _).mp hv
+              change alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice _) w i = .ok v at hv'
+              have hget := vecIndex_ok hv'
+              have hi : i.val < ms₀.length := by
+                have := (List.getElem?_eq_some_iff.mp hget).1
+                rw [← ofML_length hxs']
+                exact this
+              obtain ⟨x, hx, hmx, -⟩ := ofML_getElem hxs' i.val ms₀[i.val] (List.getElem?_eq_getElem hi)
+              rw [hget] at hx
+              cases hx
+              simp only [usize?_of_ofM hmi, Option.bind_some, hseg, List.getElem?_eq_getElem hi,
+                Option.map_some, Option.some.injEq] at hpm
+              subst hpm
+              exact ⟨_, h, ρ, rfl, hmx, fun ℓ' hℓ' => hroot.head ℓ' (by
+                simp only [MVal.locs, List.mem_append]
+                exact Or.inr (Heap.segN_locs hseg (List.getElem?_eq_getElem hi) ℓ' hℓ')),
+                Step.refl hd _⟩
+      · -- the store of an element which holds views into a slice: its memory value is stored
+        rename_i ℓ off len inner mi mx
+        split at hpm
+        swap
+        · cases hpm
+        rename_i hdeep
+        unfold ownCall at ho
+        dsimp only at ho
+        replace ho := OM.else_ok ho
+        obtain ⟨hsh, ho⟩ := ho
+        simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
+        obtain ⟨τ₁, rfl, rfl, hin, rfl⟩ := primShape_sliceUpdate hsh.1
+        cases hin
+        replace ho := OM.else_ok ho
+        obtain ⟨-, ho⟩ := ho
+        replace ho := OM.else_ok ho
+        obtain ⟨hali, ho⟩ := ho
+        cases OM.pure_ok ho
+        have hdeep' := hdeep
+        simp only [List.headD_cons] at hdeep'
+        -- the element shares no cell with the slice
+        have hdis : inter (rss.headD []) (rss.getD 2 []) = false := by
+          simpa [hdeep', elemPos] using hali
+        generalize hxs : args.denote env = xs at hms hv
+        cases xs with
+        | cons s xs =>
+          cases xs with
+          | cons i xs =>
+            cases xs with
+            | cons x xs =>
+              cases xs with
+              | nil =>
+                obtain ⟨hms0, hms'⟩ := ofMs_cons_inv h hms
+                obtain ⟨hmi, hms''⟩ := ofMs_cons_inv h hms'
+                obtain ⟨hmx, -⟩ := ofMs_cons_inv h hms''
+                obtain ⟨ms₀, hseg, hxs'⟩ := ofM_deep_slice hms0
+                have hroot0 : Rooted ρ (rss.headD []) (.deep (.view ℓ off len) inner) := hroot.head
+                have hroot2 : Rooted ρ (rss.getD 2 []) mx := hroot.third
+                obtain ⟨r₀, hr₀, hρ⟩ := hroot0 ℓ (by simp [MVal.locs])
+                have hℓx : ℓ ∉ mx.locs := fun hℓ => by
+                  obtain ⟨r₁, hr₁, hρ₁⟩ := hroot2 ℓ hℓ
+                  rw [hρ] at hρ₁
+                  cases hρ₁
+                  exact inter_false hdis r₀ hr₀ hr₁
+                obtain ⟨_, _, _, _, hℓin, _⟩ := Heap.segN_some hseg
+                have hlen := Heap.segN_length hseg
+                simp only [Env.toHList] at hv
+                have hv' := (ofResult_eq_some _ _).mp hv
+                change Slice.update s i x = .ok v at hv'
+                unfold Slice.update at hv'
+                split at hv'
+                · exact absurd hv' fail_not_ok
+                · rename_i y hy
+                  simp only [Result.ok.injEq] at hv'
+                  subst hv'
+                  have hi : i.val < len := by
+                    have := (List.getElem?_eq_some_iff.mp hy).1
+                    rw [← hlen, ← ofML_length hxs']
+                    exact this
+                  obtain ⟨h', hst, hseg', hlen', _, hne⟩ := Heap.storeN_ok mx hseg hi hℓx
+                  simp only [usize?_of_ofM hmi, Option.bind_some, hi, ite_true, hst,
+                    Option.map_some, Option.some.injEq] at hpm
+                  subst hpm
+                  have hxs'' := ofML_store (h' := h') hseg hxs' hmx (fun ℓ' hℓ' =>
+                    hne ℓ' (fun he => by
+                      subst he
+                      rcases List.mem_append.mp hℓ' with hℓ' | hℓ'
+                      · exact hℓin hℓ'
+                      · exact hℓx hℓ')) i.val
+                  refine ⟨_, h', ρ, rfl, ?_, fun ℓ' hℓ' => ?_,
+                    Step.of_store hd hlen' hne hρ (List.mem_append_right _ hr₀)⟩
+                  · simp only [ofM, hseg', hxs'', Option.bind_some]
+                    rw [sliceOf_of_le (by simp)]
+                  · simp only [MVal.locs, List.mem_append, List.mem_singleton] at hℓ'
+                    rcases hℓ' with rfl | hℓ' | hℓ'
+                    · exact ⟨r₀, List.mem_append_left _ hr₀, hρ⟩
+                    · obtain ⟨r', hr', hρ'⟩ := hroot0 ℓ' (by simp [MVal.locs, hℓ'])
+                      exact ⟨r', List.mem_append_left _ hr', hρ'⟩
+                    · obtain ⟨r', hr', hρ'⟩ := hroot2 ℓ' hℓ'
+                      exact ⟨r', List.mem_append_right _ (by simpa [hdeep', elemPos] using hr'), hρ'⟩
+      · -- `Vec::push` of an element which holds views: its memory value is stored
+        rename_i ℓ len cap inner mx
+        split at hpm
+        swap
+        · cases hpm
+        rename_i hdeep
+        unfold ownCall at ho
+        dsimp only at ho
+        replace ho := OM.else_ok ho
+        obtain ⟨hsh, ho⟩ := ho
+        simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
+        obtain ⟨τ₁, rfl, rfl, hin, rfl⟩ := primShape_vecPush hsh.1
+        cases hin
+        replace ho := OM.else_ok ho
+        obtain ⟨-, ho⟩ := ho
+        replace ho := OM.else_ok ho
+        obtain ⟨hali, ho⟩ := ho
+        cases OM.pure_ok ho
+        -- the element shares no cell with the vector
+        have hdeep' := hdeep
+        simp only [List.headD_cons] at hdeep'
+        have hdis : inter (rss.headD []) (rss.getD 1 []) = false := by
+          simpa [hdeep', elemPos] using hali
+        generalize hxs : args.denote env = xs at hms hv
+        cases xs with
+        | cons w xs =>
+          cases xs with
+          | cons x xs =>
+            cases xs with
+            | nil =>
+              obtain ⟨hms0, hms'⟩ := ofMs_cons_inv h hms
+              obtain ⟨hmx, -⟩ := ofMs_cons_inv h hms'
+              obtain ⟨ms₀, hseg, hxs'⟩ := ofM_deep_vec hms0
+              have hroot0 : Rooted ρ (rss.headD []) (.deep (.vec ℓ len cap) inner) := hroot.head
+              have hroot1 : Rooted ρ (rss.getD 1 []) mx := hroot.snd
+              obtain ⟨r₀, hr₀, hρ⟩ := hroot0 ℓ (by simp [MVal.locs])
+              have hℓx : ℓ ∉ mx.locs := fun hℓ => by
+                obtain ⟨r₁, hr₁, hρ₁⟩ := hroot1 ℓ hℓ
+                rw [hρ] at hρ₁
+                cases hρ₁
+                exact inter_false hdis r₀ hr₀ hr₁
+              obtain ⟨all, hnest, -, -, hℓin, hin⟩ := Heap.segN_some hseg
+              have hℓ : ℓ < h.length := Heap.lt_of_nest hnest
+              have hlen : ms₀.length = len := Heap.segN_length hseg
+              -- the cells of the elements are old cells, away from the buffer
+              have hold : ∀ ℓ' ∈ inner ++ mx.locs, ℓ' < h.length ∧ ℓ' ≠ ℓ := by
+                intro ℓ' hℓ'
+                rcases List.mem_append.mp hℓ' with hℓ' | hℓ'
+                · obtain ⟨r', _, hρ'⟩ := hroot0 ℓ' (by simp [MVal.locs, hℓ'])
+                  exact ⟨hd ℓ' r' hρ', fun he => hℓin (he ▸ hℓ')⟩
+                · obtain ⟨r', _, hρ'⟩ := hroot1 ℓ' hℓ'
+                  exact ⟨hd ℓ' r' hρ', fun he => hℓx (he ▸ hℓ')⟩
+              -- the model
+              simp only [Env.toHList] at hv
+              have hv' := (ofResult_eq_some _ _).mp hv
+              change alloc.vec.Vec.push w x = .ok v at hv'
+              unfold alloc.vec.Vec.push at hv'
+              dsimp only at hv'
+              split at hv'
+              swap
+              · exact absurd hv' fail_not_ok
+              rename_i hbd
+              simp only [Result.ok.injEq] at hv'
+              have hvv : v.val = w.val ++ [x] := by
+                rw [← hv', alloc.vec.Vec.from_val, List.concat_eq_append]
+              have hmax : (w.val ++ [x]).length ≤ Usize.max := by
+                rw [← hvv]
+                exact v.property
+              clear hv' hbd
+              simp only [hseg, Option.map_some, Option.some.injEq] at hpm
+              -- the new vector, in a heap which holds the elements at `ℓ'` and the same at
+              -- the cells they refer to
+              have hfin : ∀ (h' : Heap) (ℓ' c' : Nat), h'.nest ℓ' = some (ms₀ ++ [mx]) →
+                  ℓ' ∉ inner ++ mx.locs → (∀ ℓ'' ∈ inner ++ mx.locs, h'.slot ℓ'' = h.slot ℓ'') →
+                  ofM σ h' (.adt (.builtin .vec) [τ₁] [])
+                    (.deep (.vec ℓ' (len + 1) c') (inner ++ mx.locs)) = some v := by
+                intro h' ℓ' c' hn hnot hsame
+                have hseg' : h'.segN ℓ' 0 (len + 1) (inner ++ mx.locs) = some (ms₀ ++ [mx]) := by
+                  have := Heap.segN_of_nest hn (off := 0) (len := len + 1) (inner := inner ++ mx.locs)
+                    (by simp [hlen]) hnot (by
+                      intro ℓ'' hℓ''
+                      rw [List.drop_zero, List.take_of_length_le (by simp [hlen])] at hℓ''
+                      obtain ⟨m', hm', hℓm⟩ := MVal.mem_locsL.mp hℓ''
+                      rcases List.mem_append.mp hm' with hm' | hm'
+                      · exact List.mem_append_left _ (hin ℓ'' (MVal.mem_locsL.mpr ⟨m', hm', hℓm⟩))
+                      · simp only [List.mem_singleton] at hm'
+                        subst hm'
+                        exact List.mem_append_right _ hℓm)
+                  rwa [List.drop_zero, List.take_of_length_le (by simp [hlen])] at this
+                rw [ofM_deep_vec_of hseg' (ofML_push hseg hxs' hmx hsame) hmax]
+                congr 1
+                rw [alloc.vec.Vec.eq_iff, hvv]
+                simp [alloc.vec.Vec.val]
+              by_cases hcap : len < cap
+              · simp only [hcap, ite_true] at hpm
+                subst hpm
+                refine ⟨_, _, ρ, rfl, hfin _ ℓ cap (Heap.nest_putN_self h _ hℓ)
+                    (fun hℓ' => (hold ℓ hℓ').2 rfl)
+                    (fun ℓ'' hℓ'' => Heap.slot_putN_ne h _ (Ne.symm (hold ℓ'' hℓ'').2)),
+                  fun ℓ' hℓ' => ?_, Step.putN hd _ hρ (List.mem_append_right _ hr₀)⟩
+                -- the buffer and the cells of the old elements, those of the new one
+                simp only [MVal.locs, List.mem_append, List.mem_singleton] at hℓ'
+                rcases hℓ' with rfl | hℓ' | hℓ'
+                · exact ⟨r₀, List.mem_append_left _ hr₀, hρ⟩
+                · obtain ⟨r', hr', hρ'⟩ := hroot0 ℓ' (by simp [MVal.locs, hℓ'])
+                  exact ⟨r', List.mem_append_left _ hr', hρ'⟩
+                · obtain ⟨r', hr', hρ'⟩ := hroot1 ℓ' hℓ'
+                  exact ⟨r', List.mem_append_right _ (by simpa [hdeep', elemPos] using hr'), hρ'⟩
+              · simp only [hcap, ite_false] at hpm
+                subst hpm
+                have hs₁ := Step.allocN (ρ := ρ) hd (ms₀ ++ [mx]) r₀ (S ++ rss.headD [])
+                have hs₂ := Step.putN hs₁.dom (ℓ := ℓ) none (by simp [Nat.ne_of_lt hℓ, hρ])
+                  (List.mem_append_right S hr₀)
+                have hnest' : ((h.allocN (ms₀ ++ [mx])).putN ℓ none).nest h.length =
+                    some (ms₀ ++ [mx]) := by
+                  rw [Heap.nest_putN_ne _ _ (Nat.ne_of_lt hℓ), Heap.nest_allocN_self]
+                refine ⟨_, _, _, rfl, hfin _ h.length _ hnest'
+                    (fun hℓ' => Nat.lt_irrefl _ (hold _ hℓ').1)
+                    (fun ℓ'' hℓ'' => by
+                      rw [Heap.slot_putN_ne _ _ (Ne.symm (hold ℓ'' hℓ'').2),
+                        Heap.slot_allocN_lt _ _ (hold ℓ'' hℓ'').1]),
+                  fun ℓ' hℓ' => ?_,
+                  (hs₁.trans hs₂).mono (fun y hy => (List.mem_append.mp hy).elim id id)⟩
+                simp only [MVal.locs, List.mem_append, List.mem_singleton] at hℓ'
+                rcases hℓ' with rfl | hℓ' | hℓ'
+                · exact ⟨r₀, List.mem_append_left _ hr₀, by simp⟩
+                · obtain ⟨r', hr', hρ'⟩ := hroot0 ℓ' (by simp [MVal.locs, hℓ'])
+                  exact ⟨r', List.mem_append_left _ hr', by
+                    simp [Nat.ne_of_lt (hd ℓ' r' hρ'), hρ']⟩
+                · obtain ⟨r', hr', hρ'⟩ := hroot1 ℓ' hℓ'
+                  exact ⟨r', List.mem_append_right _ (by simpa [hdeep', elemPos] using hr'), by
+                    simp [Nat.ne_of_lt (hd ℓ' r' hρ'), hρ']⟩
       · cases hpm
 
 omit [TypeNames N] in
@@ -2775,6 +3590,7 @@ theorem borrow_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F G
     · -- an array as a slice: a view of a new cell, and the function writing a slice back
       rename_i τ₀ k₀ ma
       simp only [ownBorrow] at ho
+      replace ho := (OM.else_ok ho).2
       split at ho
       · rename_i hsh
         cases OM.pure_ok ho
@@ -2805,6 +3621,116 @@ theorem borrow_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F G
               subst hℓ
               exact ⟨n, by simp, by simp⟩
       · cases ho
+    · -- an element of a slice of memory values: its memory value, and its setter
+      rename_i ct ity ℓ off len inner mi
+      split at hbm
+      swap
+      · cases hbm
+      rename_i hdeep
+      simp only [ownBorrow] at ho
+      split at ho
+      swap
+      · cases ho
+      rename_i hsh
+      cases OM.pure_ok ho
+      obtain ⟨τ, rfl, rfl, hin, rfl⟩ := borrowShape_slice hsh
+      cases hin
+      generalize hxs : args.denote env = xs at hms hx
+      cases xs with
+      | cons s xs =>
+        cases xs with
+        | cons i xs =>
+          cases xs with
+          | nil =>
+            obtain ⟨hms0, hms'⟩ := ofMs_cons_inv h hms
+            obtain ⟨hmi, -⟩ := ofMs_cons_inv h hms'
+            obtain ⟨ms₀, hseg, hxs'⟩ := ofM_deep_slice hms0
+            simp only [Env.toHList] at hx
+            have hx' := (ofResult_eq_some _ _).mp hx
+            change Std.bind (Slice.index_usize s i) (fun y => Result.ok (y, Slice.set s i)) = .ok x at hx'
+            obtain ⟨y, hy, hk⟩ := IR.bind_ok_inv hx'
+            simp only [Result.ok.injEq] at hk
+            subst hk
+            have hget := sliceIndex_ok hy
+            have hlen := Heap.segN_length hseg
+            have hi : i.val < ms₀.length := by
+              have := (List.getElem?_eq_some_iff.mp hget).1
+              rw [← ofML_length hxs']
+              exact this
+            have hi' : i.val < len := by omega
+            obtain ⟨z, hz, hmz, -⟩ := ofML_getElem hxs' i.val ms₀[i.val] (List.getElem?_eq_getElem hi)
+            rw [hget] at hz
+            cases hz
+            have hroot' : Rooted ρ (rss.headD []) (.deep (.view ℓ off len) inner) := hroot.head
+            simp only [usize?_of_ofM hmi, Option.bind_some, hseg, List.getElem?_eq_getElem hi,
+              Option.map_some, Option.some.injEq] at hbm
+            subst hbm
+            refine ⟨_, h, ρ, rfl, ?_, fun ℓ' hℓ' => hroot' ℓ' ?_, Step.refl hd _⟩
+            · simp only [ofM, ofMT, hmz, Option.bind_some, Ty.isSlice, ite_true, Ty.elem, hseg, hxs',
+                sliceOf_slice, hi']
+              rw [castTo_self]
+              rfl
+            · simp only [MVal.locs, List.mem_append, List.mem_singleton] at hℓ' ⊢
+              rcases hℓ' with hℓ' | hℓ' | hℓ'
+              · exact Or.inr (Heap.segN_locs hseg (List.getElem?_eq_getElem hi) ℓ' hℓ')
+              · exact Or.inl hℓ'
+              · exact Or.inr hℓ'
+    · -- an element of a vector of memory values
+      rename_i ct ity ℓ len cap inner mi
+      split at hbm
+      swap
+      · cases hbm
+      rename_i hdeep
+      simp only [ownBorrow] at ho
+      split at ho
+      swap
+      · cases ho
+      rename_i hsh
+      cases OM.pure_ok ho
+      obtain ⟨τ, rfl, rfl, hin, rfl⟩ := borrowShape_vec hsh
+      cases hin
+      generalize hxs : args.denote env = xs at hms hx
+      cases xs with
+      | cons w xs =>
+        cases xs with
+        | cons i xs =>
+          cases xs with
+          | nil =>
+            obtain ⟨hms0, hms'⟩ := ofMs_cons_inv h hms
+            obtain ⟨hmi, -⟩ := ofMs_cons_inv h hms'
+            obtain ⟨ms₀, hseg, hxs'⟩ := ofM_deep_vec hms0
+            simp only [Env.toHList] at hx
+            have hx' := (ofResult_eq_some _ _).mp hx
+            change Std.bind (Slice.index_usize w.slice i)
+              (fun y => Result.ok (y, alloc.vec.Vec.set w i)) = .ok x at hx'
+            obtain ⟨y, hy, hk⟩ := IR.bind_ok_inv hx'
+            simp only [Result.ok.injEq] at hk
+            subst hk
+            have hget : w.val[i.val]? = some y := sliceIndex_ok hy
+            have hlen := Heap.segN_length hseg
+            have hi : i.val < ms₀.length := by
+              have := (List.getElem?_eq_some_iff.mp hget).1
+              rw [← ofML_length hxs']
+              exact this
+            have hi' : i.val < len := by omega
+            obtain ⟨z, hz, hmz, -⟩ := ofML_getElem hxs' i.val ms₀[i.val] (List.getElem?_eq_getElem hi)
+            rw [hget] at hz
+            cases hz
+            have hroot' : Rooted ρ (rss.headD []) (.deep (.vec ℓ len cap) inner) := hroot.head
+            simp only [usize?_of_ofM hmi, Option.bind_some, hseg, List.getElem?_eq_getElem hi,
+              Option.map_some, Option.some.injEq] at hbm
+            subst hbm
+            have hws : sliceOf w.val = some w.slice := sliceOf_slice w.slice
+            refine ⟨_, h, ρ, rfl, ?_, fun ℓ' hℓ' => hroot' ℓ' ?_, Step.refl hd _⟩
+            · simp only [ofM, ofMT, hmz, Option.bind_some, Ty.isVec, TypeRef.isVec, ite_true, Ty.elem,
+                List.headD_cons, hseg, hxs', hws, hi']
+              rw [castTo_self]
+              rfl
+            · simp only [MVal.locs, List.mem_append, List.mem_singleton] at hℓ' ⊢
+              rcases hℓ' with hℓ' | hℓ' | hℓ'
+              · exact Or.inr (Heap.segN_locs hseg (List.getElem?_eq_getElem hi) ℓ' hℓ')
+              · exact Or.inl hℓ'
+              · exact Or.inr hℓ'
     · cases hbm
 
 omit [DecidableEq N] in
@@ -3381,7 +4307,7 @@ theorem fnM_ok {Γ : List (Ty N)} {τ : Ty N} (s : Stmt N F G σ Γ τ) {sm : Li
     (halloc : ∀ m ∈ ms, ∀ ℓ ∈ m.locs, ℓ < h.length) (hu : s.execU env = some v) :
     ∃ m h', fnM I s ms h = some (m, h') ∧ ofM σ h' τ.value m = some v ∧ h.length ≤ h'.length ∧
       (∀ ℓ, ℓ < h.length →
-        (∀ i m', ms[i]? = some m' → sm.1.getD i false = true → ℓ ∉ m'.locs) → h'.cell ℓ = h.cell ℓ) ∧
+        (∀ i m', ms[i]? = some m' → sm.1.getD i false = true → ℓ ∉ m'.locs) → h'.slot ℓ = h.slot ℓ) ∧
       (∀ ℓ ∈ m.locs, ℓ < h'.length ∧
         (ℓ < h.length → ∃ i m', ms[i]? = some m' ∧ sm.2.getD i false = true ∧ ℓ ∈ m'.locs)) := by
   simp only [ownFn] at ho

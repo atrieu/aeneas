@@ -48,8 +48,9 @@ same crate to the IR and to C).*
    every body (phase M.4); what it is trusted for is the correspondence between the heap of
    `execM` and the memory of the C, with two checks of its own: the lifetime of the C locals
    (`MemLife.lean`, not proved) and the types whose values the model holds by value (no view
-   inside a container or at a type argument of a function; a structure holds the views of its
-   fields, phase M.5). Not a theorem yet: the contract of a callee across the
+   inside an array or at a type argument of a function; a structure holds the views of its
+   fields, phase M.5, and the buffer of a vector or of a slice those of its elements, phase
+   M.5b). Not a theorem yet: the contract of a callee across the
    crate. `Own.lean` is the former, unproved check (phase M.0), kept for comparison.
 5. **The compiler to L** (`CompileL.lean`), *verified* against the vendored semantics of
    the language L of [con-agua](https://github.com/leanprover/con-agua), a verified
@@ -343,7 +344,8 @@ theorem.
   under the proved ownership discipline, which refuses 55 instances (32 loops over a body
   with no IR, 18 loops whose state holds two views, and the 5 the former check refused).
   The 28 which use a structure holding a vector print since phase M.5 (the memory semantics
-  holds a structure with its fields). The unproved check of phase M.0 let 1,391 through.
+  holds a structure with its fields). Vectors of vectors and slices of slices are rendered
+  since phase M.5b (dalek has none). The unproved check of phase M.0 let 1,391 through.
 - **External code, from its Lean models** (`Model.lean`). An external type whose Lean model
   is a definition of a scalar type has the descriptor of that type (`subtle::Choice` is a
   `u8`); one whose Lean model is a structure or an enumeration with fields of parameter,

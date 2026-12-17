@@ -2,7 +2,7 @@ module
 public import Aeneas.Deep.Mem
 @[expose] public section
 
-/-! # The memory semantics of the IR (phases M.2 and M.5)
+/-! # The memory semantics of the IR (phases M.2, M.5 and M.5b)
 
 `Stmt.execM` interprets a statement of the IR over the heap of `Aeneas/Deep/Mem.lean`, on
 memory values: it is the unchecked semantics `Stmt.execU` (`Aeneas/Deep/Unchecked.lean`) with
@@ -26,7 +26,13 @@ of the model on the values its operands read back to (`ofM`), its result held by
   one of whose arguments refers to a cell gives a `struct` of the memory values of its
   arguments (those of array type copied into it, `fieldVals`), a projection of a `struct` is
   the memory value of the field, and a `switch` on one binds the fields of its variant to
-  their memory values (`MVal.fields?`).
+  their memory values (`MVal.fields?`);
+- **the vectors and the slices whose elements hold views** (phase M.5b: `deepTy` of the
+  element type) are views of cells of memory values (`MVal.deep`): `Vec::new` allocates one,
+  `push` and the store of an element (`sliceUpdate`, the setter of a borrow) store the memory
+  value of the element, and an element read (`[i]`, a borrow) is its memory value, a view of
+  what the container refers to. The slice iterators and the arrays of such elements are not
+  rendered on memory values: the discipline refuses them.
 
 Everything else (the scalar operations, the ADTs none of whose fields refers to a cell, the
 arrays held by value, the range iterators, the borrows of the elements of an array, whose
@@ -50,6 +56,11 @@ noncomputable section
 def Heap.store (h : Heap) (α : Type) (ℓ i : Nat) (x : α) : Option Heap :=
   (h.cell ℓ).bind fun c => (castTo (List α) c.elems).bind fun xs =>
     if i < xs.length then some (h.put ℓ (some ⟨α, xs.set i x⟩)) else none
+
+/-- The store of the memory value `m` at the index `i` of the cell of memory values `ℓ` (in
+place: the buffer holds the view, as the C holds the pointer) -/
+def Heap.storeN (h : Heap) (ℓ i : Nat) (m : MVal) : Option Heap :=
+  (h.nest ℓ).bind fun ms => if i < ms.length then some (h.putN ℓ (some (ms.set i m))) else none
 
 /-- The `usize` held by a memory value -/
 def MVal.usize? : MVal → Option Usize
@@ -183,10 +194,40 @@ def primM (σ : TyEnv) (p : Prim) (targs inputs : List (Ty N)) (ent : Option MVa
       -- the buffer is full: it moves, and the old one is freed
       else (.vec h.length (len + 1) (if cap = 0 then 8 else 2 * cap),
         (h.alloc ⟨τx.denote σ, xs ++ [x]⟩).put ℓ none))
+  -- an empty buffer: of memory values when the elements hold views (phase M.5b)
   | .vecNew, _, _, [] =>
-    some (some (.vec h.length 0 0, h.alloc ⟨(targs.headD .unit).denote σ, []⟩))
+    some (some (if deepTy (targs.headD .unit) then (.deep (.vec h.length 0 0) [], h.allocN [])
+      else (.vec h.length 0 0, h.alloc ⟨(targs.headD .unit).denote σ, []⟩)))
   -- `lift` (a value as a `Result`): the value itself, a view as it is
   | .lift, _, _, [m] => some (some (m, h))
+  -- the containers of memory values (phase M.5b): an element is its memory value, a view of
+  -- what it refers to, and `push` stores the memory value
+  | .sliceIndex, _, _, [.deep (.view ℓ off len) inner, mi] =>
+    if deepTy (targs.headD .unit) then
+      some (mi.usize?.bind fun i => (h.segN ℓ off len inner).bind fun ms =>
+        (ms[i.val]?).map fun m => (m, h))
+    else none
+  | .vecIndex, _, _, [.deep (.vec ℓ len _) inner, mi] =>
+    if deepTy (targs.headD .unit) then
+      some (mi.usize?.bind fun i => (h.segN ℓ 0 len inner).bind fun ms =>
+        (ms[i.val]?).map fun m => (m, h))
+    else none
+  | .sliceUpdate, _, _, [.deep (.view ℓ off len) inner, mi, mx] =>
+    if deepTy (targs.headD .unit) then
+      some (mi.usize?.bind fun i =>
+        if i.val < len then
+          (h.storeN ℓ (off + i.val) mx).map fun h' => (.deep (.view ℓ off len) (inner ++ mx.locs), h')
+        else none)
+    else none
+  | .vecPush, _, _, [.deep (.vec ℓ len cap) inner, mx] =>
+    if deepTy (targs.headD .unit) then
+      some ((h.segN ℓ 0 len inner).map fun ms =>
+        if len < cap then
+          (.deep (.vec ℓ (len + 1) cap) (inner ++ mx.locs), h.putN ℓ (some (ms ++ [mx])))
+        -- the buffer is full: it moves, and the old one is freed
+        else (.deep (.vec h.length (len + 1) (if cap = 0 then 8 else 2 * cap)) (inner ++ mx.locs),
+          (h.allocN (ms ++ [mx])).putN ℓ none))
+    else none
   | _, _, _, _ => none
 
 /-- The borrows on views: the element of a slice or of a vector with its setter, an array as a
@@ -206,11 +247,26 @@ def borrowM (σ : TyEnv) (m : MutIndex) (inputs : List (Ty N)) (ms : List MVal) 
     some ((ofM σ h (.array τ n) ma).map fun a =>
       (.pair (.view h.length 0 a.val.length) (.val (Array.from_slice a)),
         h.alloc ⟨τ.denote σ, a.val⟩))
+  -- an element of a slice or of a vector of memory values (phase M.5b): its memory value, and
+  -- its setter
+  | .slice, [ct, _], [.deep (.view ℓ off len) inner, mi] =>
+    if deepTy ct.elem then
+      some (mi.usize?.bind fun i => (h.segN ℓ off len inner).bind fun ms =>
+        (ms[i.val]?).map fun m => (.pair m (.setter (.deep (.view ℓ off len) inner) i), h))
+    else none
+  | .vec, [ct, _], [.deep (.vec ℓ len cap) inner, mi] =>
+    if deepTy ct.elem then
+      some (mi.usize?.bind fun i => (h.segN ℓ 0 len inner).bind fun ms =>
+        (ms[i.val]?).map fun m => (.pair m (.setter (.deep (.vec ℓ len cap) inner) i), h))
+    else none
   | _, _, _ => none
 
 /-- The application of a closure: the setter of a slice or of a vector stores in place, and
 its value is the container; any other closure is held by value and applied -/
 def applyM (σ : TyEnv) (α β : Ty N) (mf ma : MVal) (h : Heap) : Option (MVal × Heap) :=
+  -- a closure held by value
+  let byVal : Option (MVal × Heap) :=
+    (ofM σ h (.arrow α β) mf).bind fun g => (ofM σ h α ma).map fun x => (toM σ β (g x), h)
   match mf with
   | .setter (.view ℓ off len) i =>
     (ofM σ h α ma).bind fun x =>
@@ -218,8 +274,16 @@ def applyM (σ : TyEnv) (α β : Ty N) (mf ma : MVal) (h : Heap) : Option (MVal 
   | .setter (.vec ℓ len cap) i =>
     (ofM σ h α ma).bind fun x =>
       (h.store (α.denote σ) ℓ i.val x).map fun h' => (.vec ℓ len cap, h')
-  | mf =>
-    (ofM σ h (.arrow α β) mf).bind fun g => (ofM σ h α ma).map fun x => (toM σ β (g x), h)
+  -- the setter of an element which holds views: the memory value is stored (phase M.5b)
+  | .setter (.deep (.view ℓ off len) inner) i =>
+    if deepTy α then
+      (h.storeN ℓ (off + i.val) ma).map fun h' => (.deep (.view ℓ off len) (inner ++ ma.locs), h')
+    else byVal
+  | .setter (.deep (.vec ℓ len cap) inner) i =>
+    if deepTy α then
+      (h.storeN ℓ i.val ma).map fun h' => (.deep (.vec ℓ len cap) (inner ++ ma.locs), h')
+    else byVal
+  | _ => byVal
 
 /-! ## Loops -/
 
