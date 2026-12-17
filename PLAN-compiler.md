@@ -3623,6 +3623,13 @@ store in place, the summaries, the runs on the arena, `mul_limbs_l`), and the ch
 modinv` under one root: it defines `lDefs`, `lSumm`, `lProg` in the namespace of the crate);
 `Example.lean` keeps the way to the IR and to C. `tests/lean` builds.
 
+2026-12-16: the IR is shown as its term too, not only as the C of the printer: an equation
+`compile f.deep = .ok (…)` by reflexivity for `inv_mod` (with how to read the two layers,
+statements and expressions), for the loop of `carry_pass` (a closure in the deep term, a
+statement in the IR) and, with the arrays, for `to_limbs` (the array literal, a value, next to
+the L which allocates its block). 2026-12-17: each of the three terms is followed by the C the
+printer writes for it (`showC`, pinned), with what corresponds to what.
+
 ### M.5 The structures which hold a view (2026-12-15)
 
 The model held a structure by value: a view in a field was a snapshot there and a pointer in

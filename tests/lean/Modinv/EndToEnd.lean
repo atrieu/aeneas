@@ -52,8 +52,12 @@ open Aeneas.Deep.CompileLCorrect
 open CPrint (ctorName AnyDeep)
 
 local notation "U64T" => Ty.scalar (ScalarTy.u UScalarTy.U64)
+local notation "UsizeT" => Ty.scalar (ScalarTy.u UScalarTy.Usize)
 /-- `[u64; 4]` -/
 local notation "LimbsT" => Ty.array (Ty.scalar (ScalarTy.u UScalarTy.U64)) (CArg.lit 4 (by decide))
+/-- `Range<usize>` -/
+local notation "RangeT" =>
+  Ty.adt (TypeRef.builtin BuiltinTy.range) [Ty.scalar (ScalarTy.u UScalarTy.Usize)] []
 
 namespace modinv
 
@@ -119,7 +123,33 @@ example : (compile inv_mod.deep).toBool = true := by decide
 example : (compile carry_pass_loop.body.deep).toBool = true := by decide
 example : (compile mul_limbs.deep).toBool = true := by decide
 
-/-! The IR has no concrete syntax; the C printer renders it, so here it is as C: -/
+/-! **The IR of `inv_mod`**, the term itself: `compile` computes it, so the equation holds by
+reflexivity. The IR has two layers. The *statements* (`Stmt`) are what may fail or branch:
+here a checked subtraction, which `bindStmt` binds to a variable (the pattern `.var`), and a
+call in tail position, whose value is the value of the function (a call gives the value: its
+type is `U64T`, where the deep term said `.result U64T`). The *expressions* (`IExpr`) are
+pure and total: the global `P`, a literal, the variables (de Bruijn indices: `.zero` is the
+difference just bound, `.succ .zero` the parameter `a`). -/
+
+example : compile inv_mod.deep = .ok
+    (.bindStmt
+      (.scalarBinop .sub (.u .U64) (.global GlobalName.P [] [] U64T rfl) (.uscalarLit .U64 2 (by decide)))
+      .var
+      (.call (.crate FunName.pow_mod) [] [] [U64T, U64T] U64T rfl rfl
+        (.cons (.var (.succ .zero)) (.cons (.var .zero) .nil)))) := rfl
+
+/-! The IR has no concrete syntax of its own. The C printer renders it statement by statement,
+so the two read side by side: the parameter is `p0`; the bound statement is a temporary
+(`t0`) and the variable of the pattern (`x1`); the call in tail position is the `return`. The
+checks of the model are not rendered (the subtraction wraps): this is the unchecked semantics
+of the IR, below. -/
+
+/-- The C the printer writes for a deep term: `compile`, then the rendering of the IR (the
+printer runs its checks on the body with nothing known of the callees) -/
+def showC {Γ : List (Ty TypeName)} {τ : Ty TypeName} (f : String)
+    (e : Expr TypeName FunName GlobalName ⟨[], []⟩ Γ τ) : IO Unit :=
+  IO.println (CPrint.printFunction (N := TypeName) (F := FunName) (G := GlobalName)
+    (fun _ => Mem.Summary.any) [] [] [] f e).text
 
 /--
 info: uint64_t inv_mod(uint64_t p0) {
@@ -129,8 +159,53 @@ info: uint64_t inv_mod(uint64_t p0) {
 }
 -/
 #guard_msgs in
-#eval IO.println (CPrint.printFunction (N := TypeName) (F := FunName) (G := GlobalName)
-  (fun _ => Mem.Summary.any) [] [] [] "inv_mod" inv_mod.deep).text
+#eval showC "inv_mod" inv_mod.deep
+
+/-! Where the deep term is already a sequence of bindings, as here, the IR is close to it. The
+two differ where the deep term uses a function as a value. A loop is `loop` applied to a
+closure in the deep term (`.loop (.lam state pattern body) init`); in the IR it is a
+statement: the pattern of its state, the initial state, and the body, which returns
+`continue` with the next state or `break` with the result (a `ControlFlow`). The loop of
+`carry_pass`, on a range, the limbs and the carry, whose body is a function of the crate: -/
+
+example : compile carry_pass_loop.deep = .ok
+    (.loop
+      -- the state: a triple, matched by a pattern of three variables
+      (.tuple (.cons .var (.cons .var (.cons .var .nil))))
+      -- the initial state: the three parameters
+      (.tuple (.cons (.var .zero) (.cons (.var (.succ .zero))
+        (.cons (.var (.succ (.succ .zero))) .nil))))
+      -- the body, on the three variables of the pattern
+      (.call (.crate FunName.carry_pass_loop_body) [] [] [RangeT, LimbsT, U64T]
+        (.controlFlow (.tuple [RangeT, LimbsT, U64T]) (.tuple [LimbsT, U64T])) rfl rfl
+        (.cons (.var .zero) (.cons (.var (.succ .zero))
+          (.cons (.var (.succ (.succ .zero))) .nil))))) := rfl
+
+/-! As C: the state is a variable (`st0`, a struct of its three components), assigned the
+initial state; the loop is `for (;;)`; the pattern declares its variables from the state
+(`x1`, `x2`, `x3`); the body gives a `ControlFlow` (`cf4`, a tag and a union): `continue`
+assigns the next state, `break` returns the result, the loop being in tail position. The
+types are structs: a range, a tuple, and an array, which is a struct holding a C array, so
+that it is passed and assigned by value. -/
+
+/--
+info: tup2_arr_u64_4_u64 carry_pass_loop(range__usize p0, arr_u64_4 p1, uint64_t p2) {
+  tup3_range__usize_arr_u64_4_u64 st0 = ((tup3_range__usize_arr_u64_4_u64){ p0, p1, p2 });
+  for (;;) {
+    range__usize x1 = st0.f0;
+    arr_u64_4 x2 = st0.f1;
+    uint64_t x3 = st0.f2;
+    cf_tup3_range__usize_arr_u64_4_u64_tup2_arr_u64_4_u64 cf4;
+    cf4 = carry_pass_loop_body(x1, x2, x3);
+    if (cf4.tag == 0) { st0 = cf4.u.cont; } else {
+      return cf4.u.done;
+      break;
+    }
+  }
+}
+-/
+#guard_msgs in
+#eval showC "carry_pass_loop" carry_pass_loop.deep
 
 /-! **The theorem of the first compiler.** The IR has two semantics. The *checked* one,
 `Stmt.exec`, is the model's: it fails where the model fails, and `compile_correct` is an
@@ -344,9 +419,38 @@ word, the offset of a block* of the arena which holds its elements. The compiler
 (`__alloc` moves `TOP` up; nothing is freed), reads and writes the blocks, and decides which
 stores can be in place.
 
-**An array literal is a new block.** `let mut r = [0u64; 4]` in `to_limbs`: four words from
-the allocator, their offset in the local `v 1`, four stores (`s64 0 i e` is `HEAP[i] := e`);
-the loop over the limbs is given the offset. -/
+**An array literal is a new block.** `let mut r = [0u64; 4]` in `to_limbs`. In its IR the
+array is a value: the literal is a pure call (`arrayRepeat`, an expression), which `letVal`
+binds, and the loop is called on the range `0..4` (a constructor), the array and the
+parameter. -/
+
+example : compile to_limbs.deep = .ok
+    (.letVal
+      (.call (.prim .arrayRepeat) [U64T] [.lit 4 (by decide)] [U64T] LimbsT rfl rfl
+        (.cons (.uscalarLit .U64 0 (by decide)) .nil))
+      .var
+      (.call (.crate FunName.to_limbs_loop) [] [] [RangeT, LimbsT, U64T] LimbsT rfl rfl
+        (.cons (.ctor (.builtin .range) 0 [UsizeT] [] [UsizeT, UsizeT] rfl
+                 (.cons (.uscalarLit .Usize 0 (by decide)) (.cons (.uscalarLit .Usize 4 (by decide)) .nil)))
+          (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))))) := rfl
+
+/-! As C the array is a value too: a local struct (`r0`), which the literal fills, copied
+into the variable of the pattern (`x1`) and given to the loop by value. -/
+
+/--
+info: arr_u64_4 to_limbs(uint64_t p0) {
+  arr_u64_4 r0;
+  for (size_t k = 0; k < 4; k++) r0.data[k] = UINT64_C(0);
+  arr_u64_4 x1 = r0;
+  return to_limbs_loop(((range__usize){ ((size_t)UINT64_C(0)), ((size_t)UINT64_C(4)) }), x1, p0);
+}
+-/
+#guard_msgs in
+#eval showC "to_limbs" to_limbs.deep
+
+/-! In L there is no array value: four words from the allocator, their offset in the local
+`v 1`, four stores (`s64 0 i e` is `HEAP[i] := e`); the range is two words, and the loop over
+the limbs is given the offset of the block. -/
 
 /--
 info: fn to_limbs 1 4
@@ -363,12 +467,14 @@ info: fn to_limbs 1 4
 #eval showL "to_limbs"
 
 /-! **A store into an array the function owns is in place.** The body of the loop of
-`carry_pass(mut t: [u64; 4])`: `let x = t[i] + c; t[i] = x & 0xff; c = x >> 8`. Its parameters
-are the range of the loop (`v 0`, `v 1`), the offset of `t` (`v 2`) and the carry (`v 3`). The
-first lines are `Range::next` (an option: a tag and a word; the range stepped). On `Some(i)`
-(the tag `v 12` is `1`, `i` is `v 13`): a load `l64` of `HEAP[t + i]`, a store `s64` at the same
-address, and the updated array is the same offset (`set 18 (v 2)`). A body returns a
-`ControlFlow`: a tag, then the words of the next state or those of the result. -/
+`carry_pass(mut t: [u64; 4])`: `let x = t[i] + c; t[i] = x & 0xff; c = x >> 8`. In its IR the
+store is a call, `arrayUpdate t i y`, whose value is the updated array: another value. In L,
+the parameters are the range of the loop (`v 0`, `v 1`), the offset of `t` (`v 2`) and the
+carry (`v 3`). The first lines are `Range::next` (an option: a tag and a word; the range
+stepped). On `Some(i)` (the tag `v 12` is `1`, `i` is `v 13`): a load `l64` of `HEAP[t + i]`,
+a store `s64` at the same address, and the updated array is the same offset
+(`set 18 (v 2)`). A body returns a `ControlFlow`: a tag, then the words of the next state or
+those of the result. -/
 
 /--
 info: fn carry_pass_loop_body 4 20
