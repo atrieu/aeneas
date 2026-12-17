@@ -3940,3 +3940,199 @@ no view-holding parameter, and the summaries are a fixpoint. The L program is un
 - *Arrays whose elements hold views*, *the iterators* on a slice of such elements, *a store
   into an element* of a container of containers, with the roots by field and by position
   (M.5b); the lifetimes in the model (M.4).
+
+### Dalek coverage: the plan (2026-12-17, proposed)
+
+**Where the trial stands** (run M5e; the four configurations of the repository in one
+program):
+
+| | |
+|---|---|
+| deep terms which compile to the IR | 1,451 of 1,946 (75%) |
+| instances printed to C | 1,341 of 1,616 (83%) |
+| instances compiled to L | 1,396 of 1,616 (86%) |
+| driver entries skipped (generic functions which nothing instantiates) | 277 |
+| deep terms which are not evaluable (15 of them call `get_target`) | 27 |
+
+**These counts are not the measure.** A printed function is usable when every function it
+calls, transitively, is printed: the C then links, and the theorem of the crate needs no
+assumption on a missing callee. Read off the C file (`build/dalek-trial/closure.py`: the
+definitions, the refusal comments, the calls by name), **617 of the 1,633 instances are
+closed (37%)**: the 1,616, and 17 functions which the C calls with neither a body nor a
+refusal. For one configuration, which is what a machine runs (64bit-tables, selected by
+name): 227 of 643 (35%). Closed: the field arithmetic of the 64-bit backend (`mul`,
+`square`, `pow2k`, `invert`, `pow22501`, `from_bytes`, `to_bytes`) and, around the points
+and the scalars, the copies, the selections, the comparisons and the constants. Open: every
+addition, doubling and multiplication of points, the arithmetic of `Scalar52`, and every
+public entry point which computes.
+
+A few leaves in a few functions do it. The causes, grouped by the stages below, with the
+printed functions each keeps open, those for which it is the only cause, and the closed
+instances once the stages up to it are done (upper bounds: a refused function shows its
+first blocker only, and its own calls are unknown):
+
+| stage | missing | kept open | sole cause | closed after, of 1,633 | 64bit-tables, of 643 |
+|---|---|---|---|---|---|
+| today | | | | 617 (37%) | 227 (35%) |
+| 1 the target | 9 | 30 | 30 | 656 | 266 |
+| 2 `from_fn` | 2 | 234 | 168 | 826 | 366 |
+| 3 scalars, ranges | 45 | 224 | 72 | 943 | 391 |
+| 4 instances | 72 | 246 | 186 | 1,203 | 480 |
+| 5 schemas | 30 | 27 | 19 | 1,256 | 504 |
+| 6 back functions | 12 | 90 | 22 | 1,358 | 542 |
+| 7 arrays, vectors | 37 | 75 | 13 | 1,412 | 562 |
+| 8 residue | 79 | 38 | 11 | 1,509 | 595 |
+| 9 `IterMut` | 6 | 118 | 8 | 1,633 | 643 |
+
+The functions with the most dependents: `&FieldElement51 - &FieldElement51` (217: it builds
+its result with `core::array::from_fn`), the loop of `FieldElement2625::pow2k` (78: a range
+of `u32`), `square2` of each backend (59 each: a loop on the limbs by `&mut`, an `IterMut`),
+`Scalar::as_radix_2w` (42: an array borrowed through a range), `conditional_add_l` of each
+scalar backend (38 each: the back function of the `IndexMut` of `Scalar52`), `Scalar52::sub`
+(35: `wrapping_sub`), `variable_base::mul` (30: `LookupTable<T>::select`, generic with
+trait clauses).
+
+The 495 terms which do not compile are two populations. 205 are the instances at closed
+types above. 290 are functions with trait clauses which nothing in the crate instantiates,
+the public API which is generic in its iterators (the multiscalar multiplications of Straus
+and Pippenger and the precomputed ones, `Sum`, the batch operations): 134 call a method of
+their own clauses (`into_iter`, `next`, `borrow`), 121 call another such function or its
+loop, 32 a function of the standard library, 3 other.
+
+**The constraint.** The trial regenerates the `Types.lean` and `Funs.lean` which the
+repository commits, byte for byte: they are what its proofs are about. Nothing below changes
+them: no patch of the Rust source, no monomorphisation by Charon (`--monomorphize` gives
+another `Funs.lean`, of the instances). Coverage comes from the deep side.
+The means, by preference:
+1. *an unfolding* (`deep_unfold%`): the call is the code of the definition at the instance;
+   nothing to trust, nothing to prove;
+2. *a model*: a deep term over what is already compiled, proved equal to the definition of
+   the Aeneas library when there is one (`core.array.from_fn` is a definition: no
+   assumption), assumed to be the function when it is an axiom (as for `subtle`);
+3. *a primitive*: it costs a case in four places (`Prim.def`; the printer and, on views,
+   `primM` with its case of the simulation; `CompileLPrim` with its lemma), so the
+   primitives which exist per type (`rangeNextUsize`, `cmpI8`) become indexed by the type
+   before others are added;
+4. *a replacement*: for one function whose generated term uses what the IR has not, a
+   hand-written deep term and the proof that it denotes the same function.
+
+**Stage 0, the measure.** No verified code.
+- `#deep_report`: every unsupported node of a term, not the first (a collector on `Expr`
+  beside `compile`), and the terms unlocked by a set of causes: the upper bounds above
+  become counts.
+- The drivers take a configuration and a list of roots, and report the instances reachable
+  from the roots, printed, closed, and the cut (the missing functions by dependents); the
+  calls of a refused function are read off its deep term, and the terms which are not
+  evaluable are named. `closure.py` is the stand-in.
+- The roots (to choose): X25519 (`MontgomeryPoint::mul_clamped`); the scalars
+  (`from_bytes_mod_order_wide`, `from_canonical_bytes`, `+`, `*`, `invert`); the points
+  (`decompress`, `compress`, `EdwardsPoint * Scalar`, `mul_base`); the verification of
+  Ed25519 (`vartime_double_scalar_mul_basepoint`); Ristretto.
+
+**Stage 1, the target.** A function whose signature is the same in the four configurations
+is a dispatcher,
+`let tgt ← get_target; if tgt = "64bit-tables" then f.«64bit-tables» … else …`,
+with `get_target := ok target`, `target` opaque. Its term has the leaf `@getTarget` and is
+not evaluable (15 terms; 9 are called by printed functions, among them `&Scalar + &Scalar`,
+`&Scalar * &Scalar`, `Scalar::reduce`, `&MontgomeryPoint * &Scalar`, `mul_base`). The
+dispatch becomes a described node, the compilers take the configuration and keep the branch
+(`target = t` is a hypothesis of the theorem of the crate, as the models of `subtle` are),
+and the output is one configuration: the measure is then per target. Small.
+
+**Stage 2, `core::array::from_fn`.** Two functions (`sub` and `negate` of `FieldElement51`)
+call it at a closure: a tuple of the captured values with an instance of `FnMut` whose
+`call_mut` is a function of the closed world. The printer gives the instance a name
+(`FunName.core_array_from_fn__…`, as it does for a function without a body; today the
+definition unfolds to `Vector.ofFnM`, which is not code, and the call is a leaf), and the
+trial gives the two instances a body by hand, next to the models of `subtle`: the loop
+`a[i] := call_mut (st, i)`, proved equal to the definition. Small, and the largest step:
+168 functions have no other cause. **First milestone: X25519 closed** (stages 1 and 2 and
+the model of `zeroize` on `bool`: `MontgomeryPoint::mul_clamped`, the ladder,
+`differential_add_and_double` have no other missing callee), in C and in L.
+
+**Stage 3, scalars and ranges.** Primitives indexed by the integer type: the ranges and
+their `rev` at every type (`Range<u32>`: `pow2k`, `mul_by_pow_2`), `RangeInclusive`;
+`wrapping_add`, `wrapping_sub`, `wrapping_mul`; `cmp` (with `Ordering` as a type of the
+closed world, like `Option`); `to_le_bytes` at every width; `min` and `div_ceil` as models;
+`PartialEq::ne` as an unfolding (`deep_unfold%` on a pure negation). 45 instances. Medium,
+mechanical. **Second milestone, with stage 6: the arithmetic of scalars closed.**
+
+**Stage 4, the instances of the functions with trait clauses.** `LookupTable<T>::select`
+and its five siblings, and their `Default`: 72 instances call them, at
+`ProjectiveNielsPoint` and `AffineNielsPoint`, and 186 functions have no other cause (the
+multiplications of a point by a scalar). A function with trait clauses is not in the closed
+world, a call to it is a leaf, and `deep_unfold%` does not unfold a body with a loop. The
+printer already names the instances of the functions *without* a body (`fun_instances`); it
+does so for those with one: from the call sites at closed types and closed implementations,
+transitively, a constructor `FunName.f__TYPES__IMPLS` and a deep term, the body printed
+under the substitution of the type, const and trait arguments (`PureUtils.subst_visitor`
+goes through the expressions), its loops likewise, with `deep_eq` by `deep_rfl` against the
+shallow function applied to the instances. A call through a clause is then a call at an
+instance, which the printer handles today. The AST, the IR, the compilers and their proofs
+do not change: an instance is a monomorphic function of the closed world, and the shallow
+model is the generic one. The spike first: `LookupTable<ProjectiveNielsPoint>::select`
+written by hand as a model, to see what its body meets in the IR, the discipline and L
+before the printer is written. Large (the printer; no proof).
+
+**Stage 5, schemas.** The generic functions of the standard library at an instance, once
+the printer names them (stages 2 and 4): a schema is a Lean function from the closed
+functions of the methods of the instance to a deep term, with the theorem that it denotes
+the library definition; the printer applies it at each instance. `from_fn` (the two models
+of stage 2 become instances of it), `Clone`, `Default` and `Zeroize` for `[T; N]`,
+`Option::filter` at a closure, a constructor as a closure (`call_once`). 30 instances.
+Medium.
+
+**Stage 6, the back functions of the crate.** The `index_mut` of `Scalar52` and `Scalar29`
+returns the element and the function which puts it back; its callers bind a variable of
+arrow type (`closureVar`: `add`, `conditional_add_l`, `from_bytes`, `from_bytes_wide`,
+`shr1_assign`). The call is unfolded where it is made (`deep_unfold%` for a function of the
+closed world whose result holds an arrow): the caller then borrows the element of the array
+field, which the IR compiles (the setters of borrows). 12 instances, 90 functions kept
+open. Small to medium.
+
+**Stage 7, arrays and vectors.** An array or a slice indexed by a range (the sub-slice: a
+view with an offset in the memory model, a pointer and a length in L); `Vec::deref` and
+`deref_mut`, `is_empty`, `from_elem`; `TryFrom<&[T]> for [T; N]` with the `Result` of Rust
+as a type of the closed world. 37 instances. Medium (the sub-slice is a primitive on views).
+
+**Stage 8, the residue**, measured again first, since most of it should have gone: of the
+55 refusals of the ownership discipline, 32 are loops whose body has no IR; 18 are loop
+states with two views of one buffer (the roots by position, left by M.5b), 5 other. The
+constant tables (11: `AFFINE_ODD_MULTIPLES_OF_BASEPOINT`, `ED25519_BASEPOINT_TABLE`, …:
+closed data printed as one leaf, to describe as literals and print as `static const`), `?`
+on `Option`, the arguments of a panic message (`fmt`), the 15 refusals which are L's own
+(9 types, 6 parameters of arrow type).
+
+**Stage 9, `IterMut`.** `for limb in &mut a { *limb *= 2 }` in `square2` of each backend:
+the state of the loop holds the composition of the back functions. Two functions, on the
+path of every doubling (118 functions kept open, 8 with no other cause). A replacement term
+for each (the indexed loop, proved equal with the specification of `IterMut`) rather than
+loop states with back functions in the IR; to reconsider if the idiom shows elsewhere.
+**Third milestone: the multiplications of points and the verification closed** (stages 4,
+7, 8, 9).
+
+**Stage 10, the generic API.** The 290 terms. The instances to print are given to the
+printer (the function, its type arguments, the implementations: slices of scalars and of
+points), since a wrapper in Rust would change `Funs.lean`; then stage 4 does the work, with
+the iterators of the standard library at closed types (`zip`, `Borrow`, the vectors of
+tables, which M.5b prints). Large; or these functions are declared outside the measure,
+which is the instances the crate reaches.
+
+**Order and checks.** 0, 1, 2 (X25519), then the spike of 4 while 3 is done, 6, 4, 5, 7,
+8, 9, 10. After each stage: the tests of the construct (`Tests/`, `tests/src/deep-*.rs`,
+one check in the differential test of the C), `pipeline.sh`, the closure per target and per
+root in `build/dalek-trial/README.md`, no `sorry`, the axioms. Stages 3 and 7 add
+primitives, hence cases in both back ends with their proofs; stage 1 a pass before the
+compilers; stage 8 touches the discipline of phase M; the others are on the deep side (the
+printer, the elaborators, models and their proofs of equality).
+
+**Risks.** The upper bounds: a function freed of its first blocker meets the next (stage 0
+measures it). Stage 4 brings into the C bodies which no stage has seen (the tables of
+points in loops, `conditional_assign` on structures): the spike. The lifetimes and the
+discipline refuse more as more compiles (the 18 two-view loops are of that kind). The
+instances multiply the output (one `select` per table type and configuration): per target,
+after stage 1.
+
+**To decide.** The reference configuration and the roots (stage 0). Whether the generic API
+is in the measure (stage 10). Whether a replacement term (stage 9) is acceptable where a
+general mechanism would cost a phase.
