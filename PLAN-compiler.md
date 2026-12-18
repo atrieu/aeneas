@@ -4732,3 +4732,71 @@ reachable, hence 241 instances reached and not 243.
 
 By the measure on the S9 graph, stage 3 alone gives 564 at the target and 223 at the entry
 points, and stages 3, 6, 7 and 8 together close the three: 241 of 241.
+
+### Dalek coverage, the rest of stage 3: primitives indexed by a type (2026-12-18)
+
+On the S9 graph, stage 3 alone was worth 564 at the target (518 before) and 223 at the entry
+points (220). Of that, `Range<u32>::next` in `mul_by_pow_2` (the doublings of
+`EdwardsPoint::mul_by_pow_2`) gave 43 alone; `usize::min` and `i16::cmp` gave one each. As the
+plan asked, the primitives that existed per type are indexed by the type before more are added.
+
+**Primitives indexed by a type** (a verified change):
+- **`Range<T>::next`.** `rangeNextUsize` becomes `rangeNext (ty : UScalarTy)`. Its
+  implementation is `IteratorRange.next (stepOfU ty)`, `stepOfU` naming the `Step` instance of
+  each unsigned type (`StepUsize`, `StepU32`, …), so the theorems stay `rfl`.
+- **`Ord::cmp`.** `cmpI8` becomes `cmp (ty : IScalarTy)`, implemented by `cmpOfI`.
+- **The compilers.** The compiler to L refuses both at 128 bits (two words per scalar). The C
+  printer takes the types of the range and of the option from the type.
+- **The proofs.** The proof cases of `prim_case` (`rangeNext`) and `expr_correct` (`cmp`) are
+  generalized over the type, with lemmas that hold at every unsigned (signed) type of a word:
+  - `scalarWord_u`: the word of an unsigned scalar is its value, at any type;
+  - `uscalar_lt_word`: a scalar other than `u128` fits a word;
+  - `range_next_step_ok`, `range_next_u_ok`: `next` at any `UScalarStep`;
+  - `Rep_range_u`, `Rep_option_u`: the representations of a range and of an option;
+  - `cmp_word`: the signed comparison.
+- **What is unchanged.** The axioms of the L crate theorems are byte-identical.
+
+**No primitive for `min`.** `x.min(y)` on a scalar type (`core.cmp.impls.Ord'S.min`, pure) is
+written as its Lean model, `if y < x then y else x`, when its arguments are variables or literals;
+the theorem stays `rfl` (the decidable instances are the same). `max` is not exposed by the
+library, so it is left.
+
+**The printer** (`ExtractDeep.ml`) maps `IteratorRange.next` at the `Step` instance of an
+unsigned type to `rangeNext` at that type (`range_next_ty`), the `cmp` of `Isize`, `I8` to `I64`
+to `cmp`, and `Ord::min` to the `if` (`is_scalar_min`).
+
+Tests:
+- The test crate: `range_next_u32` and `cmp_i16`, run in L (sign-extended `i16`, a range up to
+  `2^32 - 1`) and in C (57 checks).
+- `tests/src/deep-models.rs`: `count_u32` (a loop over `0..n` at `u32`), `cmp_i16` and
+  `min_usize`, whose theorems the kernel checks.
+- Of the other `-deep` test crates, only `Modinv` changes, with the new name of the primitive.
+  `tests/lean` builds, including the modinv end-to-end theorems.
+
+**On curve25519-dalek** (run S3b, retranslated; the translation of the repository is
+byte-identical):
+- 1,657 terms compile.
+- The C has 1,574 of 1,696 instances (25 more, clang-clean); the functions of S9 are
+  byte-identical, as are those of L (1,601).
+- The discipline refuses 27 (35 at S9).
+
+| | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | C, every instance |
+|---|---|---|---|---|
+| stage 9 | 518 of 679 | 220 of 241 | 524 of 679 | 1,266 of 1,710 |
+| rest of stage 3 | 564 of 679 (83%) | 223 of 241 (92%) | 571 of 679 | 1,447 of 1,710 (84%) |
+
+The measure predicted 564 and 223; no new entry point closes.
+
+**Left of stage 3**: none of these alone closes anything.
+- `to_le_bytes` (`u16` to `u128`) and `from_le_bytes`: they keep 10 of the entry points'
+  instances open with stages 6 to 8.
+- `usize::div_ceil` (`as_radix_2w`).
+- `Rev`/`RangeInclusive` (`vartime_triple_base_mul_128_128_256`), whose types have no layout.
+- `PartialEq::ne` as a default method.
+
+**Next**: the last three entry points (the multiplications by the base point and the
+verification) need, besides `to_le_bytes` and `div_ceil`:
+- the mutable sub-slices of `as_radix_2w` and `non_adjacent_form` (stages 6 and 7);
+- `read_le_u64_into`: `TryFrom<&[T]> for [T; N]`, `Result::expect`, the arguments of a panic
+  message (stages 7 and 8);
+- the constant tables of the base point (stage 8).

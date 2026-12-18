@@ -196,6 +196,11 @@ def range_next (r : core.ops.range.Range Std.Usize) :
     Result (Option Std.Usize × core.ops.range.Range Std.Usize) :=
   core.iter.range.IteratorRange.next core.iter.range.StepUsize r
 
+/-- `Range<u32>::next`: the same primitive, at `u32` -/
+def range_next_u32 (r : core.ops.range.Range Std.U32) :
+    Result (Option Std.U32 × core.ops.range.Range Std.U32) :=
+  core.iter.range.IteratorRange.next core.iter.range.StepU32 r
+
 def range_rev (r : core.ops.range.Range Std.Usize) :
     Result (core.iter.adapters.rev.Rev (core.ops.range.Range Std.Usize)) :=
   core.iter.traits.iterator.Iterator.rev.trait_default
@@ -234,6 +239,9 @@ def slice_iter_next (it : core.slice.iter.Iter Std.U32) :
 
 /-- `Ord::cmp` on `i8` -/
 def cmp_i8 (a b : Std.I8) : Ordering := core.cmp.impls.OrdI8.cmp a b
+
+/-- `Ord::cmp` on `i16` -/
+def cmp_i16 (a b : Std.I16) : Ordering := core.cmp.impls.OrdI16.cmp a b
 
 /-- The mutable slice of an array: `a.as_mut_slice()[0] = x` -/
 def arr_slice_set (a : Array Std.U32 4#usize) (x : Std.U32) : Result (Array Std.U32 4#usize) := do

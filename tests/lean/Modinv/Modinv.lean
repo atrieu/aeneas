@@ -506,7 +506,7 @@ def to_limbs_loop.body.deep :
     (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.array (.scalar (.u .U64)) (.lit 4 (by decide))), (.scalar (.u .U64))]) (.array (.scalar (.u .U64)) (.lit 4 (by decide)))))
   :=
   (.bind
-    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+    (.call (.prim (.rangeNext .Usize)) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
       (.cons (.var .zero) .nil)) (.tuple (.cons .var (.cons .var .nil)))
   (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl
     (.var .zero)
@@ -594,7 +594,7 @@ def of_limbs_loop.body.deep :
     (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U64))]) (.scalar (.u .U64))))
   :=
   (.bind
-    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+    (.call (.prim (.rangeNext .Usize)) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
       (.cons (.var (.succ .zero)) .nil)) (.tuple (.cons .var (.cons .var
     .nil)))
   (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl
@@ -679,7 +679,7 @@ def carry_pass_loop.body.deep :
     (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.array (.scalar (.u .U64)) (.lit 4 (by decide))), (.scalar (.u .U64))]) (.tuple [(.array (.scalar (.u .U64)) (.lit 4 (by decide))), (.scalar (.u .U64))])))
   :=
   (.bind
-    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+    (.call (.prim (.rangeNext .Usize)) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
       (.cons (.var .zero) .nil)) (.tuple (.cons .var (.cons .var .nil)))
   (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl
     (.var .zero)
@@ -850,7 +850,7 @@ def mul_limbs_loop0_loop0.body.deep :
     (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.array (.scalar (.u .U64)) (.lit 4 (by decide)))]) (.array (.scalar (.u .U64)) (.lit 4 (by decide)))))
   :=
   (.bind
-    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+    (.call (.prim (.rangeNext .Usize)) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
       (.cons (.var (.succ (.succ (.succ .zero)))) .nil)) (.tuple (.cons .var
     (.cons .var .nil)))
   (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl
@@ -959,7 +959,7 @@ def mul_limbs_loop0.body.deep :
     (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.array (.scalar (.u .U64)) (.lit 4 (by decide)))]) (.array (.scalar (.u .U64)) (.lit 4 (by decide)))))
   :=
   (.bind
-    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+    (.call (.prim (.rangeNext .Usize)) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
       (.cons (.var (.succ (.succ .zero))) .nil)) (.tuple (.cons .var
     (.cons .var .nil)))
   (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl

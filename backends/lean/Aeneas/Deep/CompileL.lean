@@ -765,8 +765,10 @@ def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (
   | .arrayToSlice, [a] => pure { as with vals := [a, word n] }
   | .sliceLen, [_, len] | .vecLen, [_, len] => pure { as with vals := [len] }
   | .vecNew, [] => pure { as with vals := [word 0, word 0] }
-  | .rangeNextUsize, [s, e] =>
-    -- `(Option usize, Range usize)`: the tag and the payload, then the bounds
+  | .rangeNext ty, [s, e] =>
+    -- `(Option T, Range T)`: the tag and the payload, then the bounds (`T` a word: a range
+    -- of `u128` has two words per bound)
+    if ty = .U128 then throw "a range of u128" else
     let (ls, st) := fresh st 4
     pure { stmts := as.stmts ++ [.ite (.cmp .ult s e) (seqOf (sets ls [word 1, s, .bin .add s (word 1), e]))
              (seqOf (sets ls [word 0, word 0, s, e]))], vals := vars ls, st }
@@ -801,7 +803,9 @@ def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (
   | .sliceIndexRange, [a, _, s, e] =>
     pure { as with vals := [.bin .add a (.bin .mul s (word k)), .bin .sub e s] }
   -- `Ordering`: `lt`, `eq`, `gt` are the tags `0`, `1`, `2`
-  | .cmpI8, [a, b] => pure { as with vals := [.bin .add (.cmpw .sle b a) (.cmpw .slt b a)] }
+  | .cmp ty, [a, b] =>
+    if ty = .I128 then throw "Ord::cmp on i128" else
+    pure { as with vals := [.bin .add (.cmpw .sle b a) (.cmpw .slt b a)] }
   | _, _ => throw s!"the primitive {reprStr p} is not supported"
 
 /-- A call on the values `as` of its arguments: the crate functions and the primitives of

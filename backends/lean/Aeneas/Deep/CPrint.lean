@@ -97,7 +97,7 @@ What else the printer decides, and is trusted for:
   divisor, `MIN / -1`, a shift by the width or more); the casts are C casts (two's
   complement); `index`/`update`/`push` read, copy the container (arrays) or write in place
   (slices, vectors) with no bounds check; `assert` is not rendered; `fail` (a panic of the
-  source) is `abort()`; the iterators over ranges (`Range<usize>::next`, `rev`, `Rev::next`,
+  source) is `abort()`; the iterators over ranges (`Range<T>::next`, `rev`, `Rev::next`,
   `step_by`, `StepBy::next`) compare the bounds and step the start or the end; the slice
   iterators (`iter`, `into_iter`, `Iter::next`) are the slice view and an index; a sub-slice
   (`&s[i..j]`) is the view from the start, of the length of the range (no bounds check).
@@ -762,7 +762,7 @@ mutual
     | .sliceLen, [s] => pure s!"({s}).len"
     | .vecLen, [v] => pure s!"({v}).len"
     | .vecNew, [] => do pure s!"(({← cType output})\{ NULL, 0, 0 })"
-    | .cmpI8, [a, b] => do
+    | .cmp _, [a, b] => do
       -- `Ordering`: `lt`, `eq`, `gt` are the variants 0, 1, 2
       let ty ← cType output
       pure s!"(({ty})\{ .tag = (({a} < {b}) ? 0 : (({a} == {b}) ? 1 : 2)) })"
@@ -789,13 +789,13 @@ def fallPrim (d : Dest) (p : Prim) (inputs : List (Ty N)) (τ : Ty N) (as : List
     emit s!"if ({r}.len == {r}.cap) \{ size_t ncap = {r}.cap ? 2 * {r}.cap : 8; void *np = realloc({r}.ptr, ncap * sizeof({← cType et})); if (!np) abort(); {r}.ptr = np; {r}.cap = ncap; }"
     emit s!"{r}.ptr[{r}.len++] = {x};"
     yield d r
-  | .rangeNextUsize, [r], [rt] => do
-    -- `Range<usize>::next`: the start if it is below the end, stepping the start (the
-    -- model only fails on a `Step` invariant, impossible for `usize`)
+  | .rangeNext ty, [r], [rt] => do
+    -- `Range<T>::next`: the start if it is below the end, stepping the start (the model only
+    -- fails on a `Step` invariant, impossible for the unsigned types)
     let r ← atom rt r
     let rangeTy ← cType rt
     let outTy ← cType τ
-    let optTy ← cType (.adt (.builtin .option) [.scalar (.u .Usize)] [] : Ty N)
+    let optTy ← cType (.adt (.builtin .option) [.scalar (.u ty)] [] : Ty N)
     let res ← fresh "r"
     emit s!"{outTy} {res};"
     emit s!"if ({r}.f0 < {r}.f1) \{ {res} = (({outTy})\{ (({optTy})\{ .tag = 1, .u.v1 = \{ {r}.f0 } }), (({rangeTy})\{ {r}.f0 + 1, {r}.f1 }) }); }"

@@ -414,11 +414,23 @@ local notation "RevU" => Ty.adt (TypeRef.builtin BuiltinTy.rev) [RangeU] []
 local notation "StepByU" => Ty.adt (TypeRef.builtin BuiltinTy.stepBy) [RangeU] []
 
 def range_next.deep : DeepExpr ⟨[], []⟩ [RangeU] (.result (.tuple [OptionU, RangeU])) :=
-  .call (.prim .rangeNextUsize) [] [] [RangeU] (.result (.tuple [OptionU, RangeU])) rfl rfl
+  .call (.prim (.rangeNext .Usize)) [] [] [RangeU] (.result (.tuple [OptionU, RangeU])) rfl rfl
     (.cons (.var .zero) .nil)
 
 theorem range_next.deep_eq (r : core.ops.range.Range Std.Usize) :
     range_next r = range_next.deep.denote (r ::ₑ .nil) := by deep_rfl
+
+local notation "RangeU32" =>
+  Ty.adt (TypeRef.builtin BuiltinTy.range) [Ty.scalar (ScalarTy.u UScalarTy.U32)] []
+local notation "OptionU32'" =>
+  Ty.adt (TypeRef.builtin BuiltinTy.option) [Ty.scalar (ScalarTy.u UScalarTy.U32)] []
+
+def range_next_u32.deep : DeepExpr ⟨[], []⟩ [RangeU32] (.result (.tuple [OptionU32', RangeU32])) :=
+  .call (.prim (.rangeNext .U32)) [] [] [RangeU32] (.result (.tuple [OptionU32', RangeU32])) rfl rfl
+    (.cons (.var .zero) .nil)
+
+theorem range_next_u32.deep_eq (r : core.ops.range.Range Std.U32) :
+    range_next_u32 r = range_next_u32.deep.denote (r ::ₑ .nil) := by deep_rfl
 
 def range_rev.deep : DeepExpr ⟨[], []⟩ [RangeU] (.result RevU) :=
   .call (.prim .rangeRevUsize) [] [] [RangeU] (.result RevU) rfl rfl (.cons (.var .zero) .nil)
@@ -513,10 +525,19 @@ theorem vec_set.deep_eq (v : alloc.vec.Vec Std.U32) (i : Std.Usize) (x : Std.U32
     vec_set v i x = vec_set.deep.denote (v ::ₑ i ::ₑ x ::ₑ .nil) := by deep_rfl
 
 def cmp_i8.deep : DeepExpr ⟨[], []⟩ [I8T, I8T] (.adt (.builtin .ordering) [] []) :=
-  .call (.prim .cmpI8) [] [] [I8T, I8T] (.adt (.builtin .ordering) [] []) rfl rfl
+  .call (.prim (.cmp .I8)) [] [] [I8T, I8T] (.adt (.builtin .ordering) [] []) rfl rfl
     (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))
 
 theorem cmp_i8.deep_eq (a b : Std.I8) : cmp_i8 a b = cmp_i8.deep.denote (a ::ₑ b ::ₑ .nil) := by
+  deep_rfl
+
+local notation "I16T" => Ty.scalar (ScalarTy.i IScalarTy.I16)
+
+def cmp_i16.deep : DeepExpr ⟨[], []⟩ [I16T, I16T] (.adt (.builtin .ordering) [] []) :=
+  .call (.prim (.cmp .I16)) [] [] [I16T, I16T] (.adt (.builtin .ordering) [] []) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))
+
+theorem cmp_i16.deep_eq (a b : Std.I16) : cmp_i16 a b = cmp_i16.deep.denote (a ::ₑ b ::ₑ .nil) := by
   deep_rfl
 
 def arr_slice_set.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide)), U32T]
@@ -632,6 +653,8 @@ example : (Compile.compile opt_or.deep).toBool = true := by decide
 example : (Compile.compile (vec_len.deep (T := Unit))).toBool = true := by decide
 example : (Compile.compile arr_incr.deep).toBool = true := by decide
 example : (Compile.compile range_next.deep).toBool = true := by decide
+example : (Compile.compile range_next_u32.deep).toBool = true := by decide
+example : (Compile.compile cmp_i16.deep).toBool = true := by decide
 example : (Compile.compile arr_lit.deep).toBool = true := by decide
 example : (Compile.compile slice_iter.deep).toBool = true := by decide
 example : (Compile.compile slice_into_iter.deep).toBool = true := by decide

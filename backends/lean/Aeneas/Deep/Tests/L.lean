@@ -121,6 +121,8 @@ def fnsA : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "range_step_by" range_step_by.deep,
   compileTo "step_by_next" step_by_next.deep,
   compileTo "cmp_i8" cmp_i8.deep,
+  compileTo "cmp_i16" cmp_i16.deep,
+  compileTo "range_next_u32" range_next_u32.deep,
   compileTo "slice_iter" slice_iter.deep,
   compileTo "slice_into_iter" slice_into_iter.deep,
   compileTo "array_into_iter" array_into_iter.deep,
@@ -163,6 +165,9 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 -- `Range::next`: the option (tag, payload) and the range
 #guard runA "range_next" [2, 5] [] == some ([1, 2, 3, 5], [])
 #guard runA "range_next" [5, 5] [] == some ([0, 0, 5, 5], [])
+-- at `u32`: the same words (the start stays below the end, so below `2^32`)
+#guard runA "range_next_u32" [7, 2 ^ 32 - 1] [] == some ([1, 7, 8, 2 ^ 32 - 1], [])
+#guard runA "range_next_u32" [9, 9] [] == some ([0, 0, 9, 9], [])
 #guard runA "range_rev" [2, 5] [] == some ([2, 5], [])
 #guard runA "rev_next" [2, 5] [] == some ([1, 4, 2, 4], [])
 #guard runA "rev_next" [5, 5] [] == some ([0, 0, 5, 5], [])
@@ -180,6 +185,10 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 #guard runA "cmp_i8" [2, 2] [] == some ([1], [])
 #guard runA "cmp_i8" [2, 1] [] == some ([2], [])
 #guard runA "cmp_i8" [18446744073709551615, 1] [] == some ([0], [])
+-- `i16`: sign-extended too
+#guard runA "cmp_i16" [2 ^ 64 - 300, 2] [] == some ([0], [])
+#guard runA "cmp_i16" [300, 300] [] == some ([1], [])
+#guard runA "cmp_i16" [300, 2 ^ 64 - 2] [] == some ([2], [])
 -- the slice iterators: the slice (offset, length), then the index
 #guard runA "slice_iter" [1, 3] [] == some ([1, 3, 0], [])
 #guard runA "slice_into_iter" [1, 3] [] == some ([1, 3, 0], [])

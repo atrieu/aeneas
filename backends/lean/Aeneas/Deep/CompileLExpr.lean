@@ -2577,7 +2577,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 simp only [callImpl, IExprs.denote, Env.toHList]
                 exact (heq_eqRec_type h₂ _).trans ((fnApply1 hX _ _ (a.denote env) (heq_eqRec_list h₁ _)).trans
                   (heq_repeat (tyAt_denote _ targs 0) (CArg.getD_map_denote _ cargs 0) _ _ (cast_heq _ _).symm))
-            case cmpI8 =>
+            case cmp ty =>
               cases args with
               | nil => simp at hins
               | @cons α₀ tys₀ a args =>
@@ -2595,15 +2595,20 @@ theorem expr_correct_aux : ∀ (n : Nat),
               rw [hord] at hl'; cases hl'
               simp only [List.map_cons, List.map_nil] at hls₀
               rw [hins.1, hins.2] at hls₀
-              have hw : layoutsAt (layoutF (maxDepth - 1)) [Ty.scalar (N := N) (.i .I8), .scalar (.i .I8)] =
-                  .ok [.word, .word] := rfl
-              rw [hw] at hls₀; cases hls₀
+              have hw : ty ≠ .I128 → layoutsAt (layoutF (maxDepth - 1)) [Ty.scalar (N := N) (.i ty), .scalar (.i ty)] =
+                  .ok [.word, .word] := by
+                intro hty; cases ty <;> first | exact absurd rfl hty | rfl
               simp only [CompileL.call, prim, Bind.bind, Except.bind] at h
               split at h
               · cases h
               split at h
               all_goals first | (cases h; done) | contradiction | skip
-              rename_i wa wb _ hva
+              rename_i wa wb heq hva
+              cases heq
+              split at h
+              · cases h
+              rename_i hty
+              rw [hw hty] at hls₀; cases hls₀
               cases h
               refine ExprRes.mapOK W₀ R C prog hA _
                 (fun hp => by
@@ -2619,18 +2624,18 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 simp only [IExprs.denote, RepEnvF, List.map_cons, List.map_nil] at hw
                 obtain ⟨w₁, w₂, hr₁, ⟨w₃, w₄, hr₃, hr₄, rfl⟩, hws⟩ := hw
                 subst hr₄
-                have hX₀ : α₀.denote (W₀.instW R C).env = I8 := (List.cons.inj h₁).1
-                have hX₁ : α₁.denote (W₀.instW R C).env = I8 := (List.cons.inj (List.cons.inj h₁).2).1
-                have hr₁' := (Rep_transport W₀ R C (α := α₀) (α' := Ty.scalar (.i .I8)) (hpins 0 (by simp)) rfl
+                have hX₀ : α₀.denote (W₀.instW R C).env = IScalar ty := (List.cons.inj h₁).1
+                have hX₁ : α₁.denote (W₀.instW R C).env = IScalar ty := (List.cons.inj (List.cons.inj h₁).2).1
+                have hr₁' := (Rep_transport W₀ R C (α := α₀) (α' := Ty.scalar (.i ty)) (hpins 0 (by simp)) rfl
                   (by rw [hins.1]; rfl) (a.denote env) (cast hX₀ (a.denote env)) (cast_heq _ _).symm m _ w₁).mp hr₁.1
-                have hr₃' := (Rep_transport W₀ R C (α := α₁) (α' := Ty.scalar (.i .I8)) (hpins 1 (by simp)) rfl
+                have hr₃' := (Rep_transport W₀ R C (α := α₁) (α' := Ty.scalar (.i ty)) (hpins 1 (by simp)) rfl
                   (by rw [hins.2]; rfl) (b.denote env) (cast hX₁ (b.denote env)) (cast_heq _ _).symm m _ w₃).mp hr₃.1
                 rw [Rep_scalar] at hr₁' hr₃'
                 subst hr₁' hr₃'
                 simp only [List.cons_append, List.nil_append, List.append_nil, List.cons.injEq, and_true] at hws
                 have hword : pval loc (.bin .add (.cmpw .sle wb wa) (.cmpw .slt wb wa)) =
-                    UInt64.ofNat (ordTag (core.cmp.impls.OrdI8.cmp (cast hX₀ (a.denote env)) (cast hX₁ (b.denote env)))) := by
-                  rw [← cmpI8_word hplat]
+                    UInt64.ofNat (ordTag (cmpOfI ty (cast hX₀ (a.denote env)) (cast hX₁ (b.denote env)))) := by
+                  rw [← cmp_word hplat ty hty]
                   simp only [pval, hws.1, hws.2, evalW_eq_boolWord]
                   rfl
                 simp only [Rel, List.map_cons, List.map_nil, hword]
@@ -2639,7 +2644,7 @@ theorem expr_correct_aux : ∀ (n : Nat),
                   (fpW_adt_nofields m _ _ (fun v => by rcases v with _ | _ | _ | v <;> rfl) _ a hf).elim
                 refine (Rep_transport W₀ R C hpo (α' := Ty.adt (.builtin .ordering) [] []) rfl
                   (by have := hout; rw [hres] at this; exact this) _
-                  (core.cmp.impls.OrdI8.cmp (cast hX₀ (a.denote env)) (cast hX₁ (b.denote env))) ?_ m _ _).mpr
+                  (cmpOfI ty (cast hX₀ (a.denote env)) (cast hX₁ (b.denote env))) ?_ m _ _).mpr
                   (Rep_ordering _ m _)
                 simp only [callImpl, IExprs.denote, Env.toHList]
                 exact (heq_eqRec_type h₂ _).trans (fnApply2 hX₀ hX₁ _ _ _ _ (heq_eqRec_list h₁ _))

@@ -46,6 +46,7 @@ int main(void) {
   CHECK(b.data[0] == 9 && b.data[1] == 0 && a.data[0] == 0,
         "arr_slice_set: element 0 set through the mutable slice, original untouched");
   CHECK(cmp_i8(-3, 2).tag == 0 && cmp_i8(5, 5).tag == 1 && cmp_i8(7, -1).tag == 2, "cmp_i8: lt, eq, gt");
+  CHECK(cmp_i16(-300, 2).tag == 0 && cmp_i16(300, 300).tag == 1 && cmp_i16(300, -2).tag == 2, "cmp_i16: lt, eq, gt");
   uint32_t buf[3] = { 1, 2, 3 };
   vec__u32 v = { buf, 3, 3 }, w;
   w = vec_set(v, 2, 9);
@@ -84,6 +85,9 @@ int main(void) {
   CHECK(nx.f0.tag == 1 && nx.f0.u.v1.f0 == 0 && nx.f1.f0 == 1 && nx.f1.f1 == 3, "range_next (0..3) = some 0, 1..3");
   nx = range_next(r11);
   CHECK(nx.f0.tag == 0, "range_next (1..1) = none");
+  range__u32 q7 = { 7, UINT32_MAX };
+  tup2_option__u32_range__u32 nq = range_next_u32(q7);
+  CHECK(nq.f0.tag == 1 && nq.f0.u.v1.f0 == 7 && nq.f1.f0 == 8 && nq.f1.f1 == UINT32_MAX, "range_next_u32 (7..max) = some 7, 8..max");
   rev__range__usize rv = range_rev(r03);
   CHECK(rv.f0.f0 == 0 && rv.f0.f1 == 3, "range_rev (0..3)");
   tup2_option__usize_rev__range__usize rn = rev_next(rv);

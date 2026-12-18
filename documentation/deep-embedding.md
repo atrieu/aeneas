@@ -153,7 +153,10 @@ are `call` nodes with a `.prim` name. The functions with trait clauses (we don't
 describe trait instances), the other standard-library functions and the trait methods
 called through an instance are not in the closed world: calls to them are leaves, except
 at the instances the printer recognises. `Vec::index` at a `usize` and the iterators over
-`Range<usize>` are primitives. Indexing by a range is too: `&s[i..j]` (`Index` at
+`Range<usize>` are primitives. Some primitives are indexed by a type: `Range<T>::next` at the
+unsigned types of a word (`rangeNext ty`, at the `Step` instance of `T`) and `Ord::cmp` at the
+signed ones (`cmp ty`); the compilers refuse them at 128 bits. `x.min(y)` on a scalar type is its
+Lean model written out, `if y < x then y else x`. Indexing by a range is too: `&s[i..j]` (`Index` at
 `SliceIndex<Range<usize>, [T]>`) is the primitive `sliceIndexRange`, a sub-slice; on an
 array it applies to the array viewed as a slice (`arrayToSlice`). `&s[..]` is the slice
 itself (`ok`). `s.copy_from_slice(src)` is its Lean model written out,

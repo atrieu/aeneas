@@ -95,6 +95,20 @@ theorem scalarWord_usize (x : Usize) : scalarWord (.u .Usize) x = UInt64.ofNat x
   apply BitVec.toNat_eq.mpr
   rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, UScalar.bv_toNat]
 
+/-- The word of an unsigned scalar: its value modulo the word -/
+theorem scalarWord_u (ty : UScalarTy) (x : UScalar ty) : scalarWord (.u ty) x = UInt64.ofNat x.val := by
+  apply ofBitVec_inj.mpr
+  apply BitVec.toNat_eq.mpr
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, UScalar.bv_toNat]
+
+include hplat in
+/-- An unsigned scalar of a type other than `u128` fits a word -/
+theorem uscalar_lt_word (ty : UScalarTy) (hty : ty ≠ .U128) (x : UScalar ty) : x.val < 2 ^ 64 := by
+  have := x.hBounds
+  have h : ty.numBits ≤ 64 := by
+    cases ty <;> first | exact absurd rfl hty | simp [UScalarTy.numBits, hplat]
+  exact Nat.lt_of_lt_of_le this (Nat.pow_le_pow_right (by decide) h)
+
 theorem heq_to_slice {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (a : Std.Array X n)
     (a' : Std.Array X' n') (h : HEq a a') : HEq (Std.Array.to_slice a) (Std.Array.to_slice a') := by
   subst hX hn; cases h; rfl
@@ -201,12 +215,17 @@ theorem Rep_ordering (W : WEnv N) (m : L.Mem) (o : Ordering) :
   · exact ⟨2, by show 2 < 3; decide, .nil, [], ⟨rfl, fun _ => rfl⟩, by show RepFields _ m [] [] _ []; rw [RepFields_nil], rfl⟩
 
 include hplat in
-/-- The comparison of two `i8`: `(b ≤ a) + (b < a)` is the tag of the ordering -/
-theorem cmpI8_word (x y : I8) :
-    boolWord (L.Cmp.eval .sle (scalarWord (.i .I8) y) (scalarWord (.i .I8) x)) +
-      boolWord (L.Cmp.eval .slt (scalarWord (.i .I8) y) (scalarWord (.i .I8) x)) =
-      UInt64.ofNat (ordTag (core.cmp.impls.OrdI8.cmp x y)) := by
-  rw [← iscalar_le hplat .I8 (by decide) y x, ← iscalar_lt hplat .I8 (by decide) y x]
+/-- The comparison of two signed scalars of a word: `(b ≤ a) + (b < a)` is the tag of the
+ordering -/
+theorem cmp_word (ty : IScalarTy) (hty : ty ≠ .I128) (x y : IScalar ty) :
+    boolWord (L.Cmp.eval .sle (scalarWord (.i ty) y) (scalarWord (.i ty) x)) +
+      boolWord (L.Cmp.eval .slt (scalarWord (.i ty) y) (scalarWord (.i ty) x)) =
+      UInt64.ofNat (ordTag (cmpOfI ty x y)) := by
+  have hb : bitsOf (.i ty) < 128 := by
+    cases ty <;> first | exact absurd rfl hty | simp [bitsOf, IScalarTy.numBits, hplat]
+  rw [← iscalar_le hplat ty hb y x, ← iscalar_lt hplat ty hb y x]
+  have hc : cmpOfI ty x y = compare x.val y.val := by cases ty <;> rfl
+  rw [hc]
   show boolWord (decide (y.val ≤ x.val)) + boolWord (decide (y.val < x.val)) = UInt64.ofNat (ordTag (compare x.val y.val))
   rcases lt_trichotomy x.val y.val with h | h | h
   · rw [Int.compare_eq_lt.mpr h]
@@ -649,6 +668,50 @@ theorem range_next_ok (r : core.ops.range.Range Usize) (o : Option Usize) (r' : 
     obtain ⟨rfl, rfl⟩ := h
     exact Or.inr ⟨by simpa using hlt, rfl, rfl⟩
 
+omit [TypeNames N] [Repr N] [DecidableEq N] in
+theorem uscalar_le_max {ty : UScalarTy} (x : UScalar ty) : x.val ≤ UScalar.max ty := by
+  have := x.hBounds; rw [UScalar.max_def]; omega
+
+omit [TypeNames N] [Repr N] [DecidableEq N] in
+/-- `Range::next` at a `Step` instance of an unsigned type (`UScalarStep`): the start and the
+advanced range when the range is not empty -/
+theorem range_next_step_ok {ty : UScalarTy} (cl : core.clone.Clone (UScalar ty))
+    (po : core.cmp.PartialOrd (UScalar ty) (UScalar ty))
+    (hlt : ∀ x y, po.lt x y = .ok (decide (x < y))) (hcl : ∀ x, cl.clone x = .ok x)
+    (r : core.ops.range.Range (UScalar ty)) (o : Option (UScalar ty)) (r' : core.ops.range.Range (UScalar ty))
+    (h : core.iter.range.IteratorRange.next (core.iter.range.UScalarStep ty cl po) r = .ok (o, r')) :
+    (r.start.val < r.end.val ∧ o = some r.start ∧ r'.start.val = r.start.val + 1 ∧ r'.end = r.end) ∨
+    (¬ r.start.val < r.end.val ∧ o = none ∧ r' = r) := by
+  unfold core.iter.range.IteratorRange.next at h
+  rw [show (core.iter.range.UScalarStep ty cl po).partialOrdInst.lt r.start r.end =
+    .ok (decide (r.start < r.end)) from hlt _ _, bind_ok] at h
+  split at h
+  · rename_i hlt'
+    have hlt'' : r.start.val < r.end.val := by simpa using hlt'
+    rw [show (core.iter.range.UScalarStep ty cl po).cloneInst.clone r.start = .ok r.start from hcl _,
+      bind_ok] at h
+    simp only [core.iter.range.UScalarStep, core.iter.range.UScalarStep.forward_checked] at h
+    split at h
+    · simp only [bind_ok, Result.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      refine Or.inl ⟨hlt'', rfl, ?_, rfl⟩
+      simp [UScalar.ofNatCore_val_eq]
+    · rename_i hle
+      exfalso; apply hle; have := uscalar_le_max r.end; simp; omega
+  · rename_i hlt'
+    rw [Result.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact Or.inr ⟨by simpa using hlt', rfl, rfl⟩
+
+omit [TypeNames N] [Repr N] [DecidableEq N] in
+/-- `Range::next` at an unsigned type -/
+theorem range_next_u_ok (ty : UScalarTy) (r : core.ops.range.Range (UScalar ty)) (o : Option (UScalar ty))
+    (r' : core.ops.range.Range (UScalar ty))
+    (h : core.iter.range.IteratorRange.next (stepOfU ty) r = .ok (o, r')) :
+    (r.start.val < r.end.val ∧ o = some r.start ∧ r'.start.val = r.start.val + 1 ∧ r'.end = r.end) ∨
+    (¬ r.start.val < r.end.val ∧ o = none ∧ r' = r) := by
+  cases ty <;> exact range_next_step_ok _ _ (fun _ _ => rfl) (fun _ => rfl) r o r' h
+
 /-- `Rev<Range>::next` on `usize`: the end minus one and the shrunk range when the range is
 not empty -/
 theorem rev_next_ok (r : core.iter.adapters.rev.Rev (core.ops.range.Range Usize)) (o : Option Usize)
@@ -906,6 +969,90 @@ theorem Rep_option_usize (W : WEnv N) (m : L.Mem) (o : Option Usize) (ws : List 
       refine ⟨1, hv1, _, [UInt64.ofNat x.val], hcan, ?_, by simp [zeros]⟩
       refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [] (.var 0) [] _ _) ⟨[UInt64.ofNat x.val], [], ?_, ?_, rfl⟩
       · rw [Rep_inst_scalar W _ hvs, scalarWord_usize hplat]
+      · rw [RepFields_nil]
+
+/-- A range of an unsigned type of a word: its bounds -/
+theorem Rep_range_u (ty : UScalarTy) (W : WEnv N) (m : L.Mem) (r : core.ops.range.Range (UScalar ty)) (ws : List L.Word) :
+    Rep W m (.adt false [[.word, .word]]) (.adt (.builtin .range) [.scalar (.u ty)] []) r ws ↔
+      ws = [UInt64.ofNat r.start.val, UInt64.ofNat r.end.val] := by
+  have hv0 : 0 < (TypeRef.variants (N := N) (.builtin .range)).length := by show 0 < 1; decide
+  have hcan : Canon (N := N) (.builtin .range) (Ty.argEnv (N := N) W.env [.scalar (.u ty)] []) r 0 hv0
+      (HList.cons r.start (HList.cons r.end HList.nil)) :=
+    by
+    have h := Canon_ctor (N := N) (.builtin .range) 0 (Ty.argEnv (N := N) W.env [.scalar (.u ty)] []) hv0 (HList.cons r.start (HList.cons r.end HList.nil))
+    have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .range) (v := 0) (Ty.argEnv (N := N) W.env [.scalar (.u ty)] [])) (HList.cons r.start (HList.cons r.end HList.nil)) = r := rfl
+    rw [e] at h
+    exact h
+  have hvs : sizeOf Layout.word < sizeOf [[Layout.word, Layout.word]] := by decide
+  rw [Rep_adt]
+  constructor
+  · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+    obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+    obtain rfl := eq_of_heq hfs
+    obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m wf .word [.word] (.var 0) [.var 0] _ _) hf
+    obtain ⟨w₃, w₄, h₃, h₄, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m w₂ .word [] (.var 0) [] _ _) h₂
+    rw [RepFields_nil] at h₄
+    subst h₄
+    rw [Rep_inst_scalar W _ hvs] at h₁ h₃
+    subst h₁ h₃
+    simp [zeros, scalarWord_u ty]
+  · intro h
+    subst h
+    refine ⟨0, hv0, _, [UInt64.ofNat r.start.val, UInt64.ofNat r.end.val], hcan, ?_, by simp [zeros]⟩
+    refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [.word] (.var 0) [.var 0] _ _)
+      ⟨[UInt64.ofNat r.start.val], [UInt64.ofNat r.end.val], ?_, ?_, rfl⟩
+    · rw [Rep_inst_scalar W _ hvs, scalarWord_u ty]
+    · refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [] (.var 0) [] _ _) ⟨[UInt64.ofNat r.end.val], [], ?_, ?_, rfl⟩
+      · rw [Rep_inst_scalar W _ hvs, scalarWord_u ty]
+      · rw [RepFields_nil]
+
+/-- An optional unsigned scalar of a word: its tag, then its value or zero -/
+theorem Rep_option_u (ty : UScalarTy) (W : WEnv N) (m : L.Mem) (o : Option (UScalar ty)) (ws : List L.Word) :
+    Rep W m (.adt true [[], [.word]]) (.adt (.builtin .option) [.scalar (.u ty)] []) o ws ↔
+      ws = (match o with | none => [0, 0] | some x => [1, UInt64.ofNat x.val]) := by
+  have hvs : sizeOf Layout.word < sizeOf [([] : List Layout), [Layout.word]] := by decide
+  rw [Rep_adt]
+  cases o with
+  | none =>
+    have hv0 : 0 < (TypeRef.variants (N := N) (.builtin .option)).length := by show 0 < 2; decide
+    have hcan : Canon (N := N) (.builtin .option) (Ty.argEnv (N := N) W.env [.scalar (.u ty)] []) none 0 hv0
+        HList.nil := by
+      have h := Canon_ctor (N := N) (.builtin .option) 0 (Ty.argEnv (N := N) W.env [.scalar (.u ty)] []) hv0 (HList.nil)
+      have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .option) (v := 0) (Ty.argEnv (N := N) W.env [.scalar (.u ty)] [])) (HList.nil) = none := rfl
+      rw [e] at h
+      exact h
+    constructor
+    · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+      obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+      have hwf : wf = [] := Eq.mp (RepFields_nil (N := N) _ m wf _) hf
+      subst hwf
+      rfl
+    · intro h
+      subst h
+      exact ⟨0, hv0, HList.nil, [], hcan, Eq.mpr (RepFields_nil (N := N) _ m [] _) rfl, rfl⟩
+  | some x =>
+    have hv1 : 1 < (TypeRef.variants (N := N) (.builtin .option)).length := by show 1 < 2; decide
+    have hcan : Canon (N := N) (.builtin .option) (Ty.argEnv (N := N) W.env [.scalar (.u ty)] []) (some x) 1 hv1
+        (HList.cons x HList.nil) := by
+      have h := Canon_ctor (N := N) (.builtin .option) 1 (Ty.argEnv (N := N) W.env [.scalar (.u ty)] []) hv1 (HList.cons x HList.nil)
+      have e : Fn.apply (CtorFn.ctor (N := N) (T := .builtin .option) (v := 1) (Ty.argEnv (N := N) W.env [.scalar (.u ty)] [])) (HList.cons x HList.nil) = some x := rfl
+      rw [e] at h
+      exact h
+    constructor
+    · rintro ⟨v, hv, fs, wf, hc, hf, rfl⟩
+      obtain ⟨rfl, hfs⟩ := Canon_unique _ _ _ hc hcan
+      obtain rfl := eq_of_heq hfs
+      obtain ⟨w₁, w₂, h₁, h₂, rfl⟩ := Eq.mp (RepFields_cons (N := N) _ m wf .word [] (.var 0) [] _ _) hf
+      rw [RepFields_nil] at h₂
+      subst h₂
+      rw [Rep_inst_scalar W _ hvs] at h₁
+      subst h₁
+      simp [zeros, scalarWord_u ty]
+    · intro h
+      subst h
+      refine ⟨1, hv1, _, [UInt64.ofNat x.val], hcan, ?_, by simp [zeros]⟩
+      refine Eq.mpr (RepFields_cons (N := N) _ m _ .word [] (.var 0) [] _ _) ⟨[UInt64.ofNat x.val], [], ?_, ?_, rfl⟩
+      · rw [Rep_inst_scalar W _ hvs, scalarWord_u ty]
       · rw [RepFields_nil]
 
 include hplat in

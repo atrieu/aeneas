@@ -661,9 +661,9 @@ inductive Prim where
   | vecIndex
   /-- `Vec::index_mut` at a `usize` index -/
   | vecIndexMut
-  /-- `Range<usize>::next` (the `Iterator` impl of `Range` at the `Step` instance of
-  `usize`) -/
-  | rangeNextUsize
+  /-- `Range<T>::next` at an unsigned scalar type `T` (the `Iterator` impl of `Range` at the
+  `Step` instance of `T`) -/
+  | rangeNext (ty : UScalarTy)
   /-- `Iterator::rev` on `Range<usize>` -/
   | rangeRevUsize
   /-- `Rev<Range<usize>>::next` -/
@@ -683,12 +683,30 @@ inductive Prim where
   /-- `[T; N]::as_mut_slice`: the slice and its backward function (`Array.to_slice_mut`,
   lifted into `Result` as the translation does) -/
   | arrayToSliceMut
-  /-- `Ord::cmp` on `i8` (pure, returns an `Ordering`) -/
-  | cmpI8
+  /-- `Ord::cmp` on a signed scalar type (pure, returns an `Ordering`) -/
+  | cmp (ty : IScalarTy)
   /-- `Index::index` on `[T]` at a `Range<usize>` (the `SliceIndex<Range<usize>, [T]>`
   instance): the sub-slice from the start to the end (fails out of bounds) -/
   | sliceIndexRange
   deriving DecidableEq, Repr
+
+/-- The `Step` instance of an unsigned scalar type -/
+@[reducible] def stepOfU : (ty : UScalarTy) → core.iter.range.Step (UScalar ty)
+  | .Usize => core.iter.range.StepUsize
+  | .U8 => core.iter.range.StepU8
+  | .U16 => core.iter.range.StepU16
+  | .U32 => core.iter.range.StepU32
+  | .U64 => core.iter.range.StepU64
+  | .U128 => core.iter.range.StepU128
+
+/-- `Ord::cmp` on a signed scalar type -/
+@[reducible] def cmpOfI : (ty : IScalarTy) → IScalar ty → IScalar ty → Ordering
+  | .Isize => core.cmp.impls.OrdIsize.cmp
+  | .I8 => core.cmp.impls.OrdI8.cmp
+  | .I16 => core.cmp.impls.OrdI16.cmp
+  | .I32 => core.cmp.impls.OrdI32.cmp
+  | .I64 => core.cmp.impls.OrdI64.cmp
+  | .I128 => core.cmp.impls.OrdI128.cmp
 
 /-- The signature and the implementation of each primitive: `.var 0` is the element type,
 `CArg.var 0` the length of an array -/
@@ -738,11 +756,11 @@ inductive Prim where
       .result (.tuple [.var 0, .arrow (.var 0) (.adt (.builtin .vec) [.var 0] [])])⟩,
      fun ρ => @alloc.vec.Vec.index_mut (tyAt ρ.types 0) Usize (tyAt ρ.types 0)
        (core.slice.index.SliceIndexUsizeSlice (tyAt ρ.types 0))⟩
-  | .rangeNextUsize =>
-    ⟨⟨[.adt (.builtin .range) [.scalar (.u .Usize)] []],
-      .result (.tuple [.adt (.builtin .option) [.scalar (.u .Usize)] [],
-        .adt (.builtin .range) [.scalar (.u .Usize)] []])⟩,
-     fun _ => core.iter.range.IteratorRange.next core.iter.range.StepUsize⟩
+  | .rangeNext ty =>
+    ⟨⟨[.adt (.builtin .range) [.scalar (.u ty)] []],
+      .result (.tuple [.adt (.builtin .option) [.scalar (.u ty)] [],
+        .adt (.builtin .range) [.scalar (.u ty)] []])⟩,
+     fun _ => core.iter.range.IteratorRange.next (stepOfU ty)⟩
   | .rangeRevUsize =>
     ⟨⟨[.adt (.builtin .range) [.scalar (.u .Usize)] []],
       .result (.adt (.builtin .rev) [.adt (.builtin .range) [.scalar (.u .Usize)] []] [])⟩,
@@ -786,9 +804,9 @@ inductive Prim where
       .result (.tuple [.slice (.var 0), .arrow (.slice (.var 0)) (.array (.var 0) (.var 0))])⟩,
      fun ρ => fun a =>
        Std.lift (@Array.to_slice_mut (tyAt ρ.types 0) (ρ.consts.getD 0 (Usize.ofNat 0)) a)⟩
-  | .cmpI8 =>
-    ⟨⟨[.scalar (.i .I8), .scalar (.i .I8)], .adt (.builtin .ordering) [] []⟩,
-     fun _ => core.cmp.impls.OrdI8.cmp⟩
+  | .cmp ty =>
+    ⟨⟨[.scalar (.i ty), .scalar (.i ty)], .adt (.builtin .ordering) [] []⟩,
+     fun _ => cmpOfI ty⟩
   | .sliceIndexRange =>
     ⟨⟨[.slice (.var 0), .adt (.builtin .range) [.scalar (.u .Usize)] []], .result (.slice (.var 0))⟩,
      fun ρ => @core.slice.index.Slice.index (tyAt ρ.types 0) (core.ops.range.Range Usize)

@@ -161,3 +161,22 @@ pub fn select_at<T: Pick>(table: &[T; 4], i: usize) -> T {
 pub fn use_select_at(table: &[u32; 4], i: usize) -> u32 {
     select_at(table, i)
 }
+
+/// `Range<u32>::next`: the primitive at `u32`
+pub fn count_u32(n: u32) -> u32 {
+    let mut c = 0;
+    for _ in 0..n {
+        c += 1;
+    }
+    c
+}
+
+/// `Ord::cmp` on `i16`: the primitive at `i16`
+pub fn cmp_i16(a: i16, b: i16) -> core::cmp::Ordering {
+    a.cmp(&b)
+}
+
+/// `Ord::min` on `usize`: its Lean model, `if b < a then b else a`
+pub fn min_usize(a: usize, b: usize) -> usize {
+    a.min(b)
+}

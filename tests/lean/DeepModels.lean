@@ -302,6 +302,50 @@ def use_select_at
   (table : Array Std.U32 4#usize) (i : Std.Usize) : Result Std.U32 := do
   select_at U32.Insts.Deep_modelsPick table i
 
+/-- [deep_models::count_u32]: loop body 0:
+    Source: 'tests/src/deep-models.rs', lines 168:4-170:5
+    Visibility: public -/
+@[rust_loop_body]
+def count_u32_loop.body
+  (iter : core.ops.range.Range Std.U32) (c : Std.U32) :
+  Result (ControlFlow ((core.ops.range.Range Std.U32) × Std.U32) Std.U32)
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepU32 iter
+  match o with
+  | none => ok (done c)
+  | some _ => let c1 ← c + 1#u32
+              ok (cont (iter1, c1))
+
+/-- [deep_models::count_u32]: loop 0:
+    Source: 'tests/src/deep-models.rs', lines 168:4-170:5
+    Visibility: public -/
+@[rust_loop]
+def count_u32_loop
+  (iter : core.ops.range.Range Std.U32) (c : Std.U32) : Result Std.U32 := do
+  loop
+    (fun (iter1, c1) => count_u32_loop.body iter1 c1)
+    (iter, c)
+
+/-- [deep_models::count_u32]:
+    Source: 'tests/src/deep-models.rs', lines 166:0-172:1
+    Visibility: public -/
+@[reducible]
+def count_u32 (n : Std.U32) : Result Std.U32 := do
+  count_u32_loop { start := 0#u32, «end» := n } 0#u32
+
+/-- [deep_models::cmp_i16]:
+    Source: 'tests/src/deep-models.rs', lines 175:0-177:1
+    Visibility: public -/
+def cmp_i16 (a : Std.I16) (b : Std.I16) : Result Ordering := do
+  ok (core.cmp.impls.OrdI16.cmp a b)
+
+/-- [deep_models::min_usize]:
+    Source: 'tests/src/deep-models.rs', lines 180:0-182:1
+    Visibility: public -/
+def min_usize (a : Std.Usize) (b : Std.Usize) : Result Std.Usize := do
+  ok (core.cmp.impls.OrdUsize.min a b)
+
 /-! ## Deep embedding of the function bodies -/
 set_option maxRecDepth 10000
 
@@ -337,6 +381,11 @@ inductive FunName where
   | middle_bytes
   | first_byte
   | use_select_at
+  | count_u32
+  | count_u32_loop
+  | count_u32_loop_body
+  | cmp_i16
+  | min_usize
   | U32_Insts_Deep_modelsBump_bump
   | U32_Insts_Deep_modelsPick_zero
   | U32_Insts_Deep_modelsPick_pick
@@ -387,6 +436,20 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
     | FunName.use_select_at =>
       ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))],
       (.result (.scalar (.u .U32)))⟩, fun _ => use_select_at⟩
+    | FunName.count_u32 => ⟨⟨[(.scalar (.u .U32))],
+      (.result (.scalar (.u .U32)))⟩, fun _ => count_u32⟩
+    | FunName.count_u32_loop =>
+      ⟨⟨[(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))],
+      (.result (.scalar (.u .U32)))⟩, fun _ => count_u32_loop⟩
+    | FunName.count_u32_loop_body =>
+      ⟨⟨[(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))],
+      (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))))⟩,
+      fun _ => count_u32_loop.body⟩
+    | FunName.cmp_i16 => ⟨⟨[(.scalar (.i .I16)), (.scalar (.i .I16))],
+      (.result (.adt (.builtin .ordering) [] []))⟩, fun _ => cmp_i16⟩
+    | FunName.min_usize =>
+      ⟨⟨[(.scalar (.u .Usize)), (.scalar (.u .Usize))],
+      (.result (.scalar (.u .Usize)))⟩, fun _ => min_usize⟩
     | FunName.U32_Insts_Deep_modelsBump_bump => ⟨⟨[(.scalar (.u .U32))],
       (.result (.scalar (.u .U32)))⟩,
       fun _ => U32.Insts.Deep_modelsBump.bump⟩
@@ -856,7 +919,7 @@ def select_at_loop.body.deep {T : Type _} (PickInst : Pick T) :
     (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.var 0)]) (.var 0)))
   :=
   (.bind
-    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+    (.call (.prim (.rangeNext .Usize)) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
       (.cons (.var (.succ (.succ .zero))) .nil)) (.tuple (.cons .var
     (.cons .var .nil)))
   (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl
@@ -971,6 +1034,111 @@ theorem use_select_at.deep_eq (table : Array Std.U32 4#usize) (i : Std.Usize) :
   use_select_at table i =
     Aeneas.Deep.Expr.denote (use_select_at.deep)
       (table ::ₑ i ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::count_u32]: loop body 0:
+    Source: 'tests/src/deep-models.rs', lines 168:4-170:5
+    Visibility: public -/
+def count_u32_loop.body.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]
+    (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))))
+  :=
+  (.bind
+    (.call (.prim (.rangeNext .U32)) [] [] [(.adt (.builtin .range) [(.scalar (.u .U32))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .U32))] []), (.adt (.builtin .range) [(.scalar (.u .U32))] [])])) rfl rfl
+      (.cons (.var .zero) .nil)) (.tuple (.cons .var (.cons .var .nil)))
+  (.match_ (.builtin .option) [(.scalar (.u .U32))] [] [[], [(.scalar (.u .U32))]] rfl
+    (.var .zero)
+  (.cons (.ok
+           (.break_ (.tuple [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))
+             (.var (.succ (.succ (.succ .zero))))))
+  (.cons (.bind
+           (.scalarBinop .add (.u .U32)
+             (.var (.succ (.succ (.succ (.succ .zero)))))
+             (.uscalarLit .U32 1 (by decide))) .var
+         (.ok
+           (.continue_ (.tuple [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))
+             (.tuple
+               (.cons (.var (.succ (.succ (.succ .zero)))) (.cons (.var .zero)
+                 .nil))))))
+  .nil))))
+
+theorem count_u32_loop.body.deep_eq (iter : core.ops.range.Range Std.U32)
+  (c : Std.U32) :
+  count_u32_loop.body iter c =
+    Aeneas.Deep.Expr.denote (count_u32_loop.body.deep)
+      (iter ::ₑ c ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::count_u32]: loop 0:
+    Source: 'tests/src/deep-models.rs', lines 168:4-170:5
+    Visibility: public -/
+def count_u32_loop.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]
+    (.result (.scalar (.u .U32))) :=
+  (.loop
+    (.lam (.tuple [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]) (.tuple (.cons .var
+      (.cons .var .nil)))
+      (.call (.crate FunName.count_u32_loop_body) [] [] [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))] (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))]) (.scalar (.u .U32)))) rfl rfl
+        (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))))
+    (.tuple (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))))
+
+theorem count_u32_loop.deep_eq (iter : core.ops.range.Range Std.U32)
+  (c : Std.U32) :
+  count_u32_loop iter c =
+    Aeneas.Deep.Expr.denote (count_u32_loop.deep)
+      (iter ::ₑ c ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::count_u32]:
+    Source: 'tests/src/deep-models.rs', lines 166:0-172:1
+    Visibility: public -/
+def count_u32.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) :=
+  (.call (.crate FunName.count_u32_loop) [] [] [(.adt (.builtin .range) [(.scalar (.u .U32))] []), (.scalar (.u .U32))] (.result (.scalar (.u .U32))) rfl rfl
+    (.cons (.ctor (.builtin .range) 0 [(.scalar (.u .U32))] [] [(.scalar (.u .U32)), (.scalar (.u .U32))] rfl
+             (.cons (.uscalarLit .U32 0 (by decide)) (.cons (.var .zero) .nil)))
+      (.cons (.uscalarLit .U32 0 (by decide)) .nil)))
+
+theorem count_u32.deep_eq (n : Std.U32) :
+  count_u32 n =
+    Aeneas.Deep.Expr.denote (count_u32.deep) (n ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::cmp_i16]:
+    Source: 'tests/src/deep-models.rs', lines 175:0-177:1
+    Visibility: public -/
+def cmp_i16.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.i .I16)), (.scalar (.i .I16))]
+    (.result (.adt (.builtin .ordering) [] [])) :=
+  (.ok
+    (.call (.prim (.cmp .I16)) [] [] [(.scalar (.i .I16)), (.scalar (.i .I16))] (.adt (.builtin .ordering) [] []) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))))
+
+theorem cmp_i16.deep_eq (a : Std.I16) (b : Std.I16) :
+  cmp_i16 a b =
+    Aeneas.Deep.Expr.denote (cmp_i16.deep)
+      (a ::ₑ b ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::min_usize]:
+    Source: 'tests/src/deep-models.rs', lines 180:0-182:1
+    Visibility: public -/
+def min_usize.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .Usize)), (.scalar (.u .Usize))]
+    (.result (.scalar (.u .Usize))) :=
+  (.ok
+    (.ite (.lt (.var (.succ .zero)) (.var .zero)) (.var (.succ .zero))
+      (.var .zero)))
+
+theorem min_usize.deep_eq (a : Std.Usize) (b : Std.Usize) :
+  min_usize a b =
+    Aeneas.Deep.Expr.denote (min_usize.deep)
+      (a ::ₑ b ::ₑ Aeneas.Deep.Env.nil)
   := by deep_rfl
 
 /-! ### The instances of the functions with trait clauses -/
@@ -1109,7 +1277,7 @@ def select_at_loop.body__u32__U32_Insts_Deep_modelsPick.deep :
     (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))))
   :=
   (.bind
-    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+    (.call (.prim (.rangeNext .Usize)) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
       (.cons (.var (.succ (.succ .zero))) .nil)) (.tuple (.cons .var
     (.cons .var .nil)))
   (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl

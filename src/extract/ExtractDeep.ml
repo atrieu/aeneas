@@ -219,7 +219,7 @@ let prim_table : (string * string) list =
     ("alloc.vec.Vec.new", ".vecNew");
     ("alloc.vec.Vec.index", ".vecIndex");
     ("alloc.vec.Vec.index_mut", ".vecIndexMut");
-    ("core.iter.range.IteratorRange.next", ".rangeNextUsize");
+    ("core.iter.range.IteratorRange.next", "(.rangeNext .Usize)");
     ("core.iter.traits.iterator.Iterator.rev.trait_default", ".rangeRevUsize");
     ( "core.iter.adapters.rev.Rev.Insts.CoreIterTraitsIteratorIterator.next",
       ".revRangeNextUsize" );
@@ -232,7 +232,11 @@ let prim_table : (string * string) list =
     ( "SharedArray.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter",
       ".arrayIntoIter" );
     ("core.slice.iter.IteratorSliceIter.next", ".sliceIterNext");
-    ("core.cmp.impls.OrdI8.cmp", ".cmpI8");
+    ("core.cmp.impls.OrdIsize.cmp", "(.cmp .Isize)");
+    ("core.cmp.impls.OrdI8.cmp", "(.cmp .I8)");
+    ("core.cmp.impls.OrdI16.cmp", "(.cmp .I16)");
+    ("core.cmp.impls.OrdI32.cmp", "(.cmp .I32)");
+    ("core.cmp.impls.OrdI64.cmp", "(.cmp .I64)");
   ]
 
 (** A primitive modelled at fixed trait instances ([Vec::index] at a [usize]
@@ -408,6 +412,36 @@ let trait_ref_impl (span : Meta.span) (ctx : extraction_ctx) (tr : trait_ref) :
       try Some (ctx_get_trait_impl span id ctx, generics)
       with Errors.CFailure _ -> None)
   | _ -> None
+
+(** [Range<T>::next] at the [Step] instance of an unsigned type [T]
+    ([core.iter.range.IteratorRange.next core.iter.range.StepU32]): the
+    descriptor of [T] ([UScalarTy]) *)
+let range_next_ty (span : Meta.span) (ctx : extraction_ctx) (fid : FunDeclId.id)
+    (generics : generic_args) : string option =
+  match generics.trait_refs with
+  | [ tr ] when is_builtin_fun ctx fid "core.iter.range.IteratorRange.next"
+    -> (
+      match trait_ref_impl span ctx tr with
+      | Some (impl, _) -> (
+          let prefix = "core.iter.range.Step" in
+          let n = String.length prefix in
+          if String.length impl > n && String.sub impl 0 n = prefix then
+            match String.sub impl n (String.length impl - n) with
+            | ("Usize" | "U8" | "U16" | "U32" | "U64" | "U128") as ty -> Some ty
+            | _ -> None
+          else None)
+      | None -> None)
+  | _ -> None
+
+(** [Ord::min] on a scalar type ([core.cmp.impls.OrdUsize.min], pure) *)
+let is_scalar_min (ctx : extraction_ctx) (fid : FunDeclId.id) : bool =
+  match FunDeclId.Map.find_opt fid ctx.trans_funs with
+  | Some { f = { builtin_info = Some bi; _ }; _ } -> (
+      match String.split_on_char '.' bi.extract_name with
+      | [ "core"; "cmp"; "impls"; impl; "min" ] ->
+          String.length impl > 3 && String.sub impl 0 3 = "Ord"
+      | _ -> false)
+  | _ -> false
 
 (** The ranges at which the library describes the indexing of a slice *)
 type range_index = RangeUsize | RangeFull
@@ -2738,6 +2772,33 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
               F.pp_close_box fmt ()
           | _ -> eta_leaf q)
       | _ -> eta_leaf q)
+  | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); generics },
+      [ r ] )
+    when Option.is_some (range_next_ty span ctx fid generics) ->
+      (* [Range<T>::next] at an unsigned type: the primitive at the type *)
+      extract_deep_call span ctx tenv fresh env fmt
+        ("(.prim (.rangeNext ." ^ Option.get (range_next_ty span ctx fid generics) ^ "))")
+        [] [] [ r.ty ] e.ty [ r ]
+  | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); _ },
+      [
+        ({ e = FVar _ | Const _; ty = TLiteral (TInt _ | TUInt _) } as x);
+        ({ e = FVar _ | Const _; _ } as y);
+      ] )
+    when is_scalar_min ctx fid ->
+      (* [x.min(y)] on a scalar type: its Lean model, [if y < x then y else x] *)
+      F.pp_open_hovbox fmt ctx.indent_incr;
+      F.pp_print_string fmt "(.ite (.lt";
+      F.pp_print_space fmt ();
+      extract_deep_texpr span ctx tenv fresh env fmt ~expected:x.ty y;
+      F.pp_print_space fmt ();
+      extract_deep_texpr span ctx tenv fresh env fmt ~expected:x.ty x;
+      F.pp_print_string fmt ")";
+      F.pp_print_space fmt ();
+      extract_deep_texpr span ctx tenv fresh env fmt ~expected:x.ty y;
+      F.pp_print_space fmt ();
+      extract_deep_texpr span ctx tenv fresh env fmt ~expected:x.ty x;
+      F.pp_print_string fmt ")";
+      F.pp_close_box fmt ()
   | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); generics },
       [ c; r ] )
     when Option.is_some (range_index span ctx fid generics) -> (
