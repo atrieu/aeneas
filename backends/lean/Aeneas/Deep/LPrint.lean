@@ -41,6 +41,47 @@ section
 variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
   [DecidableEq N]
 
+/-- The graph of the program, for the measure of its closure (`Closure.lean`): every instance
+reached from the closed functions, through the functions which are not compiled too (their
+references are read off the deep terms). An instance which is not in the program is compiled
+here as the worklist of `compileCrate` compiles it, for its causes: every blocker of a body
+which does not compile to the IR, the message of the compiler to L otherwise. -/
+partial def closureNodes (fns : List (AnyDeep N F G)) (o : CompileL.Outcome N) :
+    Array Closure.Node := Id.run do
+  let inProg : Std.HashMap String Unit := o.prog.foldl (fun m (n, _) => m.insert n ()) {}
+  let closed := fns.filter fun f => f.nTypes == 0 && f.nConsts == 0
+  let mut work : List (CPrint.Instance N) := closed.map fun f => ⟨f.name, [], []⟩
+  let mut seen : Std.HashMap String Unit := {}
+  let mut nodes : Array Closure.Node := #[]
+  repeat
+    match work with
+    | [] => break
+    | inst :: rest =>
+      work := rest
+      let name := CPrint.funName inst.base inst.targs inst.cargs
+      if seen.contains name then continue
+      seen := seen.insert name ()
+      let some f := fns.find? (·.name == inst.base) | continue
+      if inst.targs.length != f.nTypes || inst.cargs.length != f.nConsts then
+        nodes := nodes.push { name, refusal := "not compiled",
+                              causes := ["wrong number of arguments"],
+                              emitted := inProg.contains name }
+        continue
+      let callees := CPrint.refInstances f.e inst.targs inst.cargs
+      let (refusal, causes) : String × List String :=
+        if inProg.contains name then ("", []) else
+        match Compile.compile f.e with
+        | .error _ => ("not compiled", ((Compile.blockers f.e).map (·.cause)).eraseDups)
+        | .ok s =>
+          match CompileL.compileFn (fun _ => {}) name (subst inst.targs inst.cargs)
+              (substCArg inst.cargs) s with
+          | .error m => ("not compiled to L", [m])
+          | .ok _ => ("", [])
+      nodes := nodes.push { name, refusal, causes, emitted := inProg.contains name,
+                            callees := callees.map fun i => CPrint.funName i.base i.targs i.cargs }
+      work := work ++ callees
+  pure nodes
+
 /-- Compile the crate and print it; the report lists the functions not compiled and the
 recursive instances (outside the correctness theorem of phase L), the parameters each instance
 consumes (its summary, phase L.5d G4), and the stores the
@@ -58,7 +99,7 @@ def program (fns : List (AnyDeep N F G)) : Report :=
   let stores := stores.map (s!"# stores: " ++ ·)
   let text := serProg o.prog ++ "\n" ++ "\n".intercalate (failures ++ consumed ++ notes.map (s!"# " ++ ·) ++ stores) ++ "\n"
   { text, printed := o.prog.length - 3, total := o.prog.length - 3 + o.failures.length,
-    failures := failures.toArray, notes := notes.toArray }
+    failures := failures.toArray, notes := notes.toArray, nodes := closureNodes fns o }
 
 end
 

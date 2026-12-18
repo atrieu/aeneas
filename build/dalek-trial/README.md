@@ -28,12 +28,17 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   ownership discipline, the calls of an expression as statements), `c/dalek-M5.c` the one
   with the structures which hold a view (phase M.5: the 28 instances of
   `VartimePrecomputedStraus`), kept to compare later runs with.
-- `closure.py [c/dalek.c] [--top N]`: the link closure of the printed C, read off the file
-  (the definitions, the refusal comments, the calls by name): the instances whose whole call
-  tree is printed, and per cause of refusal (grouped by the stages of "Dalek coverage: the
-  plan" in `PLAN-compiler.md`) the printed functions it keeps open; for the four
-  configurations and for `64bit-tables` alone (selected by name). On run M5e: 617 closed of
-  1,633, and 227 of 643. A stand-in for a count by the drivers.
+- `ClosureDalek.lean` (`#deep_closure`): the closure of the two outputs, from the graphs the
+  generators write next to them (`c/dalek.c.closure`, `l/dalek.l.closure`): the instances
+  whose whole call tree is in the output, the entry points which are closed and what keeps
+  the others open, the causes gathered by the stages of "Dalek coverage: the plan"
+  (`PLAN-compiler.md`). Three measures for each output: the four configurations, the
+  configuration `64bit-tables`, and `64bit-tables` from its entry points (the roots, in the
+  file). A seventh for the deep terms which compile to the IR, by the same stages, from the
+  graph of the report (`terms.closure`, written by `DeepReportDalek.lean`, which also
+  compares the compiler with the list of the blockers on every term: `#deep_report check`).
+  It reads the graphs and compiles nothing: `lake env lean ../../../ClosureDalek.lean` from
+  the Lean project of the clone; `pipeline.sh` runs it last (`closure-TAG.log`).
 - `MemOwnDalek.lean` (`#mem_own`): the proved ownership discipline of the memory semantics
   (`Mem.ownFn`, which the C printer runs since phase M.4) against the former one of the
   printer (`Own.check`, phase M.0) on the generic bodies, with the summaries of the functions
@@ -47,3 +52,14 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   `x86_64-no-tables`, `i686-tables`, `i686-no-tables`; the main repository names them
   `64bit-tables`, `64bit-notables`, `32bit-tables`, `32bit-notables`, which changes the names
   of the items.
+
+## The closure, run by run
+
+The instances which are closed (their whole call tree is in the output) of those reachable,
+and the deep terms which compile to the IR (`closure-TAG.log`, by `ClosureDalek.lean`; the
+tables by stage and by entry point are in the log, and in `PLAN-compiler.md` for the runs
+which end a stage).
+
+| run | C: all | C: `64bit-tables` | C: entry points | L: all | L: `64bit-tables` | L: entry points | terms |
+|---|---|---|---|---|---|---|---|
+| S0 (2026-12-17, the measure) | 617 / 1,640 | 227 / 649 | 102 / 222 | 630 / 1,640 | 231 / 649 | 102 / 222 | 1,451 / 1,946 |

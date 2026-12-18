@@ -467,7 +467,7 @@ functions of the crate (`list_nth_mut`-style functions and the `IndexMut` impls 
 crate) are outside the fragment.
 
 `#deep_report` (`Report.lean`) runs the compiler on every deep term of the environment and
-lists the unsupported ones by reason:
+lists the unsupported ones with their causes:
 
 ```lean
 import Aeneas.Deep.Report
@@ -476,6 +476,22 @@ set_option maxRecDepth 1000000 in
 set_option maxHeartbeats 0 in
 #deep_report
 ```
+
+The compiler stops at the first node it does not compile; the report lists them all.
+`Compile.blockers` (`Blockers.lean`) follows the compiler node by node, in its order, and
+goes on where the compiler throws; it also follows the discipline of the closures
+(`Stmt.borrowsOk`) on the deep term, which the compiler only checks on a body it compiled.
+The report gives, for each cause (`leaf fn core::array::from_fn`, `closureVar`, …), the terms
+where the compiler meets it first, those where it occurs and those where it is the only one;
+then the *unlock sets*: the sets of causes, with the number of terms which have exactly
+those; then the terms, each with its causes (separated by ` | `, the one the compiler
+reports first). `Compile.blockers` is not verified (it is no
+part of the compiler); its specification is that a term compiles exactly when it has no
+blocker, and that the cause the compiler reports is the first one which is not
+`closureVar`: `#deep_report check` compares the two on every term, and fails on a
+disagreement. `#deep_report closure := "file"` also writes the terms with their causes as a
+graph, for `#deep_closure` to count them by groups of causes ("The closure of an output",
+below).
 
 ### The unchecked semantics
 
@@ -509,7 +525,8 @@ set_option maxHeartbeats 0 in
   entries := [("list_nth", [.scalar (.u .U32)], [])]
 ```
 
-`externals` gives the C definitions of the opaque types of the closed world (external
+(The value of an option is a term of the highest precedence: a list, a name, or a term in
+parentheses.) `externals` gives the C definitions of the opaque types of the closed world (external
 types, by C name; an external type whose Lean model is a scalar type needs none, its
 descriptor is the scalar's, see "What is read from the Lean models"), `entries` asks for
 instances of generic functions which no closed
@@ -903,6 +920,62 @@ the compiler's theorems. When a definition consumes a parameter (a crate with ar
 into in place, as modinv), the summaries are a table by name, and a third check is evaluated
 (`l_pure`): the globals and the functions which are not in `Result` consume none, which their
 call sites need (`CalleeOKV.pure`); `l_correct_of` then depends on it.
+
+## The closure of an output
+
+The number of instances a back end prints says little of what its output is good for: an
+instance is usable when every instance it calls, transitively, is in the output too (the C
+links; the theorem of the crate assumes nothing of a missing callee). Such an instance is
+*closed*, and one function which is refused keeps open everything which calls it. The
+measure (`Closure.lean`, an analysis of the outputs, not verified):
+
+```lean
+#deep_c "mycrate.c" MyCrate closure := "mycrate.c.closure"
+#deep_l "mycrate.l" MyCrate closure := "mycrate.l.closure"
+
+#deep_closure "mycrate.c.closure"
+  roots := ["api_encrypt", "api_decrypt"]
+  skip := ["_32bit_"]
+  groups := [("1 iterators", ["core::iter::"]), ("2 the rest", [])]
+```
+
+`closure := "file"` writes the *graph* of the output: a line for each instance the back end
+reaches (its name; whether it is in the file; the refusal; every cause of the refusal; the
+instances its deep term refers to, functions and globals, `Compile.refs`). The causes of a
+body which does not compile to the IR are all its blockers (`Compile.blockers`), those of a
+body a back end refuses are its message. The references are read off the deep terms, so a
+refused function has its edges too, and the instances which only refused functions reach
+are checked like the others for the measure (they are not printed: the file is the same
+with or without the option). A deep term which is not evaluable (it refers to a
+noncomputable constant: the drivers leave it out) has its blockers and its references read
+by reduction; a callee with no deep term at all is a node with the cause `no body: name`.
+Both commands print the first line of the measure, over every instance.
+
+`#deep_closure "file"` reads a graph and measures it, without compiling anything:
+
+- `roots`: the instances to measure from (every instance when omitted); the report says for
+  each root how many instances it reaches, how many are missing, and what keeps it open;
+- `skip`: the instances whose name contains one of these texts are left out of the graph
+  (the other configurations of a crate translated for several targets at once);
+- `groups`: the causes gathered by group, in order (a label, and the texts which a cause of
+  the group contains; a cause is of the first group which has it, and a group without texts
+  takes the causes no other has): the stages of a plan. The report gives, for each group,
+  the missing instances it concerns, the instances of the output it keeps open, those it
+  alone keeps open, and the instances which are closed once the groups up to it are done.
+  Without `groups`, the same by cause;
+- then *the cut*: the missing instances, by the number of instances of the output which
+  depend on them (`top := n` sets the length of the open tables).
+
+The count is exact for what the graph holds. It is an upper bound for what it does not: a
+body which compiles once its blockers are gone may still be refused by a back end, and a call
+which is a leaf today (to a function outside the closed world) hides what it will call.
+
+The graph `#deep_report` writes (`closure := "file"`) has a node for each deep term and no
+edge: `#deep_closure` then counts, by cause or by group, the terms which compile to the IR
+(a term, not what it calls). It is the measure for the functions which have a deep term and
+no instance (generic functions with trait clauses which nothing in the crate instantiates).
+
+Tests: `Aeneas/Deep/Tests/Closure.lean`.
 
 ## Performance
 

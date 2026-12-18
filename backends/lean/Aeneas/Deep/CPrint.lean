@@ -4,6 +4,7 @@ public import Aeneas.Deep.IR
 public import Aeneas.Deep.Unchecked
 public import Aeneas.Deep.Own
 public import Aeneas.Deep.Compile
+public import Aeneas.Deep.Blockers
 public import Aeneas.Deep.MemOwn
 public import Aeneas.Deep.MemLife
 @[expose] public section
@@ -1029,6 +1030,11 @@ structure FnOut (N : Type) where
   /-- The instances of the functions of the crate called by the body -/
   instances : Array (Instance N) := #[]
   ok : Bool
+  /-- When the function is not printed: the stage which refuses it, and every cause (all the
+  blockers of a body which does not compile, `Compile.blockers`): for the measure of the
+  closure of the output (`Closure.lean`) -/
+  refusal : String := ""
+  causes : List String := []
 
 /-- The definition of the function `name` with the compiled body `s` -/
 def functionText {Γ : List (Ty N)} {τ : Ty N} (name : String) (s : Stmt N F G σ Γ τ) :
@@ -1067,22 +1073,29 @@ def printFunction [DecidableEq N] {Γ : List (Ty N)} {τ : Ty N} (summ : F → L
     (tenv : List (Ty N)) (cenv : List CArg) (externals : List (String × String)) (name : String)
     (e : Expr N F G σ Γ τ) : FnOut N :=
   match compile e with
-  | .error u => { name, text := s!"/* {name}: not compiled ({reprStr u}) */", ok := false }
+  | .error u =>
+    { name, text := s!"/* {name}: not compiled ({reprStr u}) */", ok := false,
+      refusal := "not compiled", causes := ((blockers e).map (·.cause)).eraseDups }
   | .ok s =>
     -- the instance: the type parameters which hold views
     letI : Mem.TVars N := tvarsOf (instBits tenv) tenv
     match Mem.ownFn summ s with
-    | .error v => { name, text := s!"/* {name}: not printed (ownership: {reprStr v}) */", ok := false }
+    | .error v =>
+      { name, text := s!"/* {name}: not printed (ownership: {reprStr v}) */", ok := false,
+        refusal := "not printed", causes := [s!"ownership: {reprStr v}"] }
     | .ok _ =>
     if !Mem.lifeFn summ s then
       { name, text := s!"/* {name}: not printed (lifetime: a view of a local outlives it) */",
-        ok := false }
+        ok := false, refusal := "not printed",
+        causes := ["lifetime: a view of a local outlives it"] }
     else
     match (functionText name s).run { tenv, cenv, externals } with
     | .ok ((text, proto), st) =>
       { name, text, proto, types := st.types, protos := st.protos, instances := st.instances,
         ok := true }
-    | .error msg => { name, text := s!"/* {name}: not printed ({msg}) */", ok := false }
+    | .error msg =>
+      { name, text := s!"/* {name}: not printed ({msg}) */", ok := false,
+        refusal := "not printed", causes := [msg] }
 
 /-- A deep term of the crate, packaged for `program`: its C base name, the numbers of its
 type and const-generic parameters (the term is given at some interpretation of them,
@@ -1095,6 +1108,24 @@ structure AnyDeep (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] w
   Γ : List (Ty N)
   τ : Ty N
   e : Expr N F G σ Γ τ
+
+/-- The instances of the functions and of the globals of the crate which a deep term refers
+to, at an instance of the term (`tenv`, `cenv`): the edges of the graph of the measure
+(`Closure.lean`), read off the deep term, so that a body which is refused has its edges too.
+For a body which is printed, they are the instances the printer records. -/
+def refInstances {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ τ) (tenv : List (Ty N))
+    (cenv : List CArg) : List (Instance N) := Id.run do
+  let mut out : List (Instance N) := []
+  let mut seen : List String := []
+  for r in refs e do
+    let inst : Instance N := match r with
+      | .fn f ts cs => ⟨ctorName f, ts.map (subst tenv cenv), cs.map (substCArg cenv)⟩
+      | .global g ts cs => ⟨ctorName g, ts.map (subst tenv cenv), cs.map (substCArg cenv)⟩
+    let key := funName inst.base inst.targs inst.cargs
+    unless seen.contains key do
+      seen := key :: seen
+      out := out ++ [inst]
+  pure out
 
 /-- The summary of a function at an instance in a table (by C base name, and which of its type
 parameters hold views): nothing is known of a function which is not there -/
@@ -1206,6 +1237,10 @@ structure Report where
   lifeRefused : Nat := 0
   /-- Summary lines for the log -/
   notes : Array String := #[]
+  /-- The graph of the output, for the measure of its closure (`Closure.lean`): every
+  instance reached, in the output or not, with the causes of its refusal and the instances
+  its deep term refers to -/
+  nodes : Array Closure.Node := #[]
 
 /-- Print the instances of the functions of the crate reachable from the closed ones and
 from `entries` (base name, arguments), with the external types `externals`, and
@@ -1220,6 +1255,12 @@ partial def program [DecidableEq N] (fns : List (AnyDeep N F G)) (externals : Li
   let mut failures : Array String := #[]
   let (table, stable) := memOracle fns
   let summ : F → List Bool → Mem.Summary := summaryOf table
+  -- the graph of the output (the measure of its closure), and the instances which only
+  -- refused functions refer to
+  let mut nodes : Array Closure.Node := #[]
+  let mut later : List (Instance N) := []
+  let mut differ : Nat := 0
+  let keyOf (i : Instance N) : String := funName i.base i.targs i.cargs
   repeat
     match work with
     | [] => break
@@ -1232,11 +1273,43 @@ partial def program [DecidableEq N] (fns : List (AnyDeep N F G)) (externals : Li
       let some f := fns.find? (·.name == inst.base) | continue
       if inst.targs.length != f.nTypes || inst.cargs.length != f.nConsts then
         failures := failures.push s!"/* {key}: wrong number of arguments for {f.name} */"
+        nodes := nodes.push { name := key, refusal := "not printed",
+                              causes := ["wrong number of arguments"] }
         continue
       let o := printFunction summ inst.targs inst.cargs externals key f.e
       outs := outs.push o
-      if o.ok then work := work ++ o.instances.toList
-      else failures := failures.push o.text
+      let callees := refInstances f.e inst.targs inst.cargs
+      nodes := nodes.push { name := key, refusal := o.refusal, causes := o.causes,
+                            callees := callees.map keyOf }
+      if o.ok then
+        work := work ++ o.instances.toList
+        -- the references of the deep term are the instances the printer recorded
+        unless (o.instances.toList.map keyOf).all (callees.map keyOf).contains &&
+            o.instances.size == callees.length do
+          differ := differ + 1
+      else
+        failures := failures.push o.text
+        later := later ++ callees
+  -- for the measure only: the instances which the refused functions refer to and the loop
+  -- above did not reach are checked as the others, and not printed
+  repeat
+    match later with
+    | [] => break
+    | inst :: rest =>
+      later := rest
+      let key := keyOf inst
+      if seen.contains key then continue
+      seen := key :: seen
+      let some f := fns.find? (·.name == inst.base) | continue
+      if inst.targs.length != f.nTypes || inst.cargs.length != f.nConsts then
+        nodes := nodes.push { name := key, refusal := "not printed",
+                              causes := ["wrong number of arguments"], emitted := false }
+        continue
+      let o := printFunction summ inst.targs inst.cargs externals key f.e
+      let callees := refInstances f.e inst.targs inst.cargs
+      nodes := nodes.push { name := key, refusal := o.refusal, causes := o.causes,
+                            callees := callees.map keyOf, emitted := false }
+      later := later ++ callees
   -- the translation unit
   let mut types : Array (String × String) := #[]
   let mut protos : Array (String × String) := #[]
@@ -1254,10 +1327,12 @@ partial def program [DecidableEq N] (fns : List (AnyDeep N F G)) (externals : Li
   text := text ++ "\n/* Functions */\n" ++ "\n".intercalate (outs.map (·.text)).toList
   let ownRefused := (failures.filter fun f => (f.splitOn "(ownership:").length > 1).size
   let lifeRefused := (failures.filter fun f => (f.splitOn "(lifetime:").length > 1).size
-  let notes := if stable then #[] else
-    #["the summaries of the functions reached no fixpoint: nothing is assumed of the callees"]
+  let notes := (if stable then #[] else
+    #["the summaries of the functions reached no fixpoint: nothing is assumed of the callees"]) ++
+    (if differ == 0 then #[] else
+    #[s!"the measure: the references of {differ} deep terms are not the instances their printed bodies call"])
   pure { text, printed := (outs.filter (·.ok)).size, total := outs.size, failures, ownRefused,
-         lifeRefused, notes }
+         lifeRefused, notes, nodes }
 
 end
 

@@ -1,7 +1,8 @@
 #!/bin/bash
 # The dalek pipeline on the main repository (./curve25519-dalek): build its deep terms (with the
 # models of `subtle`, SubtleModels.lean), the
-# coverage report, the C (compiled by cc) and the L program. Usage: pipeline.sh TAG [--translate]
+# coverage report, the C (compiled by cc) and the L program, the closure of the two outputs.
+# Usage: pipeline.sh TAG [--translate]
 # (logs in *-TAG.log; --translate regenerates the Lean first with translate.sh).
 tag=${1:?usage: pipeline.sh TAG [--translate]}
 trial=/Users/alix/Documents/work/synthesis/aeneas/build/dalek-trial
@@ -24,4 +25,7 @@ cc -std=c11 -Wall -Wno-parentheses-equality -Wno-unused-but-set-variable -Wno-un
 wc -l "$trial/cc-$tag.log" "$trial/c/dalek.c"
 lake env lean "$trial/GenDalekL.lean" > "$trial/deepl-$tag.log" 2>&1; echo "DEEPL EXIT: $?"
 head -1 "$trial/deepl-$tag.log"; grep -c "^fn " "$trial/l/dalek.l"
+# the closure of the two outputs (from the graphs the generators wrote), by the stages of the plan
+lake env lean "$trial/ClosureDalek.lean" > "$trial/closure-$tag.log" 2>&1; echo "CLOSURE EXIT: $?"
+grep "closure:" "$trial/closure-$tag.log"
 echo "ALL DONE"

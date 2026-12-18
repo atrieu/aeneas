@@ -4136,3 +4136,148 @@ after stage 1.
 **To decide.** The reference configuration and the roots (stage 0). Whether the generic API
 is in the measure (stage 10). Whether a replacement term (stage 9) is acceptable where a
 general mechanism would cost a phase.
+
+### Dalek coverage, stage 0: the measure (2026-12-17)
+
+The measure of the plan above is now computed by the drivers, and the upper bounds of its
+table are counts. No verified code is touched: the compiler, the two back ends and their
+proofs are as they were, and the outputs on dalek are the same files, byte for byte.
+
+**Every blocker of a term** (`Blockers.lean`). `Compile.compile` stops at the first node it
+does not compile. `Compile.blockers` follows it node by node, in its order, and goes on
+where it throws: one function over the deep terms with the position (a statement or a pure
+expression) as an argument, since the compiler treats `if`, calls and globals differently
+in the two. It follows the discipline of the closures as well (`Stmt.borrowsOk`, with the
+same marks), which the compiler only runs on a body it compiled: `closureVar` is listed
+next to the leaves (on dalek it is the first cause of 11 terms and occurs in 50). It is no
+part of the compiler and is not proved; its specification (a term compiles exactly when it
+has no blocker; the cause the compiler reports is the first one which is not `closureVar`)
+is checked by `#deep_report check` on every term of the environment: the two agree on the
+2,061 terms of the trial. `Compile.refs` lists the functions and the globals of the crate a
+term refers to, with their arguments: the edges of the call graph, for a body which does
+not compile too.
+
+**`#deep_report`** lists, for each term, every cause; for each cause, the terms where the
+compiler meets it first, where it occurs, where it is the only one; and the *unlock sets*
+(the sets of causes, with the terms which have exactly those). `closure := "file"` writes
+the terms as a graph without edges, which `#deep_closure` counts by group like an output.
+
+**The graph of an output.** `#deep_c` and `#deep_l` take `closure := "file"` and write a
+line for each instance they reach: whether it is in the file, the refusal, every cause (the
+blockers of a body which does not compile; the message of the back end otherwise), and the
+instances its deep term refers to. The worklists of the back ends only follow the bodies
+they print; for the measure the instances which only refused functions reach are checked
+too, and not printed (dalek has none: every instance is reached from a closed function).
+The references of a printed body are checked against the instances the printer records
+(they agree on every body). The terms which are not evaluable have their blockers and
+references read by reduction, and are named in the log; a callee with no deep term is a
+node `no body: name`.
+
+**`#deep_closure "file"`** (`Closure.lean`) measures a graph, without compiling anything:
+the instances reachable from `roots`, in the output, closed; for each root, what it reaches
+and what keeps it open; by cause, or by `groups` (the stages: a label and the texts a cause
+of the stage contains, a group without texts taking the residue), the missing instances,
+the instances of the output kept open, those which the group alone keeps open, and the
+instances closed once the groups up to it are done; then the cut. `skip` leaves out the
+instances of the other configurations, by name: the configuration is a parameter of the
+compilers with stage 1. Tests: `Tests/Closure.lean` (a term with three blockers of which
+the compiler reports the first; a graph by hand, its measure by roots and by groups, its
+file read back).
+
+**The trial.** `GenDalek.lean` and `GenDalekL.lean` write the graphs next to the outputs,
+`DeepReportDalek.lean` the one of the terms; `ClosureDalek.lean` holds the stages of the
+plan (the texts of their causes), the names which select `64bit-tables` and 19 entry points
+of that configuration (X25519, the scalars, the points of the Edwards curve, the
+verification of Ed25519, Ristretto), and measures each output three times, and the terms;
+`pipeline.sh` runs it last (`closure-TAG.log`), in seconds: to cut the measure another way
+is to edit that file and run it again, with nothing to compile. `closure.py`, the stand-in,
+is gone. The report runs with `check` (three minutes; the pipeline takes twelve).
+
+**The figures** (run S0), closed instances of those reachable:
+
+| | C | L |
+|---|---|---|
+| the four configurations | 617 of 1,640 (37%) | 630 of 1,640 (38%) |
+| `64bit-tables` | 227 of 649 (34%) | 231 of 649 (35%) |
+| `64bit-tables`, from the 19 entry points | 102 of 222 (45%) | 102 of 222 (45%) |
+
+1,640: the 1,616 instances, the 17 terms without parameters which are not evaluable (13
+dispatchers, three constant tables, a loop body), and 7 functions without a body
+(`Option::filter` at a closure, `zeroize` on `bool` and on an `IterMut`).
+
+By stage, the C of `64bit-tables` (of 649), with the upper bound the plan gave (of 643):
+
+| stage | missing | kept open | alone | closed after | the plan said |
+|---|---|---|---|---|---|
+| today | | | | 227 | 227 |
+| 1 the target | 14 | 58 | 1 | 229 | 266 |
+| 2 `from_fn` | 2 | 222 | 98 | 329 | 366 |
+| 3 scalars, ranges | 23 | 109 | 1 | 335 | 391 |
+| 4 instances | 30 | 90 | 0 | 365 | 480 |
+| 5 schemas | 20 | 18 | 6 | 401 | 504 |
+| 6 back functions | 23 | 151 | 7 | 468 | 542 |
+| 7 arrays, vectors | 27 | 33 | 3 | 490 | 562 |
+| 8 residue | 27 | 36 | 4 | 525 | 595 |
+| 9 `IterMut` | 4 | 99 | 0 | 649 | 643 |
+
+(*missing*: the instances with a cause of the stage; *kept open*: the instances of the
+output which reach one; *alone*: those which nothing else keeps open.) For the four
+configurations: 617, 619, 789, 864, 932, 998, 1,131, 1,174, 1,265, 1,640. The L program
+follows the C within a few instances at every stage (231, 233, 334, 341, 375, 408, 476,
+501, 525, 649): what separates the two back ends is in the residue.
+
+From the entry points (what each reaches, what is missing there, the stages it needs):
+
+| entry point | reaches | missing | needs |
+|---|---|---|---|
+| `EdwardsPoint::compress` | 21 | 0 | closed |
+| `EdwardsPoint + EdwardsPoint` | 16 | 1 | 2 |
+| `CompressedEdwardsY::decompress` | 41 | 2 | 2 |
+| `RistrettoPoint::compress` | 36 | 2 | 2 |
+| `CompressedRistretto::decompress`, `from_uniform_bytes` | 44, 51 | 3 | 2, 7 |
+| `MontgomeryPoint::mul_clamped` (X25519) | 43 | 3 | 1, 2, 5 |
+| the scalars (`from_bytes_mod_order`, `_wide`, `from_canonical_bytes`, `+`, `-`, `*`, `invert`) | 22 to 41 | 5 to 7 | 1, 3, 6 |
+| `EdwardsPoint * Scalar`, `RistrettoPoint * Scalar` | 44, 46 | 6 | 2, 4, 6, 9 |
+| `mul_base`, `mul_base_clamped`, `vartime_double_scalar_mul_basepoint` | 51 to 64 | 11 to 13 | all but 5 |
+
+**What the measure corrects in the plan.**
+- *The causes pile up.* The upper bounds counted a function as freed by the stage of its
+  first blocker. With every blocker, the middle of the table is lower: stage 4 alone closes
+  30 instances, not 89, since a multiplication of a point by a scalar also needs the back
+  functions (6) and `square2` (9); stage 1 alone closes 2, since the dispatchers stand in
+  front of the arithmetic of scalars, which needs 3 and 6.
+- *`square2` weighs more*: the last 124 instances of the target close with it, not 48.
+  Every doubling goes through it, so it belongs with the multiplications (the third
+  milestone), not after the residue.
+- *The milestones hold, and there is one before them.* The operations of the group without
+  a multiplication (the addition of points, `decompress`, the compression of Ristretto)
+  need stage 2 alone; `compress` is closed today. X25519 needs 1, 2 and the model of
+  `zeroize` on `bool` (in 5), as said. The scalars need 1, 3 and 6.
+- *Causes the first blocker hid*, now in the stages: `copy_from_slice` (15 instances) and
+  the ranges which index an array or a slice (`RangeTo`, `RangeFull`, `RangeFrom`: 13) in
+  stage 7; `Iterator::rev` (4) and `from_le_bytes`, `wrapping_add` in stage 3.
+- *The residue, itemised* (27 instances of the target): the 15 refusals of the ownership
+  discipline; 4 constant tables; 4 escape hatches (`shallow`: `as_radix_2w`,
+  `to_radix_2w_size_hint`, `decompress_rfc8032`, the basepoint table); the `Result` of Rust
+  as a value, `?` on `Option`; and `read_le_u64_into`, on which 29 instances of the target
+  depend: the message of its `assert` (`fmt`), a refusal of the discipline in its loop, a
+  slice converted to an array in the body.
+
+**The order this suggests** (to confirm): stage 2 first, since alone it closes 100 instances
+of the target and three of the entry points; then 1 with the model of `zeroize` on `bool`
+(X25519); then 3 and 6 (the scalars); then 9 with 4, after its spike (the multiplications of
+a point by a scalar), and 7 and 8 for those by the base point; 5 and 10 as planned.
+
+**The terms.** 1,451 of the 1,946 deep terms of the crate compile to the IR. With the causes
+of the stages gone, in order: 1,465, 1,471, 1,500, 1,694, 1,720, 1,734, 1,779, 1,799, 1,812,
+and the last 134 with the methods of the trait clauses (stage 10). Stage 4 counts 249 terms
+there: 82 call the lookup tables, and 167 are the functions of the generic API calling one
+another and their loops: its mechanism is what they wait for, and they have no instance
+before stage 10. The
+first blocker hid, in these terms, `Option::map` (24), `Vec::with_capacity` and `collect`
+into a vector (12 each), which go with the schemas and the vectors.
+
+**Left for the measure.** What it cannot see: a body which compiles once its blockers are
+gone may still be refused by a back end (the 15 ownership refusals of the target are of
+bodies which compile), and a call which is a leaf hides what it will call (the 30 instances
+of stage 4 call functions whose instances exist only after it).

@@ -3,8 +3,10 @@ public import Lean
 public import Aeneas.Deep.Report
 public import Aeneas.Deep.CPrint
 public import Aeneas.Deep.LPrint
+public import Aeneas.Deep.Closure
 public meta import Aeneas.Deep.CPrint
 public meta import Aeneas.Deep.LPrint
+public meta import Aeneas.Deep.Closure
 public section
 
 /-! # The driver of the C printer
@@ -15,7 +17,11 @@ generated enumerations; all the crates of the environment when omitted) with
 with the trusted printer (`Aeneas.Deep.CPrint.program`) and writes the translation unit
 to `file.c`. Options: `externals := [(name, definition), …]` gives the C definitions of
 the opaque types (by C name), `entries := [(name, targs, cargs), …]` asks for instances
-of generic functions.
+of generic functions. `closure := "file"` writes the graph of the output (every instance
+reached, in the output or not, with the causes of its refusal and the instances it refers to)
+to a file, which `#deep_closure "file"` measures (`Closure.lean`): the instances which are
+closed (their whole call tree is in the output) from a set of roots, and what keeps the
+others open. `#deep_l` has the same option.
 
 The deep terms are packaged as `AnyDeep` values: a generic term is instantiated with `Nat`
 for its type parameters and `0` for its const generics (the printer only reads the
@@ -224,12 +230,57 @@ meta def packageDeepTerms (terms : Array (Name × String)) : TermElabM Packaged 
   let decEqN ← synthInstance (← mkAppM ``DecidableEq #[N])
   pure { N, F, G, instN, dF, dG, reprN, reprF, reprG, decEqN, fns, skipped, nc }
 
-syntax (name := deepC) "#deep_c" str (ident)? (&" externals" " := " term)?
-  (&" entries" " := " term)? : command
+/-- The node, in the graph of an output (`Closure.lean`), of a deep term without parameters
+which is not evaluable (the drivers leave it out): its blockers and its references, by
+reduction. The second component: its references at type arguments, which are not followed. -/
+meta def ncNode (n : Name) (cname : String) : TermElabM (Option (Closure.Node × Nat)) := do
+  let some (e, _, nT, nC) ← instantiateDeep n | return none
+  unless nT == 0 && nC == 0 do return none
+  let causes ← blockerReasons e
+  let rs ← reduceList (← mkAppM ``Compile.refs #[e])
+  let mut callees : Array String := #[]
+  let mut generic := 0
+  for r in rs do
+    let r ← whnfD r
+    let args := r.getAppArgs
+    unless args.size == 6 do throwError "unexpected reference {← ppExpr r}"
+    let some c := (← whnfD args[3]!).constName? | throwError "unexpected reference {← ppExpr r}"
+    unless (← whnfD args[4]!).isAppOf ``List.nil && (← whnfD args[5]!).isAppOf ``List.nil do
+      generic := generic + 1
+      continue
+    let name := String.join (c.getString!.toList.map fun ch => if ch == '\'' then "_q" else ch.toString)
+    unless callees.contains name do callees := callees.push name
+  pure (some ({ name := cname, refusal := "not evaluable",
+                causes := if causes.isEmpty then ["not evaluable"] else causes.toList,
+                callees := callees.toList, emitted := false }, generic))
+
+/-- The graph of an output with the terms which are not evaluable, written to `file` if
+given; the line of its closure for the log -/
+meta def closureOf (nodes : Array Closure.Node) (terms : Array (Name × String))
+    (nc : Array String) (file : Option String) : CommandElabM String := do
+  let mut nodes := nodes
+  let mut generic := 0
+  for (n, cname) in terms do
+    unless nc.contains cname do continue
+    -- a term whose blockers or references do not reduce is a node with no cause but that
+    let r ← try liftTermElabM (ncNode n cname) catch _ =>
+      pure (some ({ name := cname, refusal := "not evaluable", causes := ["not evaluable"],
+                    emitted := false }, 0))
+    if let some (node, k) := r then
+      nodes := nodes.push node
+      generic := generic + k
+  if let some f := file then IO.FS.writeFile f (Closure.serialize nodes)
+  let note := if generic == 0 then "" else
+    s!" ({generic} references at type arguments, in terms which are not evaluable, are not followed)"
+  pure s!"\n{(Closure.analyse {} nodes).headline}{note}"
+
+syntax (name := deepC) "#deep_c" str (ident)? (&" externals" " := " term:max)?
+  (&" entries" " := " term:max)? (&" closure" " := " str)? : command
 
 /-- Compile and print the deep terms of a crate to a C file -/
 elab_rules : command
-  | `(#deep_c $path:str $[$crate:ident]? $[externals := $ext:term]? $[entries := $ent:term]?) => do
+  | `(#deep_c $path:str $[$crate:ident]? $[externals := $ext:term]? $[entries := $ent:term]?
+      $[closure := $clo:str]?) => do
     let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)))
     if terms.isEmpty then throwError "no deep term in the environment"
     let report ← liftTermElabM do
@@ -259,23 +310,24 @@ elab_rules : command
       pure (r, skipped, nc)
     let (report, skipped, nc) := report
     IO.FS.writeFile path.getString report.text
+    let closureMsg ← closureOf report.nodes terms nc (clo.map (·.getString))
     let skippedMsg := if skipped.isEmpty then "" else
       s!"\nskipped (parameters the driver cannot instantiate): {", ".intercalate skipped.toList}"
     let ncMsg := if nc.isEmpty then "" else
-      s!"\nnoncomputable deep terms (not evaluable): {nc.size}"
+      s!"\nnoncomputable deep terms (not evaluable): {nc.size}: {", ".intercalate nc.toList}"
     let ownMsg := if report.ownRefused == 0 then "" else
       s!"\nrefused by the ownership discipline: {report.ownRefused}"
     let lifeMsg := if report.lifeRefused == 0 then "" else
       s!"\nrefused by the check of the lifetime of the locals: {report.lifeRefused}"
     let notesMsg := if report.notes.isEmpty then "" else s!"\n{"\n".intercalate report.notes.toList}"
-    logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}{ownMsg}{lifeMsg}{notesMsg}\n{"\n".intercalate report.failures.toList}"
+    logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){closureMsg}{skippedMsg}{ncMsg}{ownMsg}{lifeMsg}{notesMsg}\n{"\n".intercalate report.failures.toList}"
 
-syntax (name := deepL) "#deep_l" str (ident)? : command
+syntax (name := deepL) "#deep_l" str (ident)? (&" closure" " := " str)? : command
 
 /-- Compile and print the closed deep terms of a crate as an L program file (the con-agua
 pilot, `Aeneas.Deep.LPrint`) -/
 elab_rules : command
-  | `(#deep_l $path:str $[$crate:ident]?) => do
+  | `(#deep_l $path:str $[$crate:ident]? $[closure := $clo:str]?) => do
     let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)))
     if terms.isEmpty then throwError "no deep term in the environment"
     let (report, skipped, nc) ← liftTermElabM do
@@ -285,12 +337,48 @@ elab_rules : command
       let r ← unsafe evalExpr' Report ``Aeneas.Deep.CPrint.Report app (safety := .unsafe)
       pure (r, pk.skipped, pk.nc)
     IO.FS.writeFile path.getString report.text
+    let closureMsg ← closureOf report.nodes terms nc (clo.map (·.getString))
     let skippedMsg := if skipped.isEmpty then "" else
       s!"\nskipped (parameters the driver cannot instantiate): {", ".intercalate skipped.toList}"
     let ncMsg := if nc.isEmpty then "" else
-      s!"\nnoncomputable deep terms (not evaluable): {nc.size}"
+      s!"\nnoncomputable deep terms (not evaluable): {nc.size}: {", ".intercalate nc.toList}"
     let notesMsg := if report.notes.isEmpty then "" else
       s!"\nstores in place (analysis of phase L.5):\n{"\n".intercalate report.notes.toList}"
-    logInfo m!"deep_l: {report.printed} / {report.total} closed functions printed to {path.getString} ({terms.size} deep terms){skippedMsg}{ncMsg}{notesMsg}\n{"\n".intercalate report.failures.toList}"
+    logInfo m!"deep_l: {report.printed} / {report.total} closed functions printed to {path.getString} ({terms.size} deep terms){closureMsg}{skippedMsg}{ncMsg}{notesMsg}\n{"\n".intercalate report.failures.toList}"
+
+syntax (name := deepClosure) "#deep_closure" str (&" roots" " := " term:max)?
+  (&" skip" " := " term:max)? (&" groups" " := " term:max)? (&" top" " := " num)? : command
+
+/-- Measure the closure of an output from its graph (the file `#deep_c` and `#deep_l` write
+with `closure := "file"`): `roots` are the instances to measure from (all of them when
+omitted), `skip` leaves out the instances whose name contains one of the texts, `groups`
+gathers the causes (a label and the texts which a cause of the group contains, in order:
+the stages of a plan), `top` is the number of lines of the open tables (`Closure.analyse`). -/
+elab_rules : command
+  | `(#deep_closure $path:str $[roots := $roots:term]? $[skip := $skip:term]?
+      $[groups := $groups:term]? $[top := $top:num]?) => do
+    let strs := mkApp (Lean.mkConst ``List [Level.zero]) (Lean.mkConst ``String)
+    let evalStrs (t : Option (TSyntax `term)) : CommandElabM (List String) := do
+      let some t := t | pure []
+      liftTermElabM do
+        let v ← Term.elabTermEnsuringType t (some strs)
+        Term.synthesizeSyntheticMVarsNoPostponing
+        unsafe evalExpr (List String) strs (← instantiateMVars v)
+    let roots ← evalStrs roots
+    let skip ← evalStrs skip
+    let groups ← match groups with
+      | none => pure []
+      | some t => liftTermElabM do
+        let ty ← mkAppM ``List #[← mkAppM ``Prod #[Lean.mkConst ``String, strs]]
+        let v ← Term.elabTermEnsuringType t (some ty)
+        Term.synthesizeSyntheticMVarsNoPostponing
+        unsafe evalExpr (List (String × List String)) ty (← instantiateMVars v)
+    let nodes := Closure.parse (← IO.FS.readFile path.getString)
+    if nodes.isEmpty then throwError "no instance in {path.getString}"
+    let o : Closure.Options := { roots, skip, groups }
+    let o := match top with
+      | some k => { o with top := k.getNat }
+      | none => o
+    logInfo m!"{(Closure.analyse o nodes).text}"
 
 end Aeneas.Deep

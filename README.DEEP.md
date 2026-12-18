@@ -349,6 +349,19 @@ theorem.
   since phase M.5b, and the instances of the generic functions at a type which holds views
   since phase M.5c (dalek has none of either). The unproved check of phase M.0 let 1,391
   through.
+- **The measure: the closure of an output** (`Blockers.lean`, `Closure.lean`, `#deep_report`,
+  `#deep_closure`; not verified, an analysis). The counts above say little of what an output
+  is good for: an instance is usable when every instance it calls, transitively, is in the
+  output (it is *closed*). `#deep_report` lists every node of a term the compiler does not
+  compile, not the first (`Compile.blockers`, compared with the compiler on every term by
+  `#deep_report check`); `#deep_c` and `#deep_l` write the graph of their output
+  (`closure := "file"`: every instance, the causes of its refusal, the instances its deep
+  term refers to), and `#deep_closure` measures it from a set of roots, by cause or by
+  groups of causes. On dalek: 617 of the 1,640 instances of the C are closed (37%), 227 of
+  649 for the configuration `64bit-tables`, 102 of the 222 which 19 entry points of that
+  configuration reach; of these entry points `EdwardsPoint::compress` is closed, the
+  addition of points and `decompress` wait for one construct (`core::array::from_fn`), and
+  the multiplications for several (`PLAN-compiler.md`, "Dalek coverage").
 - **External code, from its Lean models** (`Model.lean`). An external type whose Lean model
   is a definition of a scalar type has the descriptor of that type (`subtle::Choice` is a
   `u8`); one whose Lean model is a structure or an enumeration with fields of parameter,
