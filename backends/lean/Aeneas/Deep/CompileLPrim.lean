@@ -1058,6 +1058,48 @@ theorem Rep_slice_iter (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (s : (T
       (⟨s, i⟩ : core.slice.iter.Iter (T.denote W.env)) (ws ++ [UInt64.ofNat i]) :=
   (Rep_iter_slice W m _ le T _).mpr ⟨hi, ws, h, rfl⟩
 
+theorem heq_slice_index_range {X X' : Type} (hX : X = X') (s : Slice X) (s' : Slice X') (h : HEq s s')
+    (r : core.ops.range.Range Usize) :
+    HEq (core.slice.index.SliceIndexRangeUsizeSlice.index r s)
+      (core.slice.index.SliceIndexRangeUsizeSlice.index r s') := by
+  subst hX; cases h; rfl
+
+/-- `&s[a..b]` in the model: the elements `a` to `b`, within the slice -/
+theorem slice_index_range_ok {α : Type} (s : Slice α) (r : core.ops.range.Range Usize) (v : Slice α)
+    (h : core.slice.index.SliceIndexRangeUsizeSlice.index r s = .ok v) :
+    r.start.val ≤ r.end.val ∧ r.end.val ≤ (Slice.val s).length ∧
+      Slice.val v = (Slice.val s).slice r.start.val r.end.val := by
+  unfold core.slice.index.SliceIndexRangeUsizeSlice.index at h
+  split at h
+  · rename_i hb
+    rw [Result.ok.injEq] at h
+    subst h
+    refine ⟨?_, ?_, by simp⟩ <;> scalar_tac
+  · exact absurd h fail_not_ok
+
+/-- A sub-slice, the elements `a` to `b` of a slice: from the word of the element `a` -/
+theorem Rep_subslice (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (s v : (Ty.slice T).denote W.env)
+    (a b : Nat) (hab : a ≤ b) (hb : b ≤ (Slice.val s).length) (hv : Slice.val v = (Slice.val s).slice a b)
+    (ws : List L.Word) (h : Rep W m (.slice le) (.slice T) s ws) :
+    ∃ off, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val s).length] ∧
+      off + (Slice.val s).length * le.size ≤ top m ∧
+      Rep W m (.slice le) (.slice T) v [UInt64.ofNat (off + a * le.size), UInt64.ofNat (b - a)] := by
+  rw [Rep_slice] at h
+  obtain ⟨off, rfl, htop, hel⟩ := h
+  have hvl : (Slice.val v).length = b - a := by rw [hv, List.slice_length]; omega
+  refine ⟨off, rfl, htop, ?_⟩
+  rw [Rep_slice]
+  refine ⟨off + a * le.size, by rw [hvl], ?_, fun i hi => ?_⟩
+  · have hk : a * le.size + (b - a) * le.size ≤ (Slice.val s).length * le.size := by
+      rw [← Nat.add_mul]; exact Nat.mul_le_mul_right _ (by omega)
+    rw [hvl]; omega
+  · have hi' : a + i < (Slice.val s).length := by rw [hvl] at hi; omega
+    have he := hel (a + i) hi'
+    rw [Nat.add_mul, ← Nat.add_assoc] at he
+    have hget : (Slice.val v)[i] = (Slice.val s)[a + i] := by
+      simp only [hv]; exact List.getElem_slice a b i _ ⟨hb, by rw [hvl] at hi; omega⟩
+    rw [hget]; exact he
+
 /-- A slice with the elements of an array: the offset of the array's block, and its length -/
 theorem Rep_array_as_slice (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
     (a : (Ty.array T K).denote W.env) (ws : List L.Word) (h : Rep W m (.block le n) (.array T K) a ws)

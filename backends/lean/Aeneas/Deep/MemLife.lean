@@ -98,7 +98,7 @@ def lifeCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List LInfo) (d : N
       | some j => (ctx[j]?).map fun i => if i.cell = 0 then d + 1 else i.cell
       | none => some (d + 1)
     -- the view itself
-    | .sliceIter | .sliceIntoIter | .sliceIterNext | .lift => some (ls.headD 0)
+    | .sliceIter | .sliceIntoIter | .sliceIterNext | .sliceIndexRange | .lift => some (ls.headD 0)
     -- the container, and the element stored into it, which may hold views (phase M.5b)
     | .sliceUpdate | .vecPush => some (ls.foldl max 0)
     -- an element which holds views is a view of what the container refers to

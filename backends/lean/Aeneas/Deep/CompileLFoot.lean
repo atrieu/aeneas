@@ -210,6 +210,21 @@ theorem elem_slice_avoid {m : L.Mem} {le : Layout} {len off : Nat} {fr : Nat →
   refine elemsFp_elem (fun a ha hf => hav a ha ?_) i hi
   rw [fpW_slice_two _ _ _ _ hlen, toNat_ofNat_lt hoff]; exact hf
 
+/-- A sub-slice (from the element `a`, of `b - a` elements, within the slice) reads what the slice
+reads -/
+theorem fpW_subslice {m : L.Mem} {le : Layout} {off len a b : Nat} (hab : a ≤ b) (hb : b ≤ len)
+    (hlen : len < 2 ^ 64) (hoff : off + len * le.size < 2 ^ 64) (x : Nat) :
+    fpW m (.slice le) [UInt64.ofNat (off + a * le.size), UInt64.ofNat (b - a)] x →
+      fpW m (.slice le) [UInt64.ofNat off, UInt64.ofNat len] x := by
+  have hk : a * le.size + (b - a) * le.size ≤ len * le.size := by
+    rw [← Nat.add_mul]; exact Nat.mul_le_mul_right _ (by omega)
+  rw [fpW_slice_two _ _ _ _ (by omega), fpW_slice_two _ _ _ _ hlen, toNat_ofNat_lt (by omega),
+    toNat_ofNat_lt (by omega)]
+  rintro (⟨h1, h2⟩ | ⟨i, hi, hf⟩)
+  · exact Or.inl ⟨by omega, by omega⟩
+  · refine Or.inr ⟨a + i, by omega, ?_⟩
+    rwa [Nat.add_mul, ← Nat.add_assoc]
+
 theorem noBlockss_getD : ∀ (vs : List (List Layout)), noBlockLss vs = true → ∀ v,
     noBlockLs (vs.getD v []) = true
   | [], _, _ => rfl

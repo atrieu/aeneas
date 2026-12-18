@@ -151,7 +151,17 @@ translation (`lift`, the array and slice accessors `Array.index_usize`, `Array.u
 (`Prim.def`), so that a consumer of the deep terms knows their semantics; calls to them
 are `call` nodes with a `.prim` name. The functions with trait clauses (we don't
 describe trait instances), the other standard-library functions and the trait methods
-called through an instance are not in the closed world: calls to them are leaves.
+called through an instance are not in the closed world: calls to them are leaves, except
+at the instances the printer recognises. `Vec::index` at a `usize` and the iterators over
+`Range<usize>` are primitives. Indexing by a range is too: `&s[i..j]` (`Index` at
+`SliceIndex<Range<usize>, [T]>`) is the primitive `sliceIndexRange`, a sub-slice; on an
+array it applies to the array viewed as a slice (`arrayToSlice`). `&s[..]` is the slice
+itself (`ok`). `s.copy_from_slice(src)` is its Lean model written out,
+`if s.len = src.len then ok src else fail panic`: the backward function of the borrow of `s`
+then stores the source. These are the definitions of the Lean models, so the theorems still
+hold by `rfl`. Mutable indexing by a range (`IndexMut`) and the other ranges
+(`RangeTo`, `RangeFrom`, whose models take and drop) are not handled yet; their calls are
+leaves.
 
 ### The terms and theorems
 

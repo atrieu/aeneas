@@ -309,6 +309,26 @@ theorem Heap.seg_length {h : Heap} {α : Type} {ℓ off len : Nat} {xs : List α
         omega
       · contradiction
 
+/-- The elements `a` to `b` of a segment are the segment from `a` -/
+theorem Heap.seg_slice {h : Heap} {α : Type} {ℓ off len : Nat} {xs : List α}
+    (hs : h.seg α ℓ off len = some xs) {a b : Nat} (hab : a ≤ b) (hb : b ≤ len) :
+    h.seg α ℓ (off + a) (b - a) = some (xs.slice a b) := by
+  unfold Heap.seg at hs ⊢
+  cases hc : h.cell ℓ with
+  | none => simp [hc] at hs
+  | some c =>
+    simp only [hc, Option.bind_some] at hs ⊢
+    cases hx : castTo (List α) c.elems with
+    | none => simp [hx] at hs
+    | some ys =>
+      simp only [hx, Option.bind_some] at hs ⊢
+      split at hs
+      · simp only [Option.some.injEq] at hs
+        subst hs
+        simp only [show off + a + (b - a) ≤ ys.length by omega, ↓reduceIte, List.slice, List.drop_take, List.drop_drop, List.take_take, Option.some.injEq]
+        rw [Nat.min_eq_left (by omega)]
+      · contradiction
+
 /-- The slice of `len` elements at `off` of the cell `ℓ` -/
 noncomputable def readSlice (h : Heap) (α : Type) (ℓ off len : Nat) : Option (Slice α) :=
   (h.seg α ℓ off len).bind fun xs =>

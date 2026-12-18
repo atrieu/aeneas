@@ -186,6 +186,14 @@ def primM (σ : TyEnv) (p : Prim) (targs inputs : List (Ty N)) (ent : Option MVa
       if i < len then
         (xs[i]?).map fun x => (.pair (.val (some x)) (.iter ℓ off len (i + 1)), h)
       else some (.pair (.val (none : Option (it.elem.denote σ))) (.iter ℓ off len i), h))
+  -- a sub-slice: the view of the elements of the range (none out of bounds, where the model
+  -- fails)
+  | .sliceIndexRange, _, _, [.view ℓ off len, mr] =>
+    some ((ofM σ h (.adt (.builtin .range) [.scalar (.u .Usize)] [] : Ty N) mr).bind
+      fun (r : core.ops.range.Range Usize) =>
+        if r.start.val ≤ r.end.val ∧ r.end.val ≤ len then
+          some (.view ℓ (off + r.start.val) (r.end.val - r.start.val), h)
+        else none)
   -- the stores, in place
   | .sliceUpdate, [_, _, τx], _, [.view ℓ off len, mi, mx] =>
     some (mi.usize?.bind fun i => (ofM σ h τx mx).bind fun x =>

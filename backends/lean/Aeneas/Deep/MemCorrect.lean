@@ -1091,6 +1091,14 @@ theorem isUsize_eq {t : Ty N} (h : isUsize t = true) : t = .scalar (.u .Usize) :
   · rfl
   · contradiction
 
+omit [DecidableEq N] in
+theorem isRangeUsize_eq {t : Ty N} (h : isRangeUsize t = true) :
+    t = .adt (.builtin .range) [.scalar (.u .Usize)] [] := by
+  unfold isRangeUsize at h
+  split at h
+  · rfl
+  · contradiction
+
 end
 
 /-! ## The application of a closure -/
@@ -1874,8 +1882,8 @@ theorem ownCall_stored {Γ : List (Ty N)} {inputs : List (Ty N)} {ctx : List VIn
           · own_same ho
           · own_same ho
         · own_same ho
-    -- `sliceIter`, `sliceIntoIter`, `sliceIterNext`
-    iterate 3
+    -- `sliceIter`, `sliceIntoIter`, `sliceIterNext`, `sliceIndexRange`
+    iterate 4
       split at ho
       · cases ho
       · split at ho
@@ -2063,7 +2071,7 @@ theorem callPure_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
                 subst hℓ
                 exact ⟨n, by simp, by simp⟩
       -- the primitives of the statements are refused in an expression
-      iterate 7 simp [ownCall] at ho
+      iterate 8 simp [ownCall] at ho
       · -- `Vec::new`: an empty cell
         cases hpm
         unfold ownCall at ho
@@ -2600,6 +2608,21 @@ theorem primShape_sliceIterNext {targs : List (Ty N)} {cargs : List CArg} {input
     · contradiction
 
 omit [TVars N] [TypeNames N] in
+theorem primShape_sliceIndexRange {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
+    {output : Ty N} (h : primShape .sliceIndexRange targs cargs inputs output = true) :
+    ∃ τ, targs = [τ] ∧ cargs = [] ∧
+      inputs = [.slice τ, .adt (.builtin .range) [.scalar (.u .Usize)] []] ∧ output = .slice τ := by
+  unfold primShape at h
+  split at h <;> try contradiction
+  all_goals
+    simp only [Bool.and_eq_true, List.isEmpty_iff] at h
+    obtain ⟨⟨hi, ho⟩, hc⟩ := h
+    split at hi
+    · simp only [Bool.and_eq_true] at hi
+      exact ⟨_, rfl, hc, by rw [isSliceOf_eq hi.1, isRangeUsize_eq hi.2], isSliceOf_eq ho⟩
+    · contradiction
+
+omit [TVars N] [TypeNames N] in
 theorem primShape_sliceUpdate {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
     {output : Ty N} (h : primShape .sliceUpdate targs cargs inputs output = true) :
     ∃ τ, targs = [τ] ∧ cargs = [] ∧ inputs = [.slice τ, .scalar (.u .Usize), τ] ∧ output = .slice τ := by
@@ -2948,6 +2971,47 @@ theorem callStmt_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F
                     Option.bind_some]
                   rw [castTo_self, castTo_self]
                   rfl
+      · -- a sub-slice: the view of the elements of the range, in the cell of the slice
+        rename_i ℓ off len mr
+        cases hpm
+        unfold ownCall at ho
+        dsimp only at ho
+        split at ho
+        · cases ho
+        · rename_i hsh
+          simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hsh
+          obtain ⟨τ₁, rfl, rfl, rfl, rfl⟩ := primShape_sliceIndexRange hsh.1
+          replace ho := OM.else_ok ho
+          obtain ⟨-, ho⟩ := ho
+          cases OM.pure_ok ho
+          generalize hxs : args.denote env = xs at hms hv
+          cases xs with
+          | cons s xs =>
+            cases xs with
+            | cons rg xs =>
+              cases xs with
+              | nil =>
+                obtain ⟨hms0, hms1⟩ := ofMs_cons_inv h hms
+                obtain ⟨hmr, -⟩ := ofMs_cons_inv h hms1
+                simp only [ofM] at hms0
+                have hseg := readSlice_val hms0
+                have hlen := Heap.seg_length hseg
+                simp only [Env.toHList] at hv
+                have hv' := (ofResult_eq_some _ _).mp hv
+                change core.slice.index.SliceIndexRangeUsizeSlice.index rg s = .ok v at hv'
+                unfold core.slice.index.SliceIndexRangeUsizeSlice.index at hv'
+                split at hv'
+                · rename_i hb
+                  simp only [Result.ok.injEq] at hv'
+                  subst hv'
+                  have hb' : rg.start.val ≤ rg.end.val ∧ rg.end.val ≤ len := by
+                    rw [← hlen]; scalar_tac
+                  refine ⟨.view ℓ (off + rg.start.val) (rg.end.val - rg.start.val), h, ρ, ?_, ?_,
+                    fun ℓ' hℓ' => hroot.head ℓ' (by simpa [MVal.locs] using hℓ'), Step.refl hd _⟩
+                  · simp [hmr, hb']
+                  · simp only [ofM]
+                    exact readSlice_of_seg (Heap.seg_slice hseg hb'.1 hb'.2) _
+                · exact absurd hv' (by simp)
       · -- `sliceUpdate`: the store, in place
         rename_i τx ℓ off len mi mx
         unfold ownCall at ho

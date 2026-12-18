@@ -241,6 +241,27 @@ def arr_slice_set (a : Array Std.U32 4#usize) (x : Std.U32) : Result (Array Std.
   let s1 ← Slice.update s 0#usize x
   ok (to_slice_mut_back s1)
 
+/-- `&s[i..j]`: the sub-slice -/
+def sub_slice (s : Slice Std.U32) (i j : Std.Usize) : Result (Slice Std.U32) :=
+  core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice Std.U32) s
+    { start := i, «end» := j }
+
+/-- `r.copy_from_slice(&a[1..3])` into an array of two elements, as the translation does: the
+array as a mutable slice, the sub-slice of the array `a`, the model of `copy_from_slice` -/
+def arr_copy_mid (a : Array Std.U32 4#usize) : Result (Array Std.U32 2#usize) := do
+  let r := Array.repeat 2#usize 0#u32
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut r)
+  let s1 ← core.array.Array.index (core.ops.index.IndexSlice
+    (core.slice.index.SliceIndexRangeUsizeSlice Std.U32)) a { start := 1#usize, «end» := 3#usize }
+  let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU32 s s1
+  ok (to_slice_mut_back s2)
+
+/-- `(&a[..])[1]`: the array as a slice -/
+def arr_full_get (a : Array Std.U32 4#usize) : Result Std.U32 := do
+  let s ← core.array.Array.index (core.ops.index.IndexSlice
+    (core.slice.index.SliceIndexRangeFullSlice Std.U32)) a ()
+  Slice.index_usize s 1#usize
+
 /-- A borrow whose backward function escapes: not in the fragment of the compiler -/
 def arr_borrow (a : Array Std.U32 4#usize) (i : Std.Usize) :
     Result (Std.U32 × (Std.U32 → Array Std.U32 4#usize)) :=

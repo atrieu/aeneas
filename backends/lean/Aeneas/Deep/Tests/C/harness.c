@@ -68,6 +68,14 @@ int main(void) {
   CHECK(sx.f0.tag == 1 && sx.f0.u.v1.f0 == 9 && sx.f1.f1 == 3, "slice_iter_next = some 9, index 3");
   sx = slice_iter_next(sx.f1);
   CHECK(sx.f0.tag == 0, "slice_iter_next exhausted");
+  /* the sub-slices: a view of the elements of the range; `copy_from_slice` of a sub-slice of an
+     array into the mutable slice of another; the array as a slice (`&a[..]`) */
+  slice_u32 ss = sub_slice(sl, 1, 3);
+  CHECK(ss.ptr == sbuf + 1 && ss.len == 2, "sub_slice 1..3: from the element 1, of length 2");
+  arr_u32_4 ca = { { 10, 20, 30, 40 } };
+  arr_u32_2 cr = arr_copy_mid(ca);
+  CHECK(cr.data[0] == 20 && cr.data[1] == 30, "arr_copy_mid: the elements 1..3 copied");
+  CHECK(arr_full_get(ca) == 20, "arr_full_get = 20");
   /* `array_into_iter` returns a view of its (local) array parameter: the ownership
      discipline refuses it (`escape`), so it is not in tests.c */
   /* the iterators over ranges */

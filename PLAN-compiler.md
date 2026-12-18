@@ -4506,3 +4506,91 @@ entry points of Ristretto (422, 188); stage 4 alone the most instances (443, 189
 4 then the rest of 6, the multiplications of points (487, 204: 89% of what the entry points
 reach). Stage 4 starts with its spike, `LookupTable<ProjectiveNielsPoint>::select` written as a
 model, to see what its body meets in the IR, the discipline and L.
+
+### Dalek coverage, stage 7: the sub-slices (2026-12-18)
+
+The stage 0 measure put stage 7 alone at the two entry points of Ristretto: `decompress`
+(through `step_1`) and `from_uniform_bytes`. What they meet is the immutable indexing of an
+array by a range (`&bytes[0..32]`, `&s_bytes_check[..]`) and `copy_from_slice` into the mutable
+slice of an array (`r_1_bytes.copy_from_slice(…)`, which the translation writes `as_mut_slice`,
+the copy, then the backward function). This stage does these; the mutable indexing by a range,
+the other ranges and the vectors are left (below).
+
+**A primitive, `sliceIndexRange`** (a verified change). It is `Index::index` on `[T]` at
+`SliceIndex<Range<usize>, [T]>`, of signature `[.slice T, Range<usize>] → Result (.slice T)`,
+whose implementation is the library's (`core.slice.index.Slice.index` at
+`SliceIndexRangeUsizeSlice`): the elements from the start to the end, failing out of bounds.
+- The memory semantics (`primM`): on a view `⟨ℓ, off, len⟩`, the view
+  `⟨ℓ, off + start, end - start⟩` of the same cell; none out of bounds, where the model fails.
+  The discipline (`ownCall`) and the lifetime check treat it as the slice iterators: its value
+  has the roots of the slice; it is refused on elements which hold views. `MemCorrect`: the case
+  of `callStmt_ok` (the segment of a segment, `Heap.seg_slice`, new in `Mem.lean`), and the
+  counts of the cases of the splits elsewhere.
+- The C printer: `(slice){ s.ptr + r.f0, r.f1 - r.f0 }`, unchecked like the other fallible
+  primitives.
+- The compiler to L: `[p + start · k, end - start]` on the words of the slice and of the range
+  (`k` the words of an element), no statement. The case of `prim_case` (`CompileLStmt.lean`)
+  uses three new lemmas: the model (`slice_index_range_ok`), the representation of a
+  sub-slice (`Rep_subslice`), and its footprint, within the slice's (`fpW_subslice`).
+  `CompileLOwn` gives it the default of the primitives (the roots of its arguments, no block of
+  its own: a sub-slice does not start at the block of the slice, so no store is in place through
+  it).
+
+**No primitive for the rest.** The printer writes what the library's definitions are, so the
+theorems of the terms stay `rfl`:
+- On an array, `&a[i..j]` is the primitive on the array viewed as a slice (`arrayToSlice`):
+  `core.array.Array.index (IndexSlice inst) a r` is `inst.index a.to_slice r`.
+- `&s[..]` (`SliceIndexRangeFullSlice`) is `ok s`.
+- `s.copy_from_slice(src)` is its Lean model, `if s.len = src.len then ok src else fail panic`.
+  The backward function of `as_mut_slice` then copies the source into the array, as it copies
+  any slice of the length of the array.
+
+The printer (`ExtractDeep.ml`, `range_index`) recognises the calls by the implementations of
+their trait arguments. A call node's arguments may now be printed by any printer
+(`extract_deep_call_gen`). The other `-deep` test crates regenerate byte for byte.
+
+Tests:
+- `tests/src/deep-models.rs`: three functions (`sub_first`, `middle_bytes`, `first_byte`),
+  whose theorems the kernel checks.
+- The test crate: three hand-written terms (`sub_slice`, `arr_copy_mid`, `arr_full_get`). The
+  discipline and the lifetime check accept them; they run in L (`Tests/L.lean`) and in C (the
+  differential test: 55 checks).
+
+No `sorry`. The axioms of the theorems of the L crate are those of before, byte for byte;
+`execM_of_execU` and `fnM_ok` depend on `propext`, `Classical.choice` and `Quot.sound`.
+
+**On curve25519-dalek** (run S7, at `64bit-tables`):
+- The translation of the repository is byte-identical.
+- 1,494 of the 1,949 terms compile to the IR, 8 more than S3. 11 more terms and variants
+  compile: 1,614 of 2,077 in the report.
+- The C has 8 more functions (1,383 of 1,632, clang-clean): `from_uniform_bytes` and
+  `decompress::step_1`, at the four configurations. The functions not printed are those of S3
+  less these 8. The C of S3 was not kept, so the bodies of the other functions were not compared;
+  `c/dalek-S7.c` and `l/dalek-S7.l` are kept for the next stage.
+- The L program has 1,438 functions.
+
+| | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | C, every instance |
+|---|---|---|---|---|
+| stages 3 and 6 | 413 of 651 | 185 of 228 | 419 of 651 | 941 of 1,642 |
+| stage 7 | 416 of 651 (63%) | 188 of 228 (82%) | 422 of 651 | 949 of 1,642 (57%) |
+
+**Ristretto's `decompress` and `from_uniform_bytes` are closed**: 14 of the 19 entry points.
+Left: the multiplications of a point by a scalar (Edwards and Ristretto), those by the base point
+(`mul_base`, `mul_base_clamped`) and the double-base multiplication of the verification.
+
+**Left of stage 7**, measured on the S7 graph, at the target. None of it opens an entry point.
+- `RangeTo` and `RangeFrom` on an array (`HalfWidthScalar`): 418 with it. Their models take and
+  drop, so they are not the sub-slice by `rfl`: two more primitives, whose cases would be those
+  of `sliceIndexRange`.
+- The mutable indexing of an array by a range (`IndexMut`: `as_radix_2w`, `non_adjacent_form`,
+  `read_le_u64_into`'s callers, the `From` of `HalfWidthScalar`): a borrow of a sub-slice, a new
+  `MutIndex`, whose setter writes the slice back at the offset. With the vectors (`deref`,
+  `deref_mut`, `with_capacity`, `from_elem`, `is_empty`, `from_iter`, `index_mut` at `..`) and
+  `TryFrom<&[T]> for [T; N]` (`read_le_u64_into`), 422.
+
+**Next**, by the measure on the S7 graph (of the target, of the entry points):
+- Stage 4 alone: 446, 192.
+- Stages 4, 9 and the rest of 6, the multiplications of points: 490, 207.
+- With stage 3: 534, 210, which is 92% of what the entry points reach.
+
+Stage 4 starts with its spike, `LookupTable<ProjectiveNielsPoint>::select` written as a model.

@@ -168,21 +168,58 @@ axiom Sealed (T : Type _) : Type
 def pass_sealed {T : Type _} (s : Sealed T) : Result (Sealed T) := do
   ok s
 
+/-- [deep_models::sub_first]:
+    Source: 'tests/src/deep-models.rs', lines 100:0-103:1
+    Visibility: public -/
+def sub_first
+  (s : Slice Std.U32) (i : Std.Usize) (j : Std.Usize) : Result Std.U32 := do
+  let t ←
+    core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
+      Std.U32) s { start := i, «end» := j }
+  Slice.index_usize t 0#usize
+
+/-- [deep_models::middle_bytes]:
+    Source: 'tests/src/deep-models.rs', lines 107:0-111:1
+    Visibility: public -/
+def middle_bytes
+  (b : Array Std.U8 8#usize) : Result (Array Std.U8 4#usize) := do
+  let r := Array.repeat 4#usize 0#u8
+  let (s, to_slice_mut_back) ← lift (Array.to_slice_mut r)
+  let s1 ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U8)) b
+      { start := 2#usize, «end» := 6#usize }
+  let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s s1
+  ok (to_slice_mut_back s2)
+
+/-- [deep_models::first_byte]:
+    Source: 'tests/src/deep-models.rs', lines 114:0-117:1
+    Visibility: public -/
+def first_byte (b : Array Std.U8 4#usize) : Result Std.U8 := do
+  let s ←
+    core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeFullSlice Std.U8)) b ()
+  Slice.index_usize s 0#usize
+
 /-! ## Deep embedding of the function bodies -/
 set_option maxRecDepth 10000
 
 /-- The type declarations of the crate -/
 inductive TypeName where
   | Sealed
+  | core_ops_range_RangeFull
   deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
     | TypeName.Sealed, ρ => Sealed (Aeneas.Deep.tyAt ρ.types 0)
+    | TypeName.core_ops_range_RangeFull, _ => core.ops.range.RangeFull
   variants
     | TypeName.Sealed => deep_model_variants% Sealed
+    | TypeName.core_ops_range_RangeFull => []
   elim?
     | TypeName.Sealed, _ => deep_model_elim% Sealed
+    | TypeName.core_ops_range_RangeFull, _ => none
 
 deep_model_instances% TypeName (.crate TypeName.Sealed) Sealed
 
@@ -195,6 +232,9 @@ inductive FunName where
   | use_mystery_twice
   | fill
   | pass_sealed
+  | sub_first
+  | middle_bytes
+  | first_byte
   | U32_Insts_Deep_modelsBump_bump
   | fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32_call_mut
   | fill_closure_Insts_CoreOpsFunctionFnOnceTupleUsizeU32_call_once
@@ -223,6 +263,16 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
       ⟨⟨[(.adt (.crate TypeName.Sealed) [(.var 0)] [])],
       (.result (.adt (.crate TypeName.Sealed) [(.var 0)] []))⟩,
       fun ρ => @pass_sealed (Aeneas.Deep.tyAt ρ.types 0)⟩
+    | FunName.sub_first =>
+      ⟨⟨[(.slice (.scalar (.u .U32))), (.scalar (.u .Usize)), (.scalar (.u .Usize))],
+      (.result (.scalar (.u .U32)))⟩, fun _ => sub_first⟩
+    | FunName.middle_bytes =>
+      ⟨⟨[(.array (.scalar (.u .U8)) (.lit 8 (by decide)))],
+      (.result (.array (.scalar (.u .U8)) (.lit 4 (by decide))))⟩,
+      fun _ => middle_bytes⟩
+    | FunName.first_byte =>
+      ⟨⟨[(.array (.scalar (.u .U8)) (.lit 4 (by decide)))],
+      (.result (.scalar (.u .U8)))⟩, fun _ => first_byte⟩
     | FunName.U32_Insts_Deep_modelsBump_bump => ⟨⟨[(.scalar (.u .U32))],
       (.result (.scalar (.u .U32)))⟩,
       fun _ => U32.Insts.Deep_modelsBump.bump⟩
@@ -502,6 +552,82 @@ def pass_sealed.deep {T : Type _} :
 theorem pass_sealed.deep_eq {T : Type _} (s : Sealed T) :
   pass_sealed s =
     Aeneas.Deep.Expr.denote (pass_sealed.deep) (s ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::sub_first]:
+    Source: 'tests/src/deep-models.rs', lines 100:0-103:1
+    Visibility: public -/
+def sub_first.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.slice (.scalar (.u .U32))), (.scalar (.u .Usize)), (.scalar (.u .Usize))]
+    (.result (.scalar (.u .U32))) :=
+  (.bind
+    (.call (.prim .sliceIndexRange) [(.scalar (.u .U32))] [] [(.slice (.scalar (.u .U32))), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.slice (.scalar (.u .U32)))) rfl rfl
+      (.cons (.var .zero)
+        (.cons (.ctor (.builtin .range) 0 [(.scalar (.u .Usize))] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] rfl
+                 (.cons (.var (.succ .zero))
+                   (.cons (.var (.succ (.succ .zero))) .nil))) .nil))) .var
+  (.call (.prim .sliceIndex) [(.scalar (.u .U32))] [] [(.slice (.scalar (.u .U32))), (.scalar (.u .Usize))] (.result (.scalar (.u .U32))) rfl rfl
+    (.cons (.var .zero) (.cons (.uscalarLit .Usize 0 (by decide)) .nil))))
+
+theorem sub_first.deep_eq (s : Slice Std.U32) (i : Std.Usize) (j : Std.Usize) :
+  sub_first s i j =
+    Aeneas.Deep.Expr.denote (sub_first.deep)
+      (s ::ₑ i ::ₑ j ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::middle_bytes]:
+    Source: 'tests/src/deep-models.rs', lines 107:0-111:1
+    Visibility: public -/
+def middle_bytes.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U8)) (.lit 8 (by decide)))]
+    (.result (.array (.scalar (.u .U8)) (.lit 4 (by decide)))) :=
+  (.let_
+    (.call (.prim .arrayRepeat) [(.scalar (.u .U8))] [(.lit 4 (by decide))] [(.scalar (.u .U8))] (.array (.scalar (.u .U8)) (.lit 4 (by decide))) rfl rfl
+      (.cons (.uscalarLit .U8 0 (by decide)) .nil)) .var
+  (.bind
+    (.call (.prim .arrayToSliceMut) [(.scalar (.u .U8))] [(.lit 4 (by decide))] [(.array (.scalar (.u .U8)) (.lit 4 (by decide)))] (.result (.tuple [(.slice (.scalar (.u .U8))), (.arrow (.slice (.scalar (.u .U8))) (.array (.scalar (.u .U8)) (.lit 4 (by decide))))])) rfl rfl
+      (.cons (.var .zero) .nil)) (.tuple (.cons .var (.cons .var .nil)))
+  (.bind
+    (.call (.prim .sliceIndexRange) [(.scalar (.u .U8))] [] [(.slice (.scalar (.u .U8))), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.slice (.scalar (.u .U8)))) rfl rfl
+      (.cons (.call (.prim .arrayToSlice) [(.scalar (.u .U8))] [(.lit 8 (by decide))] [(.array (.scalar (.u .U8)) (.lit 8 (by decide)))] (.slice (.scalar (.u .U8))) rfl rfl
+               (.cons (.var (.succ (.succ (.succ .zero)))) .nil))
+        (.cons (.ctor (.builtin .range) 0 [(.scalar (.u .Usize))] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] rfl
+                 (.cons (.uscalarLit .Usize 2 (by decide))
+                   (.cons (.uscalarLit .Usize 6 (by decide)) .nil))) .nil)))
+    .var
+  (.bind
+    (.ite (.eq
+      (.call (.prim .sliceLen) [(.scalar (.u .U8))] [] [(.slice (.scalar (.u .U8)))] (.scalar (.u .Usize)) rfl rfl
+        (.cons (.var (.succ .zero)) .nil))
+      (.call (.prim .sliceLen) [(.scalar (.u .U8))] [] [(.slice (.scalar (.u .U8)))] (.scalar (.u .Usize)) rfl rfl
+        (.cons (.var .zero) .nil))) (.ok (.var .zero))
+      (.fail (.slice (.scalar (.u .U8))) .panic)) .var
+  (.ok (.app (.var (.succ (.succ (.succ .zero)))) (.var .zero)))))))
+
+theorem middle_bytes.deep_eq (b : Array Std.U8 8#usize) :
+  middle_bytes b =
+    Aeneas.Deep.Expr.denote (middle_bytes.deep) (b ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::first_byte]:
+    Source: 'tests/src/deep-models.rs', lines 114:0-117:1
+    Visibility: public -/
+def first_byte.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U8)) (.lit 4 (by decide)))]
+    (.result (.scalar (.u .U8))) :=
+  (.bind
+    (.ok
+      (.call (.prim .arrayToSlice) [(.scalar (.u .U8))] [(.lit 4 (by decide))] [(.array (.scalar (.u .U8)) (.lit 4 (by decide)))] (.slice (.scalar (.u .U8))) rfl rfl
+        (.cons (.var .zero) .nil))) .var
+  (.call (.prim .sliceIndex) [(.scalar (.u .U8))] [] [(.slice (.scalar (.u .U8))), (.scalar (.u .Usize))] (.result (.scalar (.u .U8))) rfl rfl
+    (.cons (.var .zero) (.cons (.uscalarLit .Usize 0 (by decide)) .nil))))
+
+theorem first_byte.deep_eq (b : Array Std.U8 4#usize) :
+  first_byte b =
+    Aeneas.Deep.Expr.denote (first_byte.deep) (b ::ₑ Aeneas.Deep.Env.nil)
   := by deep_rfl
 
 end deep_models

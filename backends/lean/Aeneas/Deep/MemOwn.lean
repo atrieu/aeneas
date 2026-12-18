@@ -181,6 +181,10 @@ def isUsize : Ty N → Bool
   | .scalar (.u .Usize) => true
   | _ => false
 
+def isRangeUsize : Ty N → Bool
+  | .adt (.builtin .range) [.scalar (.u .Usize)] [] => true
+  | _ => false
+
 /-- The descriptors of a primitive on views have the shape of its signature -/
 def primShape (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N))
     (output : Ty N) : Bool :=
@@ -194,6 +198,9 @@ def primShape (p : Prim) (targs : List (Ty N)) (cargs : List CArg) (inputs : Lis
       (match output with
         | .tuple [.adt (.builtin .option) [τ'] [], it] => Ty.beq τ' τ && isIterOf τ it
         | _ => false)
+  | .sliceIndexRange, [τ] =>
+    (match inputs with | [s, r] => isSliceOf τ s && isRangeUsize r | _ => false) &&
+      isSliceOf τ output && cargs.isEmpty
   | .sliceUpdate, [τ] =>
     (match inputs with | [s, i, x] => isSliceOf τ s && isUsize i && Ty.beq x τ | _ => false) &&
       isSliceOf τ output && cargs.isEmpty
@@ -343,7 +350,8 @@ def ownCall {Γ : List (Ty N)} {inputs : List (Ty N)} (ctx : List VInfo) (held :
           let i ← lookupO ctx j
           if i.isArr then pure ⟨i.roots, S, n⟩ else pure ⟨[n], S, n + 1⟩
         | none => pure ⟨[n], S, n + 1⟩
-    | .sliceIter | .sliceIntoIter | .sliceIterNext =>
+    -- an iterator on a view, a sub-slice: a view of the cells of the slice
+    | .sliceIter | .sliceIntoIter | .sliceIterNext | .sliceIndexRange =>
       if !primShape p targs cargs inputs output || !fallible then throw (.shape (reprStr p))
       else if deepTy (targs.headD .unit) then throw (.nested (reprStr p))
       else pure ⟨rss.headD [], S, n⟩

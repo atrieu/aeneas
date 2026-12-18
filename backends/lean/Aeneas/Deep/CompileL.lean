@@ -796,6 +796,10 @@ def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (
              (seqOf (sl ++ sets (t :: lo) [word 1, a, len, .bin .add i (word 1)]))
              (seqOf (sets (t :: le ++ lo) (word 0 :: List.replicate k (word 0) ++ [a, len, i])))],
            vals := .var t :: vars le ++ vars lo, st }
+  -- a sub-slice: the address of its first element, the length of the range (the model fails
+  -- out of the bounds)
+  | .sliceIndexRange, [a, _, s, e] =>
+    pure { as with vals := [.bin .add a (.bin .mul s (word k)), .bin .sub e s] }
   -- `Ordering`: `lt`, `eq`, `gt` are the tags `0`, `1`, `2`
   | .cmpI8, [a, b] => pure { as with vals := [.bin .add (.cmpw .sle b a) (.cmpw .slt b a)] }
   | _, _ => throw s!"the primitive {reprStr p} is not supported"

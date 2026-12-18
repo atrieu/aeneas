@@ -99,7 +99,8 @@ What else the printer decides, and is trusted for:
   (slices, vectors) with no bounds check; `assert` is not rendered; `fail` (a panic of the
   source) is `abort()`; the iterators over ranges (`Range<usize>::next`, `rev`, `Rev::next`,
   `step_by`, `StepBy::next`) compare the bounds and step the start or the end; the slice
-  iterators (`iter`, `into_iter`, `Iter::next`) are the slice view and an index.
+  iterators (`iter`, `into_iter`, `Iter::next`) are the slice view and an index; a sub-slice
+  (`&s[i..j]`) is the view from the start, of the length of the range (no bounds check).
 - **Borrows.** A `borrow` reads the element and records the container and the index; the
   application of the backward function (`appVar`) copies the container (arrays) and stores
   the new element, or stores in place (slices and vectors: `Mem.applyM`). The borrow of a
@@ -851,6 +852,11 @@ def fallPrim (d : Dest) (p : Prim) (inputs : List (Ty N)) (τ : Ty N) (as : List
     emit s!"if ({it}.f1 < {it}.f0.len) \{ {res} = (({outTy})\{ (({optTy})\{ .tag = 1, .u.v1 = \{ {it}.f0.ptr[{it}.f1] } }), (({iterTy})\{ {it}.f0, {it}.f1 + 1 }) }); }"
     emit s!"else \{ {res} = (({outTy})\{ (({optTy})\{ .tag = 0 }), {it} }); }"
     yield d res
+  | .sliceIndexRange, [s, r], [st, rt] => do
+    -- `&s[start..end]`: the view from the start, of the length of the range
+    let s ← atom st s
+    let r ← atom rt r
+    yield d s!"(({← cType st})\{ {s}.ptr + {r}.f0, {r}.f1 - {r}.f0 })"
   | .arrayIndexMut, _, _ | .sliceIndexMut, _, _ | .vecIndexMut, _, _ =>
     throw "an `index_mut` primitive outside a borrow"
   | _, _, _ => throw s!"the primitive {reprStr p} is not a statement (type {reprStr τ})"

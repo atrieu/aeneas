@@ -90,6 +90,9 @@ def mayRefer {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
 
 -- views: the iterators on a slice and on an array, `next`
 #guard accepted slice_iter.deep
+#guard accepted sub_slice.deep
+#guard accepted arr_copy_mid.deep
+#guard accepted arr_full_get.deep
 #guard accepted slice_into_iter.deep
 #guard accepted array_into_iter.deep
 #guard accepted slice_iter_next.deep
@@ -102,6 +105,9 @@ def mayRefer {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
 -- an iterator on a slice refers to it, and stores into nothing
 #guard mayStore slice_iter.deep == some [false]
 #guard mayRefer slice_iter.deep == some [true]
+-- a sub-slice is a view of the slice's cell; the copy of `arr_copy_mid` refers to nothing
+#guard mayRefer sub_slice.deep == some [true, false, false]
+#guard mayRefer arr_copy_mid.deep == some [false]
 
 -- an array borrowed as a slice, stored into, and written back: the store is into a cell of
 -- the function, and the function writing the slice back, held by value, is read after it
@@ -192,6 +198,9 @@ def lives {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
 #guard !lives array_into_iter.deep
 -- the views of the cells of the caller, and those which stay in the function
 #guard lives slice_iter.deep
+#guard lives sub_slice.deep
+#guard lives arr_copy_mid.deep
+#guard lives arr_full_get.deep
 #guard lives vec_set.deep
 #guard lives arr_slice_set.deep
 #guard lives arr_hold.deep

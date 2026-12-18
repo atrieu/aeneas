@@ -399,6 +399,39 @@ let prim_impl_matches (span : Meta.span) (ctx : extraction_ctx)
              | _ -> false)
            generics.trait_refs spec.impls
 
+(** The name of the trait implementation a trait reference refers to, with its
+    generic arguments *)
+let trait_ref_impl (span : Meta.span) (ctx : extraction_ctx) (tr : trait_ref) :
+    (string * generic_args) option =
+  match tr.trait_id with
+  | TraitImpl (id, generics) -> (
+      try Some (ctx_get_trait_impl span id ctx, generics)
+      with Errors.CFailure _ -> None)
+  | _ -> None
+
+(** The ranges at which the library describes the indexing of a slice *)
+type range_index = RangeUsize | RangeFull
+
+(** [Index::index] on a slice ([core.slice.index.Slice.index] at an instance of
+    [SliceIndex]) or on an array ([core.array.Array.index] at [IndexSlice] of
+    one) at a [Range<usize>] or at [RangeFull]: the range *)
+let range_index (span : Meta.span) (ctx : extraction_ctx) (fid : FunDeclId.id)
+    (generics : generic_args) : range_index option =
+  let range (tr : trait_ref) =
+    match trait_ref_impl span ctx tr with
+    | Some ("core.slice.index.SliceIndexRangeUsizeSlice", _) -> Some RangeUsize
+    | Some ("core.slice.index.SliceIndexRangeFullSlice", _) -> Some RangeFull
+    | _ -> None
+  in
+  match generics.trait_refs with
+  | [ tr ] when is_builtin_fun ctx fid "core.slice.index.Slice.index" -> range tr
+  | [ tr ] when is_builtin_fun ctx fid "core.array.Array.index" -> (
+      match trait_ref_impl span ctx tr with
+      | Some ("core.ops.index.IndexSlice", { trait_refs = [ tr' ]; _ }) ->
+          range tr'
+      | _ -> None)
+  | _ -> None
+
 let fun_world_key (id : FunDeclId.id) (lp : (LoopId.id * bool) option) :
     int * (int * bool) option =
   (FunDeclId.to_int id, Option.map (fun (lp, b) -> (LoopId.to_int lp, b)) lp)
@@ -2154,6 +2187,17 @@ and extract_deep_call (span : Meta.span) (ctx : extraction_ctx)
     (fmt : F.formatter) (fref : string) (targs : ty list)
     (cargs : const_generic list) (inputs : ty list) (output : ty)
     (args : texpr list) : unit =
+  extract_deep_call_gen span ctx tenv fmt fref targs cargs inputs output
+    (List.map
+       (fun (arg, expected) fmt ->
+         extract_deep_texpr span ctx tenv fresh env fmt ~expected arg)
+       (List.combine args inputs))
+
+(** Print a call node whose arguments are printed by [args] *)
+and extract_deep_call_gen (span : Meta.span) (ctx : extraction_ctx)
+    (tenv : deep_tyenv) (fmt : F.formatter) (fref : string) (targs : ty list)
+    (cargs : const_generic list) (inputs : ty list) (output : ty)
+    (args : (F.formatter -> unit) list) : unit =
   let list (l : string list) = "[" ^ String.concat ", " l ^ "]" in
   F.pp_open_hovbox fmt ctx.indent_incr;
   F.pp_print_string fmt
@@ -2172,7 +2216,16 @@ and extract_deep_call (span : Meta.span) (ctx : extraction_ctx)
     ^ deep_ty_def span ctx tenv output
     ^ " rfl rfl");
   F.pp_print_space fmt ();
-  extract_deep_exprs span ctx tenv fresh env fmt (List.combine args inputs);
+  F.pp_open_hovbox fmt ctx.indent_incr;
+  List.iter
+    (fun print ->
+      F.pp_print_string fmt "(.cons ";
+      print fmt;
+      F.pp_print_space fmt ())
+    args;
+  F.pp_print_string fmt ".nil";
+  List.iter (fun _ -> F.pp_print_string fmt ")") args;
+  F.pp_close_box fmt ();
   F.pp_print_string fmt ")";
   F.pp_close_box fmt ()
 
@@ -2554,6 +2607,73 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
               F.pp_close_box fmt ()
           | _ -> eta_leaf q)
       | _ -> eta_leaf q)
+  | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); generics },
+      [ c; r ] )
+    when Option.is_some (range_index span ctx fid generics) -> (
+      (* [&c[r]] on a slice or an array (viewed as a slice) at a
+         [Range<usize>]: the primitive [sliceIndexRange]; at [RangeFull]: the
+         slice itself *)
+      let elem, array =
+        match c.ty with
+        | TAdt (TBuiltin TArray, { types = [ t ]; const_generics = [ n ]; _ })
+          -> (t, Some n)
+        | TAdt (TBuiltin TSlice, { types = [ t ]; _ }) -> (t, None)
+        | _ -> [%craise] span "Unexpected type for an index at a range"
+      in
+      let slice = mk_array_or_slice_ty Slice elem [] in
+      let print_slice fmt =
+        match array with
+        | None -> extract_deep_texpr span ctx tenv fresh env fmt ~expected:slice c
+        | Some n ->
+            extract_deep_call span ctx tenv fresh env fmt "(.prim .arrayToSlice)"
+              [ elem ] [ n ] [ c.ty ] slice [ c ]
+      in
+      match range_index span ctx fid generics with
+      | Some RangeUsize ->
+          extract_deep_call_gen span ctx tenv fmt "(.prim .sliceIndexRange)"
+            [ elem ] [] [ slice; r.ty ] (mk_result_ty slice)
+            [
+              print_slice;
+              (fun fmt ->
+                extract_deep_texpr span ctx tenv fresh env fmt ~expected:r.ty r);
+            ]
+      | _ ->
+          F.pp_open_hovbox fmt ctx.indent_incr;
+          F.pp_print_string fmt "(.ok";
+          F.pp_print_space fmt ();
+          print_slice fmt;
+          F.pp_print_string fmt ")";
+          F.pp_close_box fmt ())
+  | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); _ },
+      [
+        ({ e = FVar _; ty = TAdt (TBuiltin TSlice, { types = [ t ]; _ }) } as
+         dst);
+        ({ e = FVar _; _ } as src);
+      ] )
+    when is_builtin_fun ctx fid "core.slice.Slice.copy_from_slice" ->
+      (* [dst.copy_from_slice(src)]: its Lean model, the source when the
+         lengths are equal (the backward function of the borrow of [dst] then
+         copies it) *)
+      let len fmt (x : texpr) =
+        extract_deep_call span ctx tenv fresh env fmt "(.prim .sliceLen)" [ t ]
+          [] [ dst.ty ] mk_usize_ty [ x ]
+      in
+      F.pp_open_hovbox fmt ctx.indent_incr;
+      F.pp_print_string fmt "(.ite (.eq";
+      F.pp_print_space fmt ();
+      len fmt dst;
+      F.pp_print_space fmt ();
+      len fmt src;
+      F.pp_print_string fmt ")";
+      F.pp_print_space fmt ();
+      F.pp_print_string fmt "(.ok";
+      F.pp_print_space fmt ();
+      extract_deep_texpr span ctx tenv fresh env fmt ~expected:dst.ty src;
+      F.pp_print_string fmt ")";
+      F.pp_print_space fmt ();
+      F.pp_print_string fmt
+        ("(.fail " ^ deep_ty_def span ctx tenv dst.ty ^ " .panic))");
+      F.pp_close_box fmt ()
   | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); _ },
       [ ({ ty = TLiteral (TInt _ | TUInt _); _ } as a); _ ] )
     when Option.is_some (wrapping_builtin ctx fid) ->

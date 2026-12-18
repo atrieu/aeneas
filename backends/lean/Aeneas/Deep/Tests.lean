@@ -536,6 +536,54 @@ def arr_slice_set.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide))
 theorem arr_slice_set.deep_eq (a : Array Std.U32 4#usize) (x : Std.U32) :
     arr_slice_set a x = arr_slice_set.deep.denote (a ::ₑ x ::ₑ .nil) := by deep_rfl
 
+/-! ## Sub-slices -/
+
+def sub_slice.deep : DeepExpr ⟨[], []⟩ [SliceU32, .scalar (.u .Usize), .scalar (.u .Usize)] (.result SliceU32) :=
+  .call (.prim .sliceIndexRange) [U32T] [] [SliceU32, RangeU] (.result SliceU32) rfl rfl
+    (.cons (.var .zero)
+      (.cons (.ctor (.builtin .range) 0 [.scalar (.u .Usize)] [] [.scalar (.u .Usize), .scalar (.u .Usize)] rfl
+        (.cons (.var (.succ .zero)) (.cons (.var (.succ (.succ .zero))) .nil))) .nil))
+
+theorem sub_slice.deep_eq (s : Slice Std.U32) (i j : Std.Usize) :
+    sub_slice s i j = sub_slice.deep.denote (s ::ₑ i ::ₑ j ::ₑ .nil) := by deep_rfl
+
+/-- The sub-slice of an array (viewed as a slice), copied into the mutable slice of another
+by the model of `copy_from_slice` (the source, when the lengths are equal) -/
+def arr_copy_mid.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide))]
+    (.result (.array U32T (.lit 2 (by decide)))) :=
+  -- r=0, a=1
+  .let_ (.call (.prim .arrayRepeat) [U32T] [.lit 2 (by decide)] [U32T] (.array U32T (.lit 2 (by decide))) rfl rfl
+      (.cons (.uscalarLit .U32 0 (by decide)) .nil)) .var
+  -- s=0, back=1, r=2, a=3
+  (.bind (.call (.prim .arrayToSliceMut) [U32T] [.lit 2 (by decide)] [.array U32T (.lit 2 (by decide))]
+      (.result (.tuple [SliceU32, .arrow SliceU32 (.array U32T (.lit 2 (by decide)))])) rfl rfl
+      (.cons (.var .zero) .nil)) (.tuple (.cons .var (.cons .var .nil)))
+  (.bind (.call (.prim .sliceIndexRange) [U32T] [] [SliceU32, RangeU] (.result SliceU32) rfl rfl
+      (.cons (.call (.prim .arrayToSlice) [U32T] [.lit 4 (by decide)] [.array U32T (.lit 4 (by decide))] SliceU32
+          rfl rfl (.cons (.var (.succ (.succ (.succ .zero)))) .nil))
+        (.cons (.ctor (.builtin .range) 0 [.scalar (.u .Usize)] [] [.scalar (.u .Usize), .scalar (.u .Usize)] rfl
+          (.cons (.uscalarLit .Usize 1 (by decide)) (.cons (.uscalarLit .Usize 3 (by decide)) .nil))) .nil))) .var
+  -- s1=0, s=1, back=2, r=3, a=4
+  (.bind (.ite (.eq (.call (.prim .sliceLen) [U32T] [] [SliceU32] (.scalar (.u .Usize)) rfl rfl
+                      (.cons (.var (.succ .zero)) .nil))
+                    (.call (.prim .sliceLen) [U32T] [] [SliceU32] (.scalar (.u .Usize)) rfl rfl
+                      (.cons (.var .zero) .nil)))
+          (.ok (.var .zero)) (.fail SliceU32 .panic)) .var
+  -- s2=0, s1=1, s=2, back=3, r=4, a=5
+  (.ok (.app (.var (.succ (.succ (.succ .zero)))) (.var .zero))))))
+
+theorem arr_copy_mid.deep_eq (a : Array Std.U32 4#usize) :
+    arr_copy_mid a = arr_copy_mid.deep.denote (a ::ₑ .nil) := by deep_rfl
+
+def arr_full_get.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide))] (.result U32T) :=
+  .bind (.ok (.call (.prim .arrayToSlice) [U32T] [.lit 4 (by decide)] [.array U32T (.lit 4 (by decide))] SliceU32
+      rfl rfl (.cons (.var .zero) .nil))) .var
+    (.call (.prim .sliceIndex) [U32T] [] [SliceU32, .scalar (.u .Usize)] (.result U32T) rfl rfl
+      (.cons (.var .zero) (.cons (.uscalarLit .Usize 1 (by decide)) .nil)))
+
+theorem arr_full_get.deep_eq (a : Array Std.U32 4#usize) :
+    arr_full_get a = arr_full_get.deep.denote (a ::ₑ .nil) := by deep_rfl
+
 def arr_borrow.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide)), .scalar (.u .Usize)]
     (.result (.tuple [U32T, .arrow U32T (.array U32T (.lit 4 (by decide)))])) :=
   .call (.prim .arrayIndexMut) [U32T] [.lit 4 (by decide)]
@@ -598,6 +646,9 @@ example : (Compile.compile use_pair_swap.deep).toBool = true := by decide
 example : (Compile.compile vec_set.deep).toBool = true := by decide
 example : (Compile.compile arr_slice_set.deep).toBool = true := by decide
 example : (Compile.compile cmp_i8.deep).toBool = true := by decide
+example : (Compile.compile sub_slice.deep).toBool = true := by decide
+example : (Compile.compile arr_copy_mid.deep).toBool = true := by decide
+example : (Compile.compile arr_full_get.deep).toBool = true := by decide
 example : execOn cmp_i8.deep ((-3)#i8 ::ₑ 2#i8 ::ₑ .nil) = some .lt := by decide +kernel
 /-- The backward function of the borrow escapes: rejected by the closure check -/
 example : (match Compile.compile arr_borrow.deep with

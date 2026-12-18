@@ -685,6 +685,9 @@ inductive Prim where
   | arrayToSliceMut
   /-- `Ord::cmp` on `i8` (pure, returns an `Ordering`) -/
   | cmpI8
+  /-- `Index::index` on `[T]` at a `Range<usize>` (the `SliceIndex<Range<usize>, [T]>`
+  instance): the sub-slice from the start to the end (fails out of bounds) -/
+  | sliceIndexRange
   deriving DecidableEq, Repr
 
 /-- The signature and the implementation of each primitive: `.var 0` is the element type,
@@ -786,6 +789,10 @@ inductive Prim where
   | .cmpI8 =>
     ⟨⟨[.scalar (.i .I8), .scalar (.i .I8)], .adt (.builtin .ordering) [] []⟩,
      fun _ => core.cmp.impls.OrdI8.cmp⟩
+  | .sliceIndexRange =>
+    ⟨⟨[.slice (.var 0), .adt (.builtin .range) [.scalar (.u .Usize)] []], .result (.slice (.var 0))⟩,
+     fun ρ => @core.slice.index.Slice.index (tyAt ρ.types 0) (core.ops.range.Range Usize)
+       (Slice (tyAt ρ.types 0)) (core.slice.index.SliceIndexRangeUsizeSlice (tyAt ρ.types 0))⟩
 
 /-- A function name: a primitive, or a function of the crate -/
 inductive FunRef (F : Type) where

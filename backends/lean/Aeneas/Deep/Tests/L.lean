@@ -124,7 +124,10 @@ def fnsA : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "slice_iter" slice_iter.deep,
   compileTo "slice_into_iter" slice_into_iter.deep,
   compileTo "array_into_iter" array_into_iter.deep,
-  compileTo "slice_iter_next" slice_iter_next.deep]
+  compileTo "slice_iter_next" slice_iter_next.deep,
+  compileTo "sub_slice" sub_slice.deep,
+  compileTo "arr_copy_mid" arr_copy_mid.deep,
+  compileTo "arr_full_get" arr_full_get.deep]
 
 #guard fnsA.all (·.isSome)
 
@@ -185,6 +188,12 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 #guard runA "slice_iter_next" [1, 3, 0] [9, 10, 20, 30] == some ([1, 10, 1, 3, 1], [9, 10, 20, 30])
 #guard runA "slice_iter_next" [1, 3, 2] [9, 10, 20, 30] == some ([1, 30, 1, 3, 3], [9, 10, 20, 30])
 #guard runA "slice_iter_next" [1, 3, 3] [9, 10, 20, 30] == some ([0, 0, 1, 3, 3], [9, 10, 20, 30])
+-- a sub-slice: the offset of its first element, the length of the range
+#guard runA "sub_slice" [1, 4, 1, 3] [9, 10, 20, 30, 40] == some ([2, 2], [9, 10, 20, 30, 40])
+-- `copy_from_slice` of a sub-slice of the array: the backward function of the borrow returns the
+-- block of the slice (it has the length), the elements `1` and `2` of the argument
+#guard runA "arr_copy_mid" [0] [10, 20, 30, 40] == some ([1], [10, 20, 30, 40, 0, 0])
+#guard runA "arr_full_get" [0] [10, 20, 30, 40] == some ([20], [10, 20, 30, 40])
 
 /-! ## Scalars wider than a word
 

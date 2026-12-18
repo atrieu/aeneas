@@ -95,3 +95,23 @@ pub struct Sealed<T> {
 pub fn pass_sealed<T>(s: Sealed<T>) -> Sealed<T> {
     s
 }
+
+/// `&s[i..j]` on a slice: the primitive `sliceIndexRange`, a view of the slice's elements
+pub fn sub_first(s: &[u32], i: usize, j: usize) -> u32 {
+    let t = &s[i..j];
+    t[0]
+}
+
+/// `&b[2..6]` on an array (the primitive on the array viewed as a slice), copied into an
+/// array by `copy_from_slice`: the model, the source when the lengths are equal
+pub fn middle_bytes(b: &[u8; 8]) -> [u8; 4] {
+    let mut r = [0u8; 4];
+    r.copy_from_slice(&b[2..6]);
+    r
+}
+
+/// `&b[..]` on an array: the array viewed as a slice
+pub fn first_byte(b: &[u8; 4]) -> u8 {
+    let s = &b[..];
+    s[0]
+}

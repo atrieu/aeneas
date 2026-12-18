@@ -3905,6 +3905,91 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
       · rw [RepTuple_one]; exact (Rep_stepBy_range_usize hplat _ _ _ _).mpr rfl
       · simp only [List.map_cons, List.map_nil, pval_word, hws, hwe, hwk, List.cons_append, List.nil_append]
         rfl
+  case sliceIndexRange =>
+    split at hv
+    all_goals first | (cases hv; done) | contradiction | skip
+    rename_i a' len' s' e' _ hvals
+    simp only [Pure.pure, Except.pure] at hv
+    cases hv
+    have hT : subst R C (targs.getD 0 .unit) = (substs R C targs).getD 0 .unit := (getD_substs R C targs 0).symm
+    simp only [FunRef.sig, FunRef.def, Prim.def, substs, subst] at hls₀
+    obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀
+    obtain ⟨l₂, ls₂, rfl, hl₂, hls₂⟩ := layoutsAt_cons _ _ _ _ hls₁
+    obtain rfl := layoutsAt_nil _ _ hls₂
+    obtain ⟨le, hle, rfl⟩ := layoutAt_slice _ _ _ hl₁
+    have hle' : layoutAt (layoutF (maxDepth - 1)) ((substs R C targs).getD 0 .unit) = .ok le₀ := hle₀
+    rw [← hT, hle] at hle'
+    have hlele : le = le₀ := by injection hle'
+    subst hlele
+    have hl₂' : l₂ = .adt false [[.word, .word]] := by
+      have e : layoutAt (layoutF (maxDepth - 1)) (Ty.adt (N := N) (.builtin .range) [.scalar (.u .Usize)] []) =
+        .ok (.adt false [[.word, .word]]) := rfl
+      simp only [List.map_nil] at hl₂
+      rw [e] at hl₂; injection hl₂ with hl₂; exact hl₂.symm
+    subst hl₂'
+    simp only [FunRef.sig, FunRef.def, Prim.def, subst, Ty.result.injEq] at hout
+    have hlτ : l = .slice le := by
+      rw [layout_eq R C st hres, hout, layoutAt_slice_ok _ _ le hle] at hl; injection hl with hl; exact hl.symm
+    subst hlτ
+    have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
+    have hpS : (Ty.slice (targs.getD 0 .unit) : Ty N).plain := by simpa [Ty.plain, Ty.plainB] using hpT
+    obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA
+    rw [hvals] at hpA hrA
+    have hpa : pureE a' = true ∧ pureE len' = true ∧ pureE s' = true ∧ pureE e' = true := by simpa using hpA
+    refine StmtRes.ofRun W₀ R C prog hd _ [.bin .add a' (.bin .mul s' (word le.size)), .bin .sub e' s'] hsA
+      (by simp [pureE, pureE_word, hpa.1, hpa.2.2.1, hpa.2.2.2]) (fun e he => ?_) hlen (fun env r hr => ?_)
+    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
+      rcases he with rfl | rfl
+      · exact readsIn_bin _ _ _ (hrA _ (by simp)) (readsIn_bin _ _ _ (hrA _ (by simp)) (readsIn_word ctx _ _ _))
+      · exact readsIn_bin _ _ _ (hrA _ (by simp)) (hrA _ (by simp))
+    rw [Stmt.execU_call] at hr
+    obtain ⟨ys, hys, hcall⟩ := hmodel env
+    obtain ⟨NA, hrunA⟩ := hrunA env
+    refine ⟨NA, fun fr s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc hfree
+    refine ⟨s₁, hrun₁, hfr₁, ?_⟩
+    simp only [RelEnv] at hw₁
+    generalize hxe : xs' env = xe at hys hw₁
+    cases xe with | cons x₁ xe =>
+    cases xe with | cons x₂ xe =>
+    cases xe
+    obtain ⟨w₁, w₂, hr₁, ⟨w₃, w₄, hr₃, hr₄, rfl⟩, hws⟩ : ∃ w₁ w₂,
+        RepF (W₀.instW R C) fr s₁.mem (.slice le) (Ty.slice (targs.getD 0 .unit)) x₁ w₁ ∧
+        (∃ w₃ w₄, RepF (W₀.instW R C) fr s₁.mem (.adt false [[.word, .word]])
+          (Ty.adt (.builtin .range) [.scalar (.u .Usize)] []) x₂ w₃ ∧ w₄ = [] ∧ w₂ = w₃ ++ w₄) ∧
+        as.vals.map (pval s₁.loc) = w₁ ++ w₂ := hw₁
+    subst hr₄
+    have hr₃' := (Rep_range_usize hplat (W₀.instW R C) s₁.mem x₂ w₃).mp hr₃.1
+    subst hr₃'
+    -- the model: the elements of the range
+    have happ := fnApply2 (denote_subst _ targs cargs (Ty.slice (.var 0))) rfl
+      (T := (Ty.result (.slice (.var 0)) : Ty N).denote (Ty.argEnv (W₀.instW R C).env targs cargs))
+      (FunRef.impl (N := N) (F := F) (.prim .sliceIndexRange) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys x₁ x₂
+      hys
+    have hm : HEq (callImplR (.prim .sliceIndexRange) targs cargs inputs τ h₁ h₂ (args.denote env)) _ :=
+      hcall.trans (happ.trans (heq_slice_index_range (tyAt_denote _ targs 0) _ x₁ (cast_heq _ _) x₂))
+    have hτT : τ.denote (W₀.instW R C).env = Slice ((targs.getD 0 .unit).denote (W₀.instW R C).env) :=
+      denote_eq_of_subst W₀ R C (α' := Ty.slice (targs.getD 0 .unit)) hout
+    obtain ⟨hab, hb, hval⟩ := slice_index_range_ok x₁ x₂ _ (ofResult_heq hτT _ _ hm r hr)
+    obtain ⟨off, hw₁, htop, hrv⟩ := Rep_subslice _ s₁.mem le (targs.getD 0 .unit) x₁ (cast hτT r) _ _ hab hb hval
+      w₁ hr₁.1
+    subst hw₁
+    rw [hvals] at hws
+    simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.cons.injEq] at hws
+    obtain ⟨hwa, -, hws', hwe', -⟩ := hws
+    have e2 : [.bin .add a' (.bin .mul s' (word le.size)), .bin .sub e' s'].map (pval s₁.loc) =
+        [UInt64.ofNat (off + x₂.start.val * le.size), UInt64.ofNat (x₂.end.val - x₂.start.val)] := by
+      simp only [List.map_cons, List.map_nil, pval, L.BinOp.eval, pval_word, hwa, hws', hwe',
+        UInt64.ofNat_add, UInt64.ofNat_mul, UInt64.ofNat_sub hab]
+    rw [e2]
+    -- the sub-slice reads what the slice reads
+    have hok₁ := hfr₁.1.ok
+    have hbd : off + (Slice.val x₁).length * le.size < 2 ^ 64 :=
+      Nat.lt_of_le_of_lt htop (Nat.lt_of_le_of_lt hok₁.1 hok₁.2)
+    refine RepF.of_rep W₀ R C hres hl hok₁ ?_ fun _ a ha hf =>
+      (hr₁.2 hpS).2 a ha (fpW_subslice hab hb (slice_length_lt hplat x₁) hbd a hf)
+    exact (Rep_transport W₀ R C (α' := Ty.slice (targs.getD 0 .unit)) hpτ hpS hout r (cast hτT r)
+      (cast_heq hτT r).symm s₁.mem _ _).mpr hrv
 
 /-! ### The borrows -/
 
