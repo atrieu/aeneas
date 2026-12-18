@@ -19,6 +19,12 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   its deep term, which the drivers take as the body of the function, and the proof that it
   meets the repository's contract. `pipeline.sh` copies it to `Curve25519Dalek/SubtleModels.lean` in the clone; the
   generator files import it.
+- `Models.lean`: the models of the other external functions the crate calls at closed
+  instances, `core::array::from_fn` at the two closures of the field arithmetic
+  (`FieldElement51::sub`, `negate`: the five calls of the closure, then the array; `deep_eq`
+  proved from the definition of Aeneas, `from_fn_five`, no assumption) and `zeroize` on `bool`
+  (`false`, from the contract of the repository, `RustAx.zeroize`). `pipeline.sh` copies it to
+  `Curve25519Dalek/Models.lean` in the clone; `TargetsDalek.lean` imports it.
 - `TargetsDalek.lean`: the dispatchers on the target (the 15 functions of the public API whose
   body differs between the four configurations, `Scalar::add`, `Scalar::invert`,
   `MontgomeryPoint::mul_base`, …) at each configuration (`#deep_targets`: the call of the
@@ -72,3 +78,4 @@ which end a stage).
 |---|---|---|---|---|---|---|---|
 | S0 (2026-12-17, the measure) | 617 / 1,640 | 227 / 649 | 102 / 222 | 630 / 1,640 | 231 / 649 | 102 / 222 | 1,451 / 1,946 |
 | S1 (2026-12-18, the target; the outputs at `64bit-tables`) | 619 / 1,640 | 229 / 649 | 102 / 222 | 632 / 1,640 | 233 / 649 | 102 / 222 | 1,465 / 1,946 |
+| S2 (2026-12-18, `from_fn`, `zeroize` on `bool`: X25519 closed) | 805 / 1,642 | 344 / 651 | 144 / 229 | 820 / 1,642 | 349 / 651 | 144 / 229 | 1,470 / 1,949 |

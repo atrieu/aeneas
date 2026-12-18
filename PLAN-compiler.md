@@ -4362,3 +4362,71 @@ of an assertion in `read_le_u64_into`, in the residue.)
 **Next:** stage 2, `core::array::from_fn`: alone it closes 100 instances of the target and
 three entry points (the addition of points, `decompress`, the compression of Ristretto), and
 X25519 with the model of `zeroize` on `bool`.
+
+### Dalek coverage, stage 2: `core::array::from_fn` (2026-12-18)
+
+`&FieldElement51 - &FieldElement51` and `FieldElement51::negate` (64-bit backend) build their
+limbs with `core::array::from_fn` at a closure: the call was a leaf, and every function above
+them open (212 instances of the target hung on `sub` alone). They compile now, through the
+mechanism of the instances of the closed world, with models proved equal to the definition.
+With the model of `zeroize` on `bool`, X25519 is closed: the first milestone of the plan.
+
+**The printer** (`ExtractDeep.ml`, `takes_closure`). A function with trait clauses and without a
+body called at a closed instance is a function of the closed world of its own,
+`f__TYPES__IMPLS` (since the models of `subtle`), but the builtins were not: Aeneas gives them a
+Lean definition, which `deep_unfold%` unfolds. The builtins which take a closure (a clause on
+`Fn`, `FnMut` or `FnOnce`) are now: their definitions are combinators (`from_fn` is a loop in a
+state monad, `Vector.ofFnM` in `StateT`), which do not unfold to calls. The call site passes the
+instance to `deep_unfold%`, which tries the unfolding first and falls back on the call of the
+instance: the caller compiles, and its denotation theorem is still by `rfl` (the entry of the
+instance in the table is the shallow call). The other builtins are as before. On the tests,
+only `deep-models.rs` changes, with its new case (`fill`, `from_fn` at a closure: the call is the
+instance, and `fill.deep` compiles); the 16 other crates translated with `-deep` give the same
+files. On dalek, `Types.lean` and `Funs.lean` are the committed ones byte for byte; `Deep.lean`
+gains the two instances (the closures of `sub` and `negate`, five limbs: `core_array_from_fn__
+u64_…_sub_closure_5__…_CoreOpsFunctionFnMutTupleUsizeU64`) and their call sites. The instances of
+`from_fn` at a generic `N` (`compress_batch`, …) are not closed: generic API, stage 10.
+
+**The models** (`build/dalek-trial/Models.lean`, copied to `Curve25519Dalek/Models.lean`; the
+generators import it through `TargetsDalek.lean`).
+- `from_fn_five`: `from_fn 5 inst c` is the five calls of `call_mut`, in order, threading the
+  state of the closure, then the array, for any closure (by `simp`: `Vector.ofFnM_succ` and the
+  laws of `StateT` over `Result`; then the kernel, which matches the projections with the tuple
+  patterns and the pushes with the list). `fromFnLimbs` is the deep term of those calls at a
+  closure whose `call_mut` is a function of the closed world; each instance is `fromFnLimbs` at
+  its `call_mut`, with `deep_eq` (the function of the closed world is the denotation of its
+  term) by `from_fn_five` and `deep_rfl`. No assumption: `from_fn` is a definition of Aeneas.
+- `zeroize` on `bool`, which the ladder of X25519 calls on its last bit: the repository declares
+  it opaque, with the contract that it returns the default value (`RustAx.zeroize`, through
+  `zeroize.Zeroize.Blanket.zeroize_eq`). The model is `false`, its theorem by the contract: the
+  axioms are the usual three and `RustAx.zeroize`, which is in the trusted base of the
+  repository already. The C stores the value; the volatile write of `zeroize`, which keeps a C
+  compiler from removing the store, is not modeled.
+
+In the C a model is straight-line code: the five calls, each returning a limb and the state,
+then the array literal.
+
+**On curve25519-dalek** (run S2, at `64bit-tables`). The C has the 1,354 functions of stage 1
+byte for byte and five more (`sub`, `negate`, the two instances of `from_fn`, `zeroize` on
+`bool`): 1,359 of 1,632 instances; the L program 1,414 of 1,632; 1,470 of the 1,949 terms
+compile to the IR.
+
+| | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | C, every instance |
+|---|---|---|---|---|
+| stage 1 | 229 of 649 | 102 of 222 | 233 of 649 | 619 of 1,640 |
+| stage 2 | 344 of 651 (52%) | 144 of 229 (62%) | 349 of 651 | 805 of 1,642 (49%) |
+
+Stage 0 said 329 of the target for stage 2 alone; the model of `zeroize` on `bool` (stage 5)
+closes the rest. **X25519 is closed**, in C and in L: `MontgomeryPoint::mul_clamped` and its 48
+instances (the ladder, `differential_add_and_double`, the field arithmetic). Five of the 19
+entry points are closed: X25519, `CompressedEdwardsY::decompress`, `EdwardsPoint::compress`,
+`&EdwardsPoint + &EdwardsPoint`, `RistrettoPoint::compress`. The others wait for: stage 7 alone
+(Ristretto's `decompress` and `from_uniform_bytes`); stages 3 and 6 (the scalars:
+`from_bytes_mod_order`, `_wide`, `from_canonical_bytes`, `+`, `-`, `*`, `invert`); stages 4, 6 and
+9 (the multiplications of a point by a scalar); all of 3 to 9 but 5 (those by the base point).
+
+**Next: stages 3 and 6 together.** Alone each closes little (6 and 13 instances of the target),
+since the arithmetic of `Scalar52` needs both (`wrapping_sub` and `wrapping_mul` in its loops, the
+back function of its `IndexMut`); together they close 73 (417 of 651) and the eight entry points
+of the scalars (186 of the 229 reachable from the entry points: 81%). Stage 7 alone closes the two
+of Ristretto (+9); stages 9 and 4 then the multiplications of points.

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The dalek pipeline on the main repository (./curve25519-dalek): build its deep terms (with the
-# models of `subtle`, SubtleModels.lean, and the dispatchers at the configurations,
-# TargetsDalek.lean), the
+# models of `subtle`, SubtleModels.lean, the other models, Models.lean, and the dispatchers at
+# the configurations, TargetsDalek.lean), the
 # coverage report, the C (compiled by cc) and the L program at the configuration 64bit-tables,
 # the closure of the two outputs.
 # Usage: pipeline.sh TAG [--translate]
@@ -16,6 +16,9 @@ cd curve25519-dalek/curve25519-dalek/lean
 # the Lean models of the scalar operations of `subtle` (their deep terms are the bodies of these
 # functions in the programs)
 cp "$trial/SubtleModels.lean" Curve25519Dalek/SubtleModels.lean
+# the models of the other external functions (`core::array::from_fn` at the closures of the
+# field arithmetic, `zeroize` on `bool`)
+cp "$trial/Models.lean" Curve25519Dalek/Models.lean
 # the dispatchers on the target at each configuration (`#deep_targets`); the generators import
 # this module, which imports the models
 cp "$trial/TargetsDalek.lean" Curve25519Dalek/Targets.lean

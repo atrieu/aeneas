@@ -110,13 +110,60 @@ def use_mystery_twice (x : Std.U32) : Result Std.U32 := do
   let i ← mystery U32.Insts.Deep_modelsBump x 1#u8
   mystery U32.Insts.Deep_modelsBump i 2#u8
 
+/-- [deep_models::fill::{closure}]
+    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+@[reducible]
+def fill.closure := Array Std.U32 4#usize
+
+/-- [deep_models::fill::{impl core::ops::function::FnMut<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_mut]:
+    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut
+  (c : fill.closure) (tupled_args : Std.Usize) :
+  Result (Std.U32 × fill.closure)
+  := do
+  let i ← Array.index_usize c tupled_args
+  let i1 ← i + 1#u32
+  ok (i1, c)
+
+/-- [deep_models::fill::{impl core::ops::function::FnOnce<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_once]:
+    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once
+  (c : fill.closure) (i : Std.Usize) : Result Std.U32 := do
+  let (i1, _) ←
+    fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut c i
+  ok i1
+
+/-- Trait implementation: [deep_models::fill::{impl core::ops::function::FnOnce<(usize,), u32> for deep_models::fill::{closure}<'_0>}]
+    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+@[reducible]
+def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32 :
+  core.ops.function.FnOnce fill.closure Std.Usize Std.U32 := {
+  call_once := fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once
+}
+
+/-- Trait implementation: [deep_models::fill::{impl core::ops::function::FnMut<(usize,), u32> for deep_models::fill::{closure}<'_0>}]
+    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+@[reducible]
+def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 :
+  core.ops.function.FnMut fill.closure Std.Usize Std.U32 := {
+  FnOnceInst := fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32
+  call_mut := fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut
+}
+
+/-- [deep_models::fill]:
+    Source: 'tests/src/deep-models.rs', lines 82:0-84:1
+    Visibility: public -/
+def fill (a : Array Std.U32 4#usize) : Result (Array Std.U32 4#usize) := do
+  core.array.from_fn 4#usize
+    fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 a
+
 /-- [deep_models::Sealed]
-    Source: 'tests/src/deep-models.rs', lines 83:0-86:1
+    Source: 'tests/src/deep-models.rs', lines 90:0-93:1
     Visibility: public -/
 axiom Sealed (T : Type _) : Type
 
 /-- [deep_models::pass_sealed]:
-    Source: 'tests/src/deep-models.rs', lines 88:0-90:1
+    Source: 'tests/src/deep-models.rs', lines 95:0-97:1
     Visibility: public -/
 def pass_sealed {T : Type _} (s : Sealed T) : Result (Sealed T) := do
   ok s
@@ -146,9 +193,13 @@ inductive FunName where
   | use_bump_if
   | use_mystery
   | use_mystery_twice
+  | fill
   | pass_sealed
   | U32_Insts_Deep_modelsBump_bump
+  | fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32_call_mut
+  | fill_closure_Insts_CoreOpsFunctionFnOnceTupleUsizeU32_call_once
   | mystery__u32__U32_Insts_Deep_modelsBump
+  | core_array_from_fn__u32_fill_closure_4__fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32
   deriving Repr
 
 instance : Aeneas.Deep.FunNames FunName TypeName where
@@ -164,6 +215,10 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
       (.result (.scalar (.u .U32)))⟩, fun _ => use_mystery⟩
     | FunName.use_mystery_twice => ⟨⟨[(.scalar (.u .U32))],
       (.result (.scalar (.u .U32)))⟩, fun _ => use_mystery_twice⟩
+    | FunName.fill =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide)))],
+      (.result (.array (.scalar (.u .U32)) (.lit 4 (by decide))))⟩,
+      fun _ => fill⟩
     | FunName.pass_sealed =>
       ⟨⟨[(.adt (.crate TypeName.Sealed) [(.var 0)] [])],
       (.result (.adt (.crate TypeName.Sealed) [(.var 0)] []))⟩,
@@ -171,11 +226,26 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
     | FunName.U32_Insts_Deep_modelsBump_bump => ⟨⟨[(.scalar (.u .U32))],
       (.result (.scalar (.u .U32)))⟩,
       fun _ => U32.Insts.Deep_modelsBump.bump⟩
+    | FunName.fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32_call_mut =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))],
+      (.result (.tuple [(.scalar (.u .U32)), (.array (.scalar (.u .U32)) (.lit 4 (by decide)))]))⟩,
+      fun _ => fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut⟩
+    | FunName.fill_closure_Insts_CoreOpsFunctionFnOnceTupleUsizeU32_call_once =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))],
+      (.result (.scalar (.u .U32)))⟩,
+      fun _ => fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once⟩
     | FunName.mystery__u32__U32_Insts_Deep_modelsBump =>
       ⟨⟨[(.scalar (.u .U32)), (.scalar (.u .U8))],
       (.result (.scalar (.u .U32)))⟩,
       fun _ => fun (i : Std.U32) (i1 : Std.U8) =>
         (mystery U32.Insts.Deep_modelsBump i i1 : Result Std.U32)⟩
+    | FunName.core_array_from_fn__u32_fill_closure_4__fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32 =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide)))],
+      (.result (.array (.scalar (.u .U32)) (.lit 4 (by decide))))⟩,
+      fun _ => fun (c : fill.closure) =>
+        (core.array.from_fn 4#usize
+          fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 c : Result
+          (Array Std.U32 4#usize))⟩
 
 /-- The globals of the crate -/
 inductive GlobalName where
@@ -358,8 +428,70 @@ theorem use_mystery_twice.deep_eq (x : Std.U32) :
       (x ::ₑ Aeneas.Deep.Env.nil)
   := by deep_rfl
 
+/-- [deep_models::fill::{impl core::ops::function::FnMut<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_mut]:
+    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))]
+    (.result (.tuple [(.scalar (.u .U32)), (.array (.scalar (.u .U32)) (.lit 4 (by decide)))]))
+  :=
+  (.bind
+    (.call (.prim .arrayIndex) [(.scalar (.u .U32))] [(.lit 4 (by decide))] [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))] (.result (.scalar (.u .U32))) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))) .var
+  (.bind
+    (.scalarBinop .add (.u .U32) (.var .zero) (.uscalarLit .U32 1 (by decide)))
+    .var
+  (.ok (.tuple (.cons (.var .zero) (.cons (.var (.succ (.succ .zero))) .nil))))))
+
+theorem fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut.deep_eq
+  (c : fill.closure) (tupled_args : Std.Usize) :
+  fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut c tupled_args =
+    Aeneas.Deep.Expr.denote
+      (fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut.deep)
+      (c ::ₑ tupled_args ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::fill::{impl core::ops::function::FnOnce<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_once]:
+    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))]
+    (.result (.scalar (.u .U32))) :=
+  (.bind
+    (.call (.crate FunName.fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32_call_mut) [] [] [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))] (.result (.tuple [(.scalar (.u .U32)), (.array (.scalar (.u .U32)) (.lit 4 (by decide)))])) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
+    (.tuple (.cons .var (.cons .ignore .nil)))
+  (.ok (.var .zero)))
+
+theorem fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once.deep_eq
+  (c : fill.closure) (i : Std.Usize) :
+  fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once c i =
+    Aeneas.Deep.Expr.denote
+      (fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once.deep)
+      (c ::ₑ i ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::fill]:
+    Source: 'tests/src/deep-models.rs', lines 82:0-84:1
+    Visibility: public -/
+def fill.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U32)) (.lit 4 (by decide)))]
+    (.result (.array (.scalar (.u .U32)) (.lit 4 (by decide)))) :=
+  (deep_unfold% (.fn "core::array::from_fn")
+    (.arrow (.array (.scalar (.u .U32)) (.lit 4 (by decide))) (.result (.array (.scalar (.u .U32)) (.lit 4 (by decide)))))
+    (fun (c : fill.closure) =>
+    (core.array.from_fn 4#usize
+      fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 c : Result (Array
+      Std.U32 4#usize))) [(.var .zero)]
+    FunName.core_array_from_fn__u32_fill_closure_4__fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32)
+
+theorem fill.deep_eq (a : Array Std.U32 4#usize) :
+  fill a = Aeneas.Deep.Expr.denote (fill.deep) (a ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
 /-- [deep_models::pass_sealed]:
-    Source: 'tests/src/deep-models.rs', lines 88:0-90:1
+    Source: 'tests/src/deep-models.rs', lines 95:0-97:1
     Visibility: public -/
 def pass_sealed.deep {T : Type _} :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[T], []⟩

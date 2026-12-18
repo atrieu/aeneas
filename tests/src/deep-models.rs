@@ -76,6 +76,13 @@ pub fn use_mystery_twice(x: u32) -> u32 {
     mystery(mystery(x, 1), 2)
 }
 
+/// `core::array::from_fn` at a closure: a builtin which takes a closure, whose Lean model fills
+/// the array in a state monad (it does not unfold to calls); its call is the function of the
+/// closed world for this instance, which a model can define
+pub fn fill(a: [u32; 4]) -> [u32; 4] {
+    core::array::from_fn(|i| a[i] + 1)
+}
+
 /// A type without a definition (as the type of another crate): its variants, its eliminator
 /// and its instances are read from its Lean model when the generated file is elaborated.
 /// Here the model is an axiom, and the type is opaque.

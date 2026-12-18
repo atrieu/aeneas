@@ -393,8 +393,9 @@ let closed_fun_info (id : FunDeclId.id) (lp : (LoopId.id * bool) option) :
   Hashtbl.find_opt fun_world (fun_world_key id lp)
 
 (** An instance of the closed world: an opaque function with trait clauses (a
-    function of another crate, which the user declares in Lean), at type
-    arguments and trait instances without parameters. It is a constructor of
+    function of another crate, which the user declares in Lean, or a builtin
+    which takes a closure), at type arguments and trait instances without
+    parameters. It is a constructor of
     [FunName] of its own, named after the function and the arguments, whose
     implementation is the function at these arguments; its body, if any, is a
     model given by the user (a deep term of that name). The call sites refer to
@@ -1126,11 +1127,33 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
   Hashtbl.reset fun_instances;
   fun_instances_order := [];
   let closed_tenv = mk_deep_tyenv empty_generic_params false in
+  (* A builtin which takes a closure (a clause on [Fn], [FnMut] or [FnOnce]):
+     its Lean model is a combinator ([core.array.from_fn] fills the array in a
+     state monad), which [deep_unfold%] does not unfold to code. Its instances
+     are functions of the closed world, as those of the functions without a
+     body, which a model can define. The other builtins are not: their Lean
+     models are unfolded, or they are leaves. *)
+  let takes_closure (decl : fun_decl) : bool =
+    List.exists
+      (fun (tp : trait_param) ->
+        match TraitDeclId.Map.find_opt tp.trait_id ctx.trans_trait_decls with
+        | Some d ->
+            List.mem
+              (name_to_string ctx d.item_meta.name)
+              [
+                "core::ops::function::Fn";
+                "core::ops::function::FnMut";
+                "core::ops::function::FnOnce";
+              ]
+        | None -> false)
+      decl.signature.generics.trait_clauses
+  in
   let register_instance (span : Meta.span) (fid : FunDeclId.id)
       (generics : generic_args) : unit =
     match FunDeclId.Map.find_opt fid ctx.trans_funs with
     | Some { f = decl; _ }
-      when decl.body = None && decl.builtin_info = None
+      when decl.body = None
+           && (decl.builtin_info = None || takes_closure decl)
            && decl.signature.generics.trait_clauses <> []
            && closed_fun_info fid None = None -> (
         match fun_instance_ctor span ctx fid generics with

@@ -332,7 +332,17 @@ denotes the shallow code (whose definitions the kernel unfolds as the elaborator
   leaf: the caller compiles, and the function is one more function without a body of the
   closed world, which a model can define (below).
 
-  Tests: `Aeneas/Deep/Tests/Model.lean`, `tests/src/deep-models.rs`.
+  The builtins which take a closure (a clause on `Fn`, `FnMut` or `FnOnce`: `core::array::from_fn`)
+  are treated the same way, although Aeneas gives them a Lean definition: a combinator (a loop
+  in a state monad, for `from_fn`), which does not unfold to calls. At a closed closure (its
+  state a closed type, its implementation without arguments) the instance is a function of
+  the closed world, `core_array_from_fn__u32_fill_closure_4__fill_closure_Insts_…`, and its
+  model can be proved equal to the definition: no assumption (the dalek trial does it for the
+  two closures of its field arithmetic, `build/dalek-trial/Models.lean`). The other builtins
+  are not: their definitions are unfolded, or their calls stay leaves.
+
+  Tests: `Aeneas/Deep/Tests/Model.lean`, `tests/src/deep-models.rs` (`fill`, `from_fn` at a
+  closure).
 
 A function of the closed world which is *opaque* in Lean (an external function declared with
 a contract) has no definition to unfold and no deep term: the compiled program calls it by
@@ -345,7 +355,12 @@ the operations of `subtle` (`build/dalek-trial/SubtleModels.lean`: the scalar op
 of generic functions the crate calls, with a loop each, and `CtOption::new`, the constructor
 of the structure described from its Lean model; the models are written without a branch on
 the secret, each is proved to meet the contract the repository declares, and the
-repository's contracts follow from the assumption).
+repository's contracts follow from the assumption). `build/dalek-trial/Models.lean` gives the
+bodies of `core::array::from_fn` at the two closures of the field arithmetic (the five calls of
+the closure, then the array: proved equal to the definition of Aeneas, no assumption) and of
+`zeroize` on `bool` (`false`, by the contract the repository declares for `zeroize`; the model
+is the value, and the C stores it: nothing keeps a C compiler from removing the store, which
+the volatile write of `zeroize` is for).
 
 ### Crates translated for several targets
 

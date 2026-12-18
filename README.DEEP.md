@@ -322,7 +322,7 @@ theorem mul_limbs_l (hplat : System.Platform.numBits = 64) (a b r : Array U64 4#
 ```
 
 These theorems depend on the axioms of `fn_correctU`; `l_correct` adds the two
-`native_decide`. On curve25519-dalek the compiler covers 1,409 of the 1,629 functions; the
+`native_decide`. On curve25519-dalek the compiler covers 1,414 of the 1,632 functions; the
 theorem is instantiated on the test crate (`Tests/LCrate.lean`; `Tests/LRec.lean` for its
 recursive functions, whose groups are stated by hand) and on modinv, not on dalek yet. That
 the program `#deep_l` prints is `lProg` is a check (`#guard`, in the modinv example), not a
@@ -340,9 +340,10 @@ theorem.
 - **IR and C.** The deep test crate (`Aeneas/Deep/Tests`): 40/43 terms compile (the 3
   refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
   repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
-  `curve25519-dalek/lean`, at `0040d7b0`; the configuration `64bit-tables`): 1,465/1,946
-  terms compile, 1,354/1,629 functions (20 of them models of `subtle`, 13 the dispatchers on
-  the target at that configuration) print to clang-clean C (24,038 lines)
+  `curve25519-dalek/lean`, at `0040d7b0`; the configuration `64bit-tables`): 1,470/1,949
+  terms compile, 1,359/1,632 functions (23 of them models: 20 of `subtle`, 2 of
+  `core::array::from_fn` at the closures of the field arithmetic, `zeroize` on `bool`; 13 the
+  dispatchers on the target at that configuration) print to clang-clean C (24,092 lines)
   under the proved ownership discipline, which refuses 55 instances (32 loops over a body
   with no IR, 18 loops whose state holds two views, and the 5 the former check refused).
   The 28 which use a structure holding a vector print since phase M.5 (the memory semantics
@@ -358,11 +359,12 @@ theorem.
   `#deep_report check`); `#deep_c` and `#deep_l` write the graph of their output
   (`closure := "file"`: every instance, the causes of its refusal, the instances its deep
   term refers to), and `#deep_closure` measures it from a set of roots, by cause or by
-  groups of causes. On dalek: 619 of the 1,640 instances of the C are closed (37%), 229 of
-  649 for the configuration `64bit-tables`, 102 of the 222 which 19 entry points of that
-  configuration reach; of these entry points `EdwardsPoint::compress` is closed, the
-  addition of points and `decompress` wait for one construct (`core::array::from_fn`), and
-  the multiplications for several (`PLAN-compiler.md`, "Dalek coverage").
+  groups of causes. On dalek: 805 of the 1,642 instances of the C are closed (49%), 344 of
+  651 for the configuration `64bit-tables`, 144 of the 229 which 19 entry points of that
+  configuration reach; five of these entry points are closed (X25519, `decompress` and
+  `compress` of the Edwards points, their addition, `compress` of Ristretto), the scalars wait
+  for the wrapping arithmetic and a back function, the multiplications for several constructs
+  (`PLAN-compiler.md`, "Dalek coverage").
 - **Crates translated for several targets** (`Target.lean`, `#deep_targets`). A function whose
   body differs between the configurations is a dispatcher on the opaque `target`
   (`let tgt ← get_target; if tgt = "64bit-tables" then f.«64bit-tables» x else …`), whose deep
@@ -381,7 +383,9 @@ theorem.
   when it is made of calls only (`Into::into`, `subtle`'s `conditional_negate` and
   `conditional_swap`, dalek's `is_identity`: 70 leaves of dalek), and, when the function has
   no body, is the call of a function of the closed world for this instance
-  (`f__types__instances`: `ct_eq` on `[u8]`, `conditional_select` on `[u8; 32]`). The
+  (`f__types__instances`: `ct_eq` on `[u8]`, `conditional_select` on `[u8; 32]`); so is a
+  builtin which takes a closure, at a closed closure (`core::array::from_fn`, whose model is
+  proved equal to Aeneas's definition). The
   opaque external functions get a body from a model given next to the crate: for dalek,
   `build/dalek-trial/SubtleModels.lean` models the 20 operations of `subtle` the crate calls
   (the scalar operations, the two instances above, with a loop each, and `CtOption::new`;
@@ -409,10 +413,10 @@ theorem.
   returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
-  Dalek: 1,409/1,629 functions (the 1,609 instances of the crate at `64bit-tables`, the 13
-  dispatchers among them, and 20 models of `subtle`),
+  Dalek: 1,414/1,632 functions (the 1,609 instances of the crate at `64bit-tables`, the 13
+  dispatchers among them, and 23 models: `subtle`, `from_fn`, `zeroize` on `bool`),
   including the field and scalar multiplications of the 64-bit backend, the constant-time
-  selections and comparisons and the Montgomery ladder; of the others, 205 do not compile to
+  selections and comparisons and the Montgomery ladder; of the others, 203 do not compile to
   the IR, 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),
   6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)

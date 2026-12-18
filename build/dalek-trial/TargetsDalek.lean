@@ -1,5 +1,6 @@
 module
 public import Curve25519Dalek.SubtleModels
+public import Curve25519Dalek.Models
 public import Aeneas.Deep.Target
 @[expose] public section
 
@@ -15,6 +16,6 @@ configuration, the deep term of the call of its branch, with its denotation theo
 its branches call functions with trait clauses (leaves).
 
 `pipeline.sh` copies this file to `Curve25519Dalek/Targets.lean` in the clone and builds it;
-the generators import it. -/
+the generators import it (and through it the models, `SubtleModels.lean` and `Models.lean`). -/
 
 #deep_targets Curve25519Dalek ["64bit-tables", "64bit-notables", "32bit-tables", "32bit-notables"]
