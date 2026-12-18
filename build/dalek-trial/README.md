@@ -45,7 +45,8 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   ownership discipline, the calls of an expression as statements), `c/dalek-M5.c` the one
   with the structures which hold a view (phase M.5: the 28 instances of
   `VartimePrecomputedStraus`), `c/dalek-S7.c` and `l/dalek-S7.l` those of run S7 (the dalek
-  coverage plan, stage 7), kept to compare later runs with.
+  coverage plan, stage 7), `c/dalek-S4i.c` and `l/dalek-S4i.l` those of run S4i (stage 4),
+  kept to compare later runs with.
 - `ClosureDalek.lean` (`#deep_closure`): the closure of the two outputs, from the graphs the
   generators write next to them (`c/dalek.c.closure`, `l/dalek.l.closure`): the instances
   whose whole call tree is in the output, the entry points which are closed and what keeps
@@ -85,3 +86,4 @@ which end a stage).
 | S2 (2026-12-18, `from_fn`, `zeroize` on `bool`: X25519 closed) | 805 / 1,642 | 344 / 651 | 144 / 229 | 820 / 1,642 | 349 / 651 | 144 / 229 | 1,470 / 1,949 |
 | S3 (2026-12-18, the wrapping arithmetic, the borrow functions inlined: the scalars closed) | 941 / 1,642 | 413 / 651 | 185 / 228 | 960 / 1,642 | 419 / 651 | 185 / 228 | 1,486 / 1,949 |
 | S7 (2026-12-18, the sub-slices, `copy_from_slice`: Ristretto's `decompress` and `from_uniform_bytes` closed) | 949 / 1,642 | 416 / 651 | 188 / 228 | 968 / 1,642 | 422 / 651 | 188 / 228 | 1,494 / 1,949 |
+| S4i (2026-12-18, the instances of the functions with trait clauses: the lookup tables) | 1,097 / 1,710 | 476 / 679 | 207 / 243 | 1,116 / 1,710 | 482 / 679 | 207 / 243 | 1,638 / 2,013 |

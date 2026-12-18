@@ -329,18 +329,30 @@ denotes the shallow code (whose definitions the kernel unfolds as the elaborator
   body written out: `x.into()` at an instance of `From` is the call of the `from` of the
   instance (`core.convert.IntoFrom.into inst x` is `inst.from x`), `subtle`'s
   `conditional_negate` at a field element is its negation then its `conditional_assign`.
-- **Functions without a body at trait instances.** A function with trait clauses is not a
-  function of the closed world (its clauses are not described). When it has no body (the
-  function of another crate, an opaque function) and is called with all its arguments at
-  closed types and at trait implementations without arguments, the instance is: the printer
-  adds the constructor `FunName.f__TYPES__IMPLS` (the type and const generic arguments, then
-  the implementations: `Slice_Insts_SubtleConstantTimeEq_ct_eq__u8__U8_Insts_SubtleConstantTimeEq`)
-  with the entry `⟨⟨inputs, output⟩, fun _ => fun (x : T₁) … => (f inst x … : T)⟩`, and passes
-  the constructor to `deep_unfold%` as a last argument. When the Lean definition does not
-  unfold (an opaque constant, an axiom), the elaborator produces the call of this function,
+- **Functions with trait clauses at trait instances.** A function with trait clauses is not
+  a function of the closed world (its clauses are not described). When it is called with all
+  its arguments at closed types and at trait implementations (a blanket implementation at a
+  type is named with its arguments), the instance is: the printer adds the constructor
+  `FunName.f__TYPES__IMPLS` (the type and const generic arguments, then the implementations:
+  `Slice_Insts_SubtleConstantTimeEq_ct_eq__u8__U8_Insts_SubtleConstantTimeEq`) with the entry
+  `⟨⟨inputs, output⟩, fun _ => fun (x : T₁) … => (f inst x … : T)⟩`, and passes the
+  constructor to `deep_unfold%` as a last argument. When the Lean definition does not unfold
+  to calls (an opaque constant, an axiom, a body with a branch or a loop), the elaborator
+  produces the call of this function,
   `.call (.crate FunName.f__TYPES__IMPLS) [] [] inputs output rfl rfl args`, in place of the
-  leaf: the caller compiles, and the function is one more function without a body of the
-  closed world, which a model can define (below).
+  leaf: the caller compiles. The body of the instance:
+  - for a function of the crate (and for its loops and the bodies of its loops, whose calls
+    are instances too), the body of the function at the arguments: the printer substitutes
+    the type, const-generic and trait arguments in the body, resolves the calls of the
+    methods of the trait instances to the functions the implementations give
+    (`inst.method x` is `Impl.method x`, which the kernel unfolds the instance to), and
+    prints the deep term `f__TYPES__IMPLS.deep` with its theorem
+    `f inst x … = f__TYPES__IMPLS.deep.denote (x ::ₑ …)`, by `deep_rfl`, after the terms of
+    the crate (`### The instances of the functions with trait clauses`). The instances of the
+    calls in these bodies are added in turn. A recursive function, or one whose name ends in a
+    quoted component, has no such term;
+  - for a function without a body (the function of another crate, an opaque function), one
+    more function without a body of the closed world, which a model can define (below).
 
   The builtins which take a closure (a clause on `Fn`, `FnMut` or `FnOnce`: `core::array::from_fn`)
   are treated the same way, although Aeneas gives them a Lean definition: a combinator (a loop
@@ -352,7 +364,8 @@ denotes the shallow code (whose definitions the kernel unfolds as the elaborator
   are not: their definitions are unfolded, or their calls stay leaves.
 
   Tests: `Aeneas/Deep/Tests/Model.lean`, `tests/src/deep-models.rs` (`fill`, `from_fn` at a
-  closure).
+  closure; `bump_if` and `select_at`, functions of the crate with trait clauses, the second
+  with a loop and a blanket implementation, at `u32`).
 
 A function of the closed world which is *opaque* in Lean (an external function declared with
 a contract) has no definition to unfold and no deep term: the compiled program calls it by

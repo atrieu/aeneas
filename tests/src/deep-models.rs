@@ -43,7 +43,9 @@ pub fn use_twice(x: u32) -> u32 {
     x.twice()
 }
 
-/// A generic function whose body is not made of calls only: its call stays a leaf
+/// A generic function whose body is not made of calls only: its call is the call of its
+/// instance at `u32`, a function of the closed world whose body is the body of `bump_if` at
+/// `u32`
 pub fn bump_if<T: Bump>(b: bool, x: T) -> T {
     if b {
         x.bump()
@@ -114,4 +116,48 @@ pub fn middle_bytes(b: &[u8; 8]) -> [u8; 4] {
 pub fn first_byte(b: &[u8; 4]) -> u8 {
     let s = &b[..];
     s[0]
+}
+
+/// A trait with a method which takes the receiver by reference
+pub trait Pick: Sized {
+    fn zero() -> Self;
+    fn pick(&self, other: &Self, c: bool) -> Self;
+}
+
+impl Pick for u32 {
+    fn zero() -> u32 {
+        0
+    }
+    fn pick(&self, other: &u32, c: bool) -> u32 {
+        if c {
+            *other
+        } else {
+            *self
+        }
+    }
+}
+
+/// A blanket implementation: `Twice` for every `Pick`
+pub trait Twice: Sized {
+    fn pick_twice(&self, other: &Self, c: bool) -> Self;
+}
+
+impl<T: Pick> Twice for T {
+    fn pick_twice(&self, other: &T, c: bool) -> T {
+        self.pick(other, c).pick(other, c)
+    }
+}
+
+/// A generic function with a loop (the `select` of the lookup tables of dalek): its instance
+/// at `u32`, with the instances of its loop and of the body of its loop
+pub fn select_at<T: Pick>(table: &[T; 4], i: usize) -> T {
+    let mut t = T::zero();
+    for j in 0..4 {
+        t = t.pick_twice(&table[j], j == i);
+    }
+    t
+}
+
+pub fn use_select_at(table: &[u32; 4], i: usize) -> u32 {
+    select_at(table, i)
 }

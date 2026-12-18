@@ -703,6 +703,7 @@ inductive FunName where
   | Bool_Insts_TraitsWithConstTyU8U6432_f
   | U32_Insts_TraitsChildTrait2U32U32_convert
   | TestType_test_TestType1_Insts_TraitsTestTypeTestTestTrait_test
+  | Wrapper_Insts_TraitsToU64_to_u64__u64__U64_Insts_TraitsToU64
   deriving Repr
 
 instance : Aeneas.Deep.FunNames FunName TypeName where
@@ -744,6 +745,12 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
     | FunName.TestType_test_TestType1_Insts_TraitsTestTypeTestTestTrait_test =>
       ⟨⟨[(.scalar (.u .U64))], (.result .bool)⟩,
       fun _ => TestType.test.TestType1.Insts.TraitsTestTypeTestTestTrait.test⟩
+    | FunName.Wrapper_Insts_TraitsToU64_to_u64__u64__U64_Insts_TraitsToU64 =>
+      ⟨⟨[(.adt (.crate TypeName.Wrapper) [(.scalar (.u .U64))] [])],
+      (.result (.scalar (.u .U64)))⟩,
+      fun _ => fun (w : Wrapper Std.U64) =>
+        (Wrapper.Insts.TraitsToU64.to_u64 U64.Insts.TraitsToU64 w : Result
+          Std.U64)⟩
 
 /-- The globals of the crate -/
 inductive GlobalName where
@@ -986,7 +993,8 @@ def h1.deep :
     (.arrow (.adt (.crate TypeName.Wrapper) [(.scalar (.u .U64))] []) (.result (.scalar (.u .U64))))
     (fun (w : Wrapper Std.U64) =>
     (Wrapper.Insts.TraitsToU64.to_u64 U64.Insts.TraitsToU64 w : Result Std.U64))
-    [(.var .zero)])
+    [(.var .zero)]
+    FunName.Wrapper_Insts_TraitsToU64_to_u64__u64__U64_Insts_TraitsToU64)
 
 theorem h1.deep_eq (x : Wrapper Std.U64) :
   h1 x = Aeneas.Deep.Expr.denote (h1.deep) (x ::ₑ Aeneas.Deep.Env.nil)
@@ -1441,6 +1449,27 @@ def use_foo2.deep (T : Type _) {U : Type _} (TraitInst : Trait U) :
 theorem use_foo2.deep_eq (T : Type _) {U : Type _} (TraitInst : Trait U) :
   use_foo2 T TraitInst =
     Aeneas.Deep.Expr.denote (use_foo2.deep T TraitInst) (Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-! ### The instances of the functions with trait clauses -/
+
+/-- [traits::{impl traits::ToU64 for traits::Wrapper<T>}::to_u64]:
+    Source: 'tests/src/traits.rs', lines 78:4-80:5
+    Visibility: public -/
+def Wrapper.Insts.TraitsToU64.to_u64__u64__U64_Insts_TraitsToU64.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.adt (.crate TypeName.Wrapper) [(.scalar (.u .U64))] [])]
+    (.result (.scalar (.u .U64))) :=
+  (.call (.crate FunName.U64_Insts_TraitsToU64_to_u64) [] [] [(.scalar (.u .U64))] (.result (.scalar (.u .U64))) rfl rfl
+    (.cons (.proj (.crate TypeName.Wrapper) 0 [(.scalar (.u .U64))] [] (.scalar (.u .U64)) rfl
+             (.var .zero)) .nil))
+
+theorem Wrapper.Insts.TraitsToU64.to_u64__u64__U64_Insts_TraitsToU64.deep_eq
+  (self : Wrapper Std.U64) :
+  Wrapper.Insts.TraitsToU64.to_u64 U64.Insts.TraitsToU64 self =
+    Aeneas.Deep.Expr.denote
+      (Wrapper.Insts.TraitsToU64.to_u64__u64__U64_Insts_TraitsToU64.deep)
+      (self ::ₑ Aeneas.Deep.Env.nil)
   := by deep_rfl
 
 end traits

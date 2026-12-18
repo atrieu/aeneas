@@ -4594,3 +4594,77 @@ Left: the multiplications of a point by a scalar (Edwards and Ristretto), those 
 - With stage 3: 534, 210, which is 92% of what the entry points reach.
 
 Stage 4 starts with its spike, `LookupTable<ProjectiveNielsPoint>::select` written as a model.
+
+### Dalek coverage, stage 4: the instances of the functions with trait clauses (2026-12-18)
+
+At the target, stage 4 kept 91 instances open. Its causes were the `select` of the lookup
+tables (`LookupTable<T>`, `NafLookupTable5/8<T>`, `LookupTableRadix32` to `256<T>`) and their
+`Default`, at `ProjectiveNielsPoint` and `AffineNielsPoint`, and the blanket `IsIdentity` at
+`EdwardsPoint`. A function with trait clauses is not in the closed world. A call to it at
+instances goes through `deep_unfold%`, which does not unfold a body with a loop or a branch:
+the call was a leaf.
+
+**The printer instantiates the functions of the crate** (`ExtractDeep.ml`; the AST, the IR,
+the compilers and their proofs do not change). The printer already named the instances of the
+functions without a body (`fun_instances`, stage 2). It now does so for the functions of the
+crate with a body, their loops and the bodies of their loops, transitively:
+- **The constructor.** From the call sites at closed type, const and trait arguments, an
+  instance is a constructor `FunName.f__TYPES__IMPLS` of the closed world. A blanket
+  implementation at a type is named with its arguments (`instance_impl_name`). The entry is
+  the function at the arguments (`fun _ => fun x … => (f inst … x … : T)`). The call is then
+  the call of the instance (`deep_unfold%`, when the definition does not unfold).
+- **The body.** The body of the function, with the arguments substituted
+  (`PureUtils.subst_visitor`). The calls of the methods of trait instances
+  (`TraitMethod (TraitImpl impl args, m)`, after the substitution of the clauses) are resolved
+  to the functions the implementations give, at the implementation's arguments
+  (`resolve_trait_methods`; for the methods without generic parameters of their own). A
+  method of a concrete implementation is then a function of the crate, and a method of a
+  blanket implementation an instance in turn. The calls of the body register their instances.
+- **The deep term.** `f__TYPES__IMPLS.deep` is printed after the terms of the crate
+  (`extract_instances_deep`) with its theorem `f inst … x … = …deep.denote (x ::ₑ …)`, by
+  `deep_rfl`: the kernel unfolds the instance structures to their methods. A dry run on a null
+  formatter leaves out an instance the printer can not print. A recursive function, or a name
+  whose last component is quoted, gets no term.
+
+The drivers take these terms like the others (their names map to the constructors). The
+memory discipline, the lifetime check and the compiler to L treat them as functions of the
+crate, with summaries of their own.
+
+Tests: `tests/src/deep-models.rs` gets `select_at`, a generic function with a loop which calls
+a method of a blanket implementation (`Twice for T: Pick`), at `u32`. Its instance, those of
+its loop, of the body of the loop and of `Twice::pick_twice` compile to C (clang-clean) and to
+L. The kernel checks their theorems, and `use_select_at` calls the instance. `bump_if` (a
+branch) is now its instance too. The regenerated crates `closures.rs` (`call_closure` at its
+three closures) and `traits.rs` (`Wrapper<u64>::to_u64`) get instances; the other `-deep` test
+crates are unchanged, and `tests/lean` builds.
+
+**On curve25519-dalek** (run S4i, at `64bit-tables`):
+- The translation of the repository is byte-identical (it takes 168 s against 90 s).
+- 64 instances: the `select` of the eight lookup tables with their loops, the `Default` of
+  five, at the points of every configuration, and the blanket `is_identity` at each
+  `EdwardsPoint`. All compile to the IR. 144 more terms compile in all: 1,638 of the 2,013.
+- The C has 1,547 of 1,696 instances, clang-clean (30,717 lines); the 1,383 functions of S7
+  are byte-identical. The discipline refuses 35 (55 at S7): the loops whose body called a
+  lookup table, refused for a use after a store, now pass.
+- The L program has 1,582 functions; those of S7 are identical.
+
+| | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | C, every instance |
+|---|---|---|---|---|
+| stage 7 | 416 of 651 | 188 of 228 | 422 of 651 | 949 of 1,642 |
+| stage 4 | 476 of 679 (70%) | 207 of 243 (85%) | 482 of 679 | 1,097 of 1,710 (64%) |
+
+The instances add 28 reachable instances at the target (they are new nodes), so the
+denominators grow. No entry point closes: the multiplications of points now wait only for
+stages 6 and 9 (Edwards and Ristretto times a scalar: three missing instances each, the
+`IterMut` of `square2`, the back functions of `as_radix_2w` and `non_adjacent_form`), and
+those by the base point and the double-base one for 3, 7 and 8 as well.
+
+**Left of stage 4**: at the target, 2 instances, the functions generic over an iterator
+(`VartimePrecomputedStraus::new`, `optional_mixed_multiscalar_mul`, Pippenger). Their
+arguments (iterator adapters, closures) have no name in `instance_ty_name`; they are the
+multiscalar API, not on an entry point.
+
+**Next**, by the measure on the S4i graph (of the target, of the entry points):
+- Stages 9 and the rest of 6, the multiplications of points: 522, 222 (91% of what the entry
+  points reach).
+- With stage 3: 568, 225.

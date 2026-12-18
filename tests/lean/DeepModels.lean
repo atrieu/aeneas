@@ -78,7 +78,7 @@ def use_twice (x : Std.U32) : Result Std.U32 := do
   Bump.twice.default U32.Insts.Deep_modelsBump x
 
 /-- [deep_models::bump_if]:
-    Source: 'tests/src/deep-models.rs', lines 47:0-53:1
+    Source: 'tests/src/deep-models.rs', lines 49:0-55:1
     Visibility: public -/
 def bump_if
   {T : Type _} (BumpInst : Bump T) (b : Bool) (x : T) : Result T := do
@@ -87,36 +87,36 @@ def bump_if
   else ok x
 
 /-- [deep_models::use_bump_if]:
-    Source: 'tests/src/deep-models.rs', lines 55:0-57:1
+    Source: 'tests/src/deep-models.rs', lines 57:0-59:1
     Visibility: public -/
 def use_bump_if (x : Std.U32) : Result Std.U32 := do
   bump_if U32.Insts.Deep_modelsBump true x
 
 /-- [deep_models::mystery]:
-    Source: 'tests/src/deep-models.rs', lines 61:0-67:1
+    Source: 'tests/src/deep-models.rs', lines 63:0-69:1
     Visibility: public -/
 axiom mystery {T : Type _} (BumpInst : Bump T) : T → Std.U8 → Result T
 
 /-- [deep_models::use_mystery]:
-    Source: 'tests/src/deep-models.rs', lines 70:0-72:1
+    Source: 'tests/src/deep-models.rs', lines 72:0-74:1
     Visibility: public -/
 def use_mystery (x : Std.U32) : Result Std.U32 := do
   mystery U32.Insts.Deep_modelsBump x 3#u8
 
 /-- [deep_models::use_mystery_twice]:
-    Source: 'tests/src/deep-models.rs', lines 75:0-77:1
+    Source: 'tests/src/deep-models.rs', lines 77:0-79:1
     Visibility: public -/
 def use_mystery_twice (x : Std.U32) : Result Std.U32 := do
   let i ← mystery U32.Insts.Deep_modelsBump x 1#u8
   mystery U32.Insts.Deep_modelsBump i 2#u8
 
 /-- [deep_models::fill::{closure}]
-    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+    Source: 'tests/src/deep-models.rs', lines 85:25-85:37 -/
 @[reducible]
 def fill.closure := Array Std.U32 4#usize
 
 /-- [deep_models::fill::{impl core::ops::function::FnMut<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_mut]:
-    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+    Source: 'tests/src/deep-models.rs', lines 85:25-85:37 -/
 def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut
   (c : fill.closure) (tupled_args : Std.Usize) :
   Result (Std.U32 × fill.closure)
@@ -126,7 +126,7 @@ def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut
   ok (i1, c)
 
 /-- [deep_models::fill::{impl core::ops::function::FnOnce<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_once]:
-    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+    Source: 'tests/src/deep-models.rs', lines 85:25-85:37 -/
 def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once
   (c : fill.closure) (i : Std.Usize) : Result Std.U32 := do
   let (i1, _) ←
@@ -134,7 +134,7 @@ def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once
   ok i1
 
 /-- Trait implementation: [deep_models::fill::{impl core::ops::function::FnOnce<(usize,), u32> for deep_models::fill::{closure}<'_0>}]
-    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+    Source: 'tests/src/deep-models.rs', lines 85:25-85:37 -/
 @[reducible]
 def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32 :
   core.ops.function.FnOnce fill.closure Std.Usize Std.U32 := {
@@ -142,7 +142,7 @@ def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32 :
 }
 
 /-- Trait implementation: [deep_models::fill::{impl core::ops::function::FnMut<(usize,), u32> for deep_models::fill::{closure}<'_0>}]
-    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+    Source: 'tests/src/deep-models.rs', lines 85:25-85:37 -/
 @[reducible]
 def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 :
   core.ops.function.FnMut fill.closure Std.Usize Std.U32 := {
@@ -151,25 +151,25 @@ def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 :
 }
 
 /-- [deep_models::fill]:
-    Source: 'tests/src/deep-models.rs', lines 82:0-84:1
+    Source: 'tests/src/deep-models.rs', lines 84:0-86:1
     Visibility: public -/
 def fill (a : Array Std.U32 4#usize) : Result (Array Std.U32 4#usize) := do
   core.array.from_fn 4#usize
     fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 a
 
 /-- [deep_models::Sealed]
-    Source: 'tests/src/deep-models.rs', lines 90:0-93:1
+    Source: 'tests/src/deep-models.rs', lines 92:0-95:1
     Visibility: public -/
 axiom Sealed (T : Type _) : Type
 
 /-- [deep_models::pass_sealed]:
-    Source: 'tests/src/deep-models.rs', lines 95:0-97:1
+    Source: 'tests/src/deep-models.rs', lines 97:0-99:1
     Visibility: public -/
 def pass_sealed {T : Type _} (s : Sealed T) : Result (Sealed T) := do
   ok s
 
 /-- [deep_models::sub_first]:
-    Source: 'tests/src/deep-models.rs', lines 100:0-103:1
+    Source: 'tests/src/deep-models.rs', lines 102:0-105:1
     Visibility: public -/
 def sub_first
   (s : Slice Std.U32) (i : Std.Usize) (j : Std.Usize) : Result Std.U32 := do
@@ -179,7 +179,7 @@ def sub_first
   Slice.index_usize t 0#usize
 
 /-- [deep_models::middle_bytes]:
-    Source: 'tests/src/deep-models.rs', lines 107:0-111:1
+    Source: 'tests/src/deep-models.rs', lines 109:0-113:1
     Visibility: public -/
 def middle_bytes
   (b : Array Std.U8 8#usize) : Result (Array Std.U8 4#usize) := do
@@ -193,13 +193,114 @@ def middle_bytes
   ok (to_slice_mut_back s2)
 
 /-- [deep_models::first_byte]:
-    Source: 'tests/src/deep-models.rs', lines 114:0-117:1
+    Source: 'tests/src/deep-models.rs', lines 116:0-119:1
     Visibility: public -/
 def first_byte (b : Array Std.U8 4#usize) : Result Std.U8 := do
   let s ←
     core.array.Array.index (core.ops.index.IndexSlice
       (core.slice.index.SliceIndexRangeFullSlice Std.U8)) b ()
   Slice.index_usize s 0#usize
+
+/-- Trait declaration: [deep_models::Pick]
+    Source: 'tests/src/deep-models.rs', lines 122:0-125:1
+    Visibility: public -/
+structure Pick (Self : Type _) where
+  zero : Result Self
+  pick : Self → Self → Bool → Result Self
+
+/-- [deep_models::{impl deep_models::Pick for u32}::pick]:
+    Source: 'tests/src/deep-models.rs', lines 131:4-137:5
+    Visibility: public -/
+def U32.Insts.Deep_modelsPick.pick
+  (self : Std.U32) (other : Std.U32) (c : Bool) : Result Std.U32 := do
+  if c
+  then ok other
+  else ok self
+
+/-- [deep_models::{impl deep_models::Pick for u32}::zero]:
+    Source: 'tests/src/deep-models.rs', lines 128:4-130:5
+    Visibility: public -/
+def U32.Insts.Deep_modelsPick.zero : Result Std.U32 := do
+  ok 0#u32
+
+/-- Trait implementation: [deep_models::{impl deep_models::Pick for u32}]
+    Source: 'tests/src/deep-models.rs', lines 127:0-138:1 -/
+@[reducible]
+def U32.Insts.Deep_modelsPick : Pick Std.U32 := {
+  zero := U32.Insts.Deep_modelsPick.zero
+  pick := U32.Insts.Deep_modelsPick.pick
+}
+
+/-- Trait declaration: [deep_models::Twice]
+    Source: 'tests/src/deep-models.rs', lines 141:0-143:1
+    Visibility: public -/
+structure Twice (Self : Type _) where
+  pick_twice : Self → Self → Bool → Result Self
+
+/-- [deep_models::{impl deep_models::Twice for T}::pick_twice]:
+    Source: 'tests/src/deep-models.rs', lines 146:4-148:5
+    Visibility: public -/
+def Twice.Blanket.pick_twice
+  {T : Type _} (PickInst : Pick T) (self : T) (other : T) (c : Bool) :
+  Result T
+  := do
+  let t ← PickInst.pick self other c
+  PickInst.pick t other c
+
+/-- Trait implementation: [deep_models::{impl deep_models::Twice for T}]
+    Source: 'tests/src/deep-models.rs', lines 145:0-149:1 -/
+@[reducible]
+def Twice.Blanket {T : Type _} (PickInst : Pick T) : Twice T := {
+  pick_twice := Twice.Blanket.pick_twice PickInst
+}
+
+/-- [deep_models::select_at]: loop body 0:
+    Source: 'tests/src/deep-models.rs', lines 155:4-157:5
+    Visibility: public -/
+@[rust_loop_body]
+def select_at_loop.body
+  {T : Type _} (PickInst : Pick T) (table : Array T 4#usize) (i : Std.Usize)
+  (iter : core.ops.range.Range Std.Usize) (t : T) :
+  Result (ControlFlow ((core.ops.range.Range Std.Usize) × T) T)
+  := do
+  let (o, iter1) ←
+    core.iter.range.IteratorRange.next core.iter.range.StepUsize iter
+  match o with
+  | none => ok (done t)
+  | some j =>
+    let t1 ← Array.index_usize table j
+    let t2 ← Twice.Blanket.pick_twice PickInst t t1 (j = i)
+    ok (cont (iter1, t2))
+
+/-- [deep_models::select_at]: loop 0:
+    Source: 'tests/src/deep-models.rs', lines 155:4-157:5
+    Visibility: public -/
+@[rust_loop]
+def select_at_loop
+  {T : Type _} (PickInst : Pick T) (iter : core.ops.range.Range Std.Usize)
+  (table : Array T 4#usize) (i : Std.Usize) (t : T) :
+  Result T
+  := do
+  loop
+    (fun (iter1, t1) => select_at_loop.body PickInst table i iter1 t1)
+    (iter, t)
+
+/-- [deep_models::select_at]:
+    Source: 'tests/src/deep-models.rs', lines 153:0-159:1
+    Visibility: public -/
+def select_at
+  {T : Type _} (PickInst : Pick T) (table : Array T 4#usize) (i : Std.Usize) :
+  Result T
+  := do
+  let t ← PickInst.zero
+  select_at_loop PickInst { start := 0#usize, «end» := 4#usize } table i t
+
+/-- [deep_models::use_select_at]:
+    Source: 'tests/src/deep-models.rs', lines 161:0-163:1
+    Visibility: public -/
+def use_select_at
+  (table : Array Std.U32 4#usize) (i : Std.Usize) : Result Std.U32 := do
+  select_at U32.Insts.Deep_modelsPick table i
 
 /-! ## Deep embedding of the function bodies -/
 set_option maxRecDepth 10000
@@ -235,11 +336,21 @@ inductive FunName where
   | sub_first
   | middle_bytes
   | first_byte
+  | use_select_at
   | U32_Insts_Deep_modelsBump_bump
+  | U32_Insts_Deep_modelsPick_zero
+  | U32_Insts_Deep_modelsPick_pick
   | fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32_call_mut
   | fill_closure_Insts_CoreOpsFunctionFnOnceTupleUsizeU32_call_once
+  | both__u32__U32_Insts_Deep_modelsBump_core_marker_CopyU32
+  | Bump_twice_default__u32__U32_Insts_Deep_modelsBump
+  | bump_if__u32__U32_Insts_Deep_modelsBump
   | mystery__u32__U32_Insts_Deep_modelsBump
   | core_array_from_fn__u32_fill_closure_4__fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32
+  | select_at__u32__U32_Insts_Deep_modelsPick
+  | select_at_loop__u32__U32_Insts_Deep_modelsPick
+  | select_at_loop_body__u32__U32_Insts_Deep_modelsPick
+  | Twice_Blanket_pick_twice__u32__U32_Insts_Deep_modelsPick
   deriving Repr
 
 instance : Aeneas.Deep.FunNames FunName TypeName where
@@ -273,9 +384,19 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
     | FunName.first_byte =>
       ⟨⟨[(.array (.scalar (.u .U8)) (.lit 4 (by decide)))],
       (.result (.scalar (.u .U8)))⟩, fun _ => first_byte⟩
+    | FunName.use_select_at =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))],
+      (.result (.scalar (.u .U32)))⟩, fun _ => use_select_at⟩
     | FunName.U32_Insts_Deep_modelsBump_bump => ⟨⟨[(.scalar (.u .U32))],
       (.result (.scalar (.u .U32)))⟩,
       fun _ => U32.Insts.Deep_modelsBump.bump⟩
+    | FunName.U32_Insts_Deep_modelsPick_zero => ⟨⟨[],
+      (.result (.scalar (.u .U32)))⟩,
+      fun _ => U32.Insts.Deep_modelsPick.zero⟩
+    | FunName.U32_Insts_Deep_modelsPick_pick =>
+      ⟨⟨[(.scalar (.u .U32)), (.scalar (.u .U32)), .bool],
+      (.result (.scalar (.u .U32)))⟩,
+      fun _ => U32.Insts.Deep_modelsPick.pick⟩
     | FunName.fill_closure_Insts_CoreOpsFunctionFnMutTupleUsizeU32_call_mut =>
       ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))],
       (.result (.tuple [(.scalar (.u .U32)), (.array (.scalar (.u .U32)) (.lit 4 (by decide)))]))⟩,
@@ -284,6 +405,20 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
       ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))],
       (.result (.scalar (.u .U32)))⟩,
       fun _ => fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once⟩
+    | FunName.both__u32__U32_Insts_Deep_modelsBump_core_marker_CopyU32 =>
+      ⟨⟨[(.scalar (.u .U32))],
+      (.result (.tuple [(.scalar (.u .U32)), (.scalar (.u .U32))]))⟩,
+      fun _ => fun (i : Std.U32) =>
+        (both U32.Insts.Deep_modelsBump core.marker.CopyU32 i : Result (Std.U32
+          × Std.U32))⟩
+    | FunName.Bump_twice_default__u32__U32_Insts_Deep_modelsBump =>
+      ⟨⟨[(.scalar (.u .U32))], (.result (.scalar (.u .U32)))⟩,
+      fun _ => fun (i : Std.U32) =>
+        (Bump.twice.default U32.Insts.Deep_modelsBump i : Result Std.U32)⟩
+    | FunName.bump_if__u32__U32_Insts_Deep_modelsBump =>
+      ⟨⟨[.bool, (.scalar (.u .U32))], (.result (.scalar (.u .U32)))⟩,
+      fun _ => fun (b : Bool) (i : Std.U32) =>
+        (bump_if U32.Insts.Deep_modelsBump b i : Result Std.U32)⟩
     | FunName.mystery__u32__U32_Insts_Deep_modelsBump =>
       ⟨⟨[(.scalar (.u .U32)), (.scalar (.u .U8))],
       (.result (.scalar (.u .U32)))⟩,
@@ -296,6 +431,30 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
         (core.array.from_fn 4#usize
           fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32 c : Result
           (Array Std.U32 4#usize))⟩
+    | FunName.select_at__u32__U32_Insts_Deep_modelsPick =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))],
+      (.result (.scalar (.u .U32)))⟩,
+      fun _ => fun (a : Array Std.U32 4#usize) (i : Std.Usize) =>
+        (select_at U32.Insts.Deep_modelsPick a i : Result Std.U32)⟩
+    | FunName.select_at_loop__u32__U32_Insts_Deep_modelsPick =>
+      ⟨⟨[(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize)), (.scalar (.u .U32))],
+      (.result (.scalar (.u .U32)))⟩,
+      fun _ => fun (r : core.ops.range.Range Std.Usize) (a : Array Std.U32
+        4#usize) (i : Std.Usize) (i1 : Std.U32) =>
+        (select_at_loop U32.Insts.Deep_modelsPick r a i i1 : Result Std.U32)⟩
+    | FunName.select_at_loop_body__u32__U32_Insts_Deep_modelsPick =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize)), (.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))],
+      (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))))⟩,
+      fun _ => fun (a : Array Std.U32 4#usize) (i : Std.Usize)
+        (r : core.ops.range.Range Std.Usize) (i1 : Std.U32) =>
+        (select_at_loop.body U32.Insts.Deep_modelsPick a i r i1 : Result
+          (ControlFlow ((core.ops.range.Range Std.Usize) × Std.U32) Std.U32))⟩
+    | FunName.Twice_Blanket_pick_twice__u32__U32_Insts_Deep_modelsPick =>
+      ⟨⟨[(.scalar (.u .U32)), (.scalar (.u .U32)), .bool],
+      (.result (.scalar (.u .U32)))⟩,
+      fun _ => fun (i : Std.U32) (i1 : Std.U32) (b : Bool) =>
+        (Twice.Blanket.pick_twice U32.Insts.Deep_modelsPick i i1 b : Result
+          Std.U32)⟩
 
 /-- The globals of the crate -/
 inductive GlobalName where
@@ -375,7 +534,8 @@ def use_both.deep :
     (.arrow (.scalar (.u .U32)) (.result (.tuple [(.scalar (.u .U32)), (.scalar (.u .U32))])))
     (fun (i : Std.U32) =>
     (both U32.Insts.Deep_modelsBump core.marker.CopyU32 i : Result (Std.U32 ×
-      Std.U32))) [(.var .zero)])
+      Std.U32))) [(.var .zero)]
+    FunName.both__u32__U32_Insts_Deep_modelsBump_core_marker_CopyU32)
 
 theorem use_both.deep_eq (x : Std.U32) :
   use_both x =
@@ -392,7 +552,7 @@ def use_twice.deep :
     (.arrow (.scalar (.u .U32)) (.result (.scalar (.u .U32))))
     (fun (i : Std.U32) =>
     (Bump.twice.default U32.Insts.Deep_modelsBump i : Result Std.U32))
-    [(.var .zero)])
+    [(.var .zero)] FunName.Bump_twice_default__u32__U32_Insts_Deep_modelsBump)
 
 theorem use_twice.deep_eq (x : Std.U32) :
   use_twice x =
@@ -400,7 +560,7 @@ theorem use_twice.deep_eq (x : Std.U32) :
   := by deep_rfl
 
 /-- [deep_models::bump_if]:
-    Source: 'tests/src/deep-models.rs', lines 47:0-53:1
+    Source: 'tests/src/deep-models.rs', lines 49:0-55:1
     Visibility: public -/
 def bump_if.deep {T : Type _} (BumpInst : Bump T) :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[T], []⟩ [.bool, (.var 0)]
@@ -418,7 +578,7 @@ theorem bump_if.deep_eq {T : Type _} (BumpInst : Bump T) (b : Bool) (x : T) :
   := by deep_rfl
 
 /-- [deep_models::use_bump_if]:
-    Source: 'tests/src/deep-models.rs', lines 55:0-57:1
+    Source: 'tests/src/deep-models.rs', lines 57:0-59:1
     Visibility: public -/
 def use_bump_if.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
@@ -427,7 +587,7 @@ def use_bump_if.deep :
     (.arrow .bool (.arrow (.scalar (.u .U32)) (.result (.scalar (.u .U32)))))
     (fun (b : Bool) (i : Std.U32) =>
     (bump_if U32.Insts.Deep_modelsBump b i : Result Std.U32)) [(.boolLit true),
-    (.var .zero)])
+    (.var .zero)] FunName.bump_if__u32__U32_Insts_Deep_modelsBump)
 
 theorem use_bump_if.deep_eq (x : Std.U32) :
   use_bump_if x =
@@ -435,7 +595,7 @@ theorem use_bump_if.deep_eq (x : Std.U32) :
   := by deep_rfl
 
 /-- [deep_models::use_mystery]:
-    Source: 'tests/src/deep-models.rs', lines 70:0-72:1
+    Source: 'tests/src/deep-models.rs', lines 72:0-74:1
     Visibility: public -/
 def use_mystery.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
@@ -453,7 +613,7 @@ theorem use_mystery.deep_eq (x : Std.U32) :
   := by deep_rfl
 
 /-- [deep_models::use_mystery_twice]:
-    Source: 'tests/src/deep-models.rs', lines 75:0-77:1
+    Source: 'tests/src/deep-models.rs', lines 77:0-79:1
     Visibility: public -/
 def use_mystery_twice.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
@@ -479,7 +639,7 @@ theorem use_mystery_twice.deep_eq (x : Std.U32) :
   := by deep_rfl
 
 /-- [deep_models::fill::{impl core::ops::function::FnMut<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_mut]:
-    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+    Source: 'tests/src/deep-models.rs', lines 85:25-85:37 -/
 def fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))]
@@ -502,7 +662,7 @@ theorem fill.closure.Insts.CoreOpsFunctionFnMutTupleUsizeU32.call_mut.deep_eq
   := by deep_rfl
 
 /-- [deep_models::fill::{impl core::ops::function::FnOnce<(usize,), u32> for deep_models::fill::{closure}<'_0>}::call_once]:
-    Source: 'tests/src/deep-models.rs', lines 83:25-83:37 -/
+    Source: 'tests/src/deep-models.rs', lines 85:25-85:37 -/
 def fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))]
@@ -522,7 +682,7 @@ theorem fill.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeU32.call_once.deep_eq
   := by deep_rfl
 
 /-- [deep_models::fill]:
-    Source: 'tests/src/deep-models.rs', lines 82:0-84:1
+    Source: 'tests/src/deep-models.rs', lines 84:0-86:1
     Visibility: public -/
 def fill.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
@@ -541,7 +701,7 @@ theorem fill.deep_eq (a : Array Std.U32 4#usize) :
   := by deep_rfl
 
 /-- [deep_models::pass_sealed]:
-    Source: 'tests/src/deep-models.rs', lines 95:0-97:1
+    Source: 'tests/src/deep-models.rs', lines 97:0-99:1
     Visibility: public -/
 def pass_sealed.deep {T : Type _} :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[T], []⟩
@@ -555,7 +715,7 @@ theorem pass_sealed.deep_eq {T : Type _} (s : Sealed T) :
   := by deep_rfl
 
 /-- [deep_models::sub_first]:
-    Source: 'tests/src/deep-models.rs', lines 100:0-103:1
+    Source: 'tests/src/deep-models.rs', lines 102:0-105:1
     Visibility: public -/
 def sub_first.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
@@ -577,7 +737,7 @@ theorem sub_first.deep_eq (s : Slice Std.U32) (i : Std.Usize) (j : Std.Usize) :
   := by deep_rfl
 
 /-- [deep_models::middle_bytes]:
-    Source: 'tests/src/deep-models.rs', lines 107:0-111:1
+    Source: 'tests/src/deep-models.rs', lines 109:0-113:1
     Visibility: public -/
 def middle_bytes.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
@@ -612,7 +772,7 @@ theorem middle_bytes.deep_eq (b : Array Std.U8 8#usize) :
   := by deep_rfl
 
 /-- [deep_models::first_byte]:
-    Source: 'tests/src/deep-models.rs', lines 114:0-117:1
+    Source: 'tests/src/deep-models.rs', lines 116:0-119:1
     Visibility: public -/
 def first_byte.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
@@ -628,6 +788,389 @@ def first_byte.deep :
 theorem first_byte.deep_eq (b : Array Std.U8 4#usize) :
   first_byte b =
     Aeneas.Deep.Expr.denote (first_byte.deep) (b ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::{impl deep_models::Pick for u32}::pick]:
+    Source: 'tests/src/deep-models.rs', lines 131:4-137:5
+    Visibility: public -/
+def U32.Insts.Deep_modelsPick.pick.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .U32)), (.scalar (.u .U32)), .bool]
+    (.result (.scalar (.u .U32))) :=
+  (.ite (.bool (.var (.succ (.succ .zero))))
+  (.ok (.var (.succ .zero)))
+  (.ok (.var .zero)))
+
+theorem U32.Insts.Deep_modelsPick.pick.deep_eq (self : Std.U32)
+  (other : Std.U32) (c : Bool) :
+  U32.Insts.Deep_modelsPick.pick self other c =
+    Aeneas.Deep.Expr.denote (U32.Insts.Deep_modelsPick.pick.deep)
+      (self ::ₑ other ::ₑ c ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::{impl deep_models::Pick for u32}::zero]:
+    Source: 'tests/src/deep-models.rs', lines 128:4-130:5
+    Visibility: public -/
+def U32.Insts.Deep_modelsPick.zero.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩ []
+    (.result (.scalar (.u .U32))) :=
+  (.ok (.uscalarLit .U32 0 (by decide)))
+
+theorem U32.Insts.Deep_modelsPick.zero.deep_eq :
+  U32.Insts.Deep_modelsPick.zero =
+    Aeneas.Deep.Expr.denote (U32.Insts.Deep_modelsPick.zero.deep)
+      (Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::{impl deep_models::Twice for T}::pick_twice]:
+    Source: 'tests/src/deep-models.rs', lines 146:4-148:5
+    Visibility: public -/
+def Twice.Blanket.pick_twice.deep {T : Type _} (PickInst : Pick T) :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[T], []⟩
+    [(.var 0), (.var 0), .bool] (.result (.var 0)) :=
+  (.bind
+    (.app (.app (.app (.leaf (.fn "TraitClauseFree(0).pick")
+                        (.arrow (.var 0) (.arrow (.var 0) (.arrow .bool (.result (.var 0)))))
+                        (fun (t : T) (t1 : T) (b : Bool) =>
+                        (PickInst.pick t t1 b : Result T))) (.var .zero))
+      (.var (.succ .zero))) (.var (.succ (.succ .zero)))) .var
+  (.app (.app (.app (.leaf (.fn "TraitClauseFree(0).pick")
+                      (.arrow (.var 0) (.arrow (.var 0) (.arrow .bool (.result (.var 0)))))
+                      (fun (t1 : T) (t2 : T) (b : Bool) =>
+                      (PickInst.pick t1 t2 b : Result T))) (.var .zero))
+    (.var (.succ (.succ .zero)))) (.var (.succ (.succ (.succ .zero))))))
+
+theorem Twice.Blanket.pick_twice.deep_eq {T : Type _} (PickInst : Pick T)
+  (self : T) (other : T) (c : Bool) :
+  Twice.Blanket.pick_twice PickInst self other c =
+    Aeneas.Deep.Expr.denote (Twice.Blanket.pick_twice.deep PickInst)
+      (self ::ₑ other ::ₑ c ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::select_at]: loop body 0:
+    Source: 'tests/src/deep-models.rs', lines 155:4-157:5
+    Visibility: public -/
+def select_at_loop.body.deep {T : Type _} (PickInst : Pick T) :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[T], []⟩
+    [(.array (.var 0) (.lit 4 (by decide))), (.scalar (.u .Usize)), (.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.var 0)]
+    (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.var 0)]) (.var 0)))
+  :=
+  (.bind
+    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+      (.cons (.var (.succ (.succ .zero))) .nil)) (.tuple (.cons .var
+    (.cons .var .nil)))
+  (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl
+    (.var .zero)
+  (.cons (.ok
+           (.break_ (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.var 0)]) (.var 0)
+             (.var (.succ (.succ (.succ (.succ (.succ .zero))))))))
+  (.cons (.bind
+           (.call (.prim .arrayIndex) [(.var 0)] [(.lit 4 (by decide))] [(.array (.var 0) (.lit 4 (by decide))), (.scalar (.u .Usize))] (.result (.var 0)) rfl rfl
+             (.cons (.var (.succ (.succ (.succ .zero)))) (.cons (.var .zero)
+               .nil))) .var
+         (.bind
+           (.app (.app (.app (.leaf (.fn "deep_models::{impl deep_models::Twice for T}::pick_twice")
+                               (.arrow (.var 0) (.arrow (.var 0) (.arrow .bool (.result (.var 0)))))
+                               (fun (t2 : T) (t3 : T) (b : Bool) =>
+                               (Twice.Blanket.pick_twice PickInst t2 t3 b :
+                                 Result T)))
+             (.var (.succ (.succ (.succ (.succ (.succ (.succ (.succ .zero)))))))))
+             (.var .zero))
+             (.decide
+               (.eq (.var (.succ .zero))
+                 (.var (.succ (.succ (.succ (.succ (.succ .zero))))))))) .var
+         (.ok
+           (.continue_ (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.var 0)]) (.var 0)
+             (.tuple
+               (.cons (.var (.succ (.succ (.succ (.succ .zero)))))
+                 (.cons (.var .zero) .nil)))))))
+  .nil))))
+
+theorem select_at_loop.body.deep_eq {T : Type _} (PickInst : Pick T)
+  (table : Array T 4#usize) (i : Std.Usize)
+  (iter : core.ops.range.Range Std.Usize) (t : T) :
+  select_at_loop.body PickInst table i iter t =
+    Aeneas.Deep.Expr.denote (select_at_loop.body.deep PickInst)
+      (table ::ₑ i ::ₑ iter ::ₑ t ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::select_at]: loop 0:
+    Source: 'tests/src/deep-models.rs', lines 155:4-157:5
+    Visibility: public -/
+def select_at_loop.deep {T : Type _} (PickInst : Pick T) :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[T], []⟩
+    [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.array (.var 0) (.lit 4 (by decide))), (.scalar (.u .Usize)), (.var 0)]
+    (.result (.var 0)) :=
+  (.loop
+    (.lam (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.var 0)]) (.tuple (.cons .var
+      (.cons .var .nil)))
+      (.app (.app (.app (.app (.leaf (.fn "deep_models::select_at^loop0^body")
+                                (.arrow (.array (.var 0) (.lit 4 (by decide))) (.arrow (.scalar (.u .Usize)) (.arrow (.adt (.builtin .range) [(.scalar (.u .Usize))] []) (.arrow (.var 0) (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.var 0)]) (.var 0)))))))
+                                (fun (a : Array T 4#usize) (i1 : Std.Usize)
+                                  (r : core.ops.range.Range Std.Usize) (t2 : T)
+                                  =>
+                                (select_at_loop.body PickInst a i1 r t2 :
+                                  Result (ControlFlow ((core.ops.range.Range
+                                  Std.Usize) × T) T))))
+        (.var (.succ (.succ (.succ .zero)))))
+        (.var (.succ (.succ (.succ (.succ .zero)))))) (.var .zero))
+        (.var (.succ .zero))))
+    (.tuple
+      (.cons (.var .zero) (.cons (.var (.succ (.succ (.succ .zero)))) .nil))))
+
+theorem select_at_loop.deep_eq {T : Type _} (PickInst : Pick T)
+  (iter : core.ops.range.Range Std.Usize) (table : Array T 4#usize)
+  (i : Std.Usize) (t : T) :
+  select_at_loop PickInst iter table i t =
+    Aeneas.Deep.Expr.denote (select_at_loop.deep PickInst)
+      (iter ::ₑ table ::ₑ i ::ₑ t ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::select_at]:
+    Source: 'tests/src/deep-models.rs', lines 153:0-159:1
+    Visibility: public -/
+def select_at.deep {T : Type _} (PickInst : Pick T) :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[T], []⟩
+    [(.array (.var 0) (.lit 4 (by decide))), (.scalar (.u .Usize))]
+    (.result (.var 0)) :=
+  (.bind
+    (.leaf (.fn "TraitClauseFree(0).zero") (.result (.var 0))
+      (PickInst.zero : Result T)) .var
+  (.app (.app (.app (.app (.leaf (.fn "deep_models::select_at^loop0")
+                            (.arrow (.adt (.builtin .range) [(.scalar (.u .Usize))] []) (.arrow (.array (.var 0) (.lit 4 (by decide))) (.arrow (.scalar (.u .Usize)) (.arrow (.var 0) (.result (.var 0))))))
+                            (fun (r : core.ops.range.Range Std.Usize)
+                              (a : Array T 4#usize) (i1 : Std.Usize) (t1 : T)
+                              =>
+                            (select_at_loop PickInst r a i1 t1 : Result T)))
+    (.ctor (.builtin .range) 0 [(.scalar (.u .Usize))] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] rfl
+      (.cons (.uscalarLit .Usize 0 (by decide))
+        (.cons (.uscalarLit .Usize 4 (by decide)) .nil))))
+    (.var (.succ .zero))) (.var (.succ (.succ .zero)))) (.var .zero)))
+
+theorem select_at.deep_eq {T : Type _} (PickInst : Pick T)
+  (table : Array T 4#usize) (i : Std.Usize) :
+  select_at PickInst table i =
+    Aeneas.Deep.Expr.denote (select_at.deep PickInst)
+      (table ::ₑ i ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::use_select_at]:
+    Source: 'tests/src/deep-models.rs', lines 161:0-163:1
+    Visibility: public -/
+def use_select_at.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))]
+    (.result (.scalar (.u .U32))) :=
+  (deep_unfold% (.fn "deep_models::select_at")
+    (.arrow (.array (.scalar (.u .U32)) (.lit 4 (by decide))) (.arrow (.scalar (.u .Usize)) (.result (.scalar (.u .U32)))))
+    (fun (a : Array Std.U32 4#usize) (i1 : Std.Usize) =>
+    (select_at U32.Insts.Deep_modelsPick a i1 : Result Std.U32)) [(.var .zero),
+    (.var (.succ .zero))] FunName.select_at__u32__U32_Insts_Deep_modelsPick)
+
+theorem use_select_at.deep_eq (table : Array Std.U32 4#usize) (i : Std.Usize) :
+  use_select_at table i =
+    Aeneas.Deep.Expr.denote (use_select_at.deep)
+      (table ::ₑ i ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-! ### The instances of the functions with trait clauses -/
+
+/-- [deep_models::both]:
+    Source: 'tests/src/deep-models.rs', lines 32:0-34:1
+    Visibility: public -/
+def both__u32__U32_Insts_Deep_modelsBump_core_marker_CopyU32.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .U32))]
+    (.result (.tuple [(.scalar (.u .U32)), (.scalar (.u .U32))])) :=
+  (.bind
+    (deep_unfold% (.fn "deep_models::Bump::twice")
+      (.arrow (.scalar (.u .U32)) (.result (.scalar (.u .U32))))
+      (fun (i : Std.U32) =>
+      (Bump.twice.default U32.Insts.Deep_modelsBump i : Result Std.U32))
+      [(.var .zero)]
+      FunName.Bump_twice_default__u32__U32_Insts_Deep_modelsBump) .var
+  (.bind
+    (.call (.crate FunName.U32_Insts_Deep_modelsBump_bump) [] [] [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) rfl rfl
+      (.cons (.var (.succ .zero)) .nil)) .var
+  (.ok (.tuple (.cons (.var (.succ .zero)) (.cons (.var .zero) .nil))))))
+
+theorem both__u32__U32_Insts_Deep_modelsBump_core_marker_CopyU32.deep_eq
+  (x : Std.U32) :
+  both U32.Insts.Deep_modelsBump core.marker.CopyU32 x =
+    Aeneas.Deep.Expr.denote
+      (both__u32__U32_Insts_Deep_modelsBump_core_marker_CopyU32.deep)
+      (x ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::Bump::twice]:
+    Source: 'tests/src/deep-models.rs', lines 20:4-22:5
+    Visibility: public -/
+def Bump.twice.default__u32__U32_Insts_Deep_modelsBump.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) :=
+  (.bind
+    (.call (.crate FunName.U32_Insts_Deep_modelsBump_bump) [] [] [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) rfl rfl
+      (.cons (.var .zero) .nil)) .var
+  (.call (.crate FunName.U32_Insts_Deep_modelsBump_bump) [] [] [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) rfl rfl
+    (.cons (.var .zero) .nil)))
+
+theorem Bump.twice.default__u32__U32_Insts_Deep_modelsBump.deep_eq
+  (self : Std.U32) :
+  Bump.twice.default U32.Insts.Deep_modelsBump self =
+    Aeneas.Deep.Expr.denote
+      (Bump.twice.default__u32__U32_Insts_Deep_modelsBump.deep)
+      (self ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::bump_if]:
+    Source: 'tests/src/deep-models.rs', lines 49:0-55:1
+    Visibility: public -/
+def bump_if__u32__U32_Insts_Deep_modelsBump.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [.bool, (.scalar (.u .U32))] (.result (.scalar (.u .U32))) :=
+  (.ite (.bool (.var .zero))
+  (.call (.crate FunName.U32_Insts_Deep_modelsBump_bump) [] [] [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) rfl rfl
+    (.cons (.var (.succ .zero)) .nil))
+  (.ok (.var (.succ .zero))))
+
+theorem bump_if__u32__U32_Insts_Deep_modelsBump.deep_eq (b : Bool)
+  (x : Std.U32) :
+  bump_if U32.Insts.Deep_modelsBump b x =
+    Aeneas.Deep.Expr.denote (bump_if__u32__U32_Insts_Deep_modelsBump.deep)
+      (b ::ₑ x ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::select_at]:
+    Source: 'tests/src/deep-models.rs', lines 153:0-159:1
+    Visibility: public -/
+def select_at__u32__U32_Insts_Deep_modelsPick.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))]
+    (.result (.scalar (.u .U32))) :=
+  (.bind
+    (.call (.crate FunName.U32_Insts_Deep_modelsPick_zero) [] [] [] (.result (.scalar (.u .U32))) rfl rfl
+      .nil) .var
+  (deep_unfold% (.fn "deep_models::select_at^loop0")
+    (.arrow (.adt (.builtin .range) [(.scalar (.u .Usize))] []) (.arrow (.array (.scalar (.u .U32)) (.lit 4 (by decide))) (.arrow (.scalar (.u .Usize)) (.arrow (.scalar (.u .U32)) (.result (.scalar (.u .U32)))))))
+    (fun (r : core.ops.range.Range Std.Usize) (a : Array Std.U32 4#usize)
+      (i1 : Std.Usize) (i2 : Std.U32) =>
+    (select_at_loop U32.Insts.Deep_modelsPick r a i1 i2 : Result Std.U32))
+    [(.ctor (.builtin .range) 0 [(.scalar (.u .Usize))] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] rfl
+       (.cons (.uscalarLit .Usize 0 (by decide))
+         (.cons (.uscalarLit .Usize 4 (by decide)) .nil))),
+    (.var (.succ .zero)), (.var (.succ (.succ .zero))), (.var .zero)]
+    FunName.select_at_loop__u32__U32_Insts_Deep_modelsPick))
+
+theorem select_at__u32__U32_Insts_Deep_modelsPick.deep_eq (table : Array
+  Std.U32 4#usize) (i : Std.Usize) :
+  select_at U32.Insts.Deep_modelsPick table i =
+    Aeneas.Deep.Expr.denote (select_at__u32__U32_Insts_Deep_modelsPick.deep)
+      (table ::ₑ i ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::select_at]: loop 0:
+    Source: 'tests/src/deep-models.rs', lines 155:4-157:5
+    Visibility: public -/
+def select_at_loop__u32__U32_Insts_Deep_modelsPick.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize)), (.scalar (.u .U32))]
+    (.result (.scalar (.u .U32))) :=
+  (.loop
+    (.lam (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]) (.tuple (.cons .var
+      (.cons .var .nil)))
+      (deep_unfold% (.fn "deep_models::select_at^loop0^body")
+        (.arrow (.array (.scalar (.u .U32)) (.lit 4 (by decide))) (.arrow (.scalar (.u .Usize)) (.arrow (.adt (.builtin .range) [(.scalar (.u .Usize))] []) (.arrow (.scalar (.u .U32)) (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))))))))
+        (fun (a : Array Std.U32 4#usize) (i1 : Std.Usize)
+          (r : core.ops.range.Range Std.Usize) (i2 : Std.U32) =>
+        (select_at_loop.body U32.Insts.Deep_modelsPick a i1 r i2 : Result
+          (ControlFlow ((core.ops.range.Range Std.Usize) × Std.U32) Std.U32)))
+        [(.var (.succ (.succ (.succ .zero)))),
+        (.var (.succ (.succ (.succ (.succ .zero))))), (.var .zero),
+        (.var (.succ .zero))]
+        FunName.select_at_loop_body__u32__U32_Insts_Deep_modelsPick))
+    (.tuple
+      (.cons (.var .zero) (.cons (.var (.succ (.succ (.succ .zero)))) .nil))))
+
+theorem select_at_loop__u32__U32_Insts_Deep_modelsPick.deep_eq
+  (iter : core.ops.range.Range Std.Usize) (table : Array Std.U32 4#usize)
+  (i : Std.Usize) (t : Std.U32) :
+  select_at_loop U32.Insts.Deep_modelsPick iter table i t =
+    Aeneas.Deep.Expr.denote
+      (select_at_loop__u32__U32_Insts_Deep_modelsPick.deep)
+      (iter ::ₑ table ::ₑ i ::ₑ t ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::select_at]: loop body 0:
+    Source: 'tests/src/deep-models.rs', lines 155:4-157:5
+    Visibility: public -/
+def select_at_loop.body__u32__U32_Insts_Deep_modelsPick.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize)), (.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]
+    (.result (.controlFlow (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))))
+  :=
+  (.bind
+    (.call (.prim .rangeNextUsize) [] [] [(.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.adt (.builtin .option) [(.scalar (.u .Usize))] []), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])])) rfl rfl
+      (.cons (.var (.succ (.succ .zero))) .nil)) (.tuple (.cons .var
+    (.cons .var .nil)))
+  (.match_ (.builtin .option) [(.scalar (.u .Usize))] [] [[], [(.scalar (.u .Usize))]] rfl
+    (.var .zero)
+  (.cons (.ok
+           (.break_ (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))
+             (.var (.succ (.succ (.succ (.succ (.succ .zero))))))))
+  (.cons (.bind
+           (.call (.prim .arrayIndex) [(.scalar (.u .U32))] [(.lit 4 (by decide))] [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .Usize))] (.result (.scalar (.u .U32))) rfl rfl
+             (.cons (.var (.succ (.succ (.succ .zero)))) (.cons (.var .zero)
+               .nil))) .var
+         (.bind
+           (deep_unfold% (.fn "deep_models::{impl deep_models::Twice for T}::pick_twice")
+             (.arrow (.scalar (.u .U32)) (.arrow (.scalar (.u .U32)) (.arrow .bool (.result (.scalar (.u .U32))))))
+             (fun (i2 : Std.U32) (i3 : Std.U32) (b : Bool) =>
+             (Twice.Blanket.pick_twice U32.Insts.Deep_modelsPick i2 i3 b :
+               Result Std.U32))
+             [(.var (.succ (.succ (.succ (.succ (.succ (.succ (.succ .zero)))))))),
+             (.var .zero),
+             (.decide
+               (.eq (.var (.succ .zero))
+                 (.var (.succ (.succ (.succ (.succ (.succ .zero))))))))]
+             FunName.Twice_Blanket_pick_twice__u32__U32_Insts_Deep_modelsPick)
+           .var
+         (.ok
+           (.continue_ (.tuple [(.adt (.builtin .range) [(.scalar (.u .Usize))] []), (.scalar (.u .U32))]) (.scalar (.u .U32))
+             (.tuple
+               (.cons (.var (.succ (.succ (.succ (.succ .zero)))))
+                 (.cons (.var .zero) .nil)))))))
+  .nil))))
+
+theorem select_at_loop.body__u32__U32_Insts_Deep_modelsPick.deep_eq
+  (table : Array Std.U32 4#usize) (i : Std.Usize) (iter : core.ops.range.Range
+  Std.Usize) (t : Std.U32) :
+  select_at_loop.body U32.Insts.Deep_modelsPick table i iter t =
+    Aeneas.Deep.Expr.denote
+      (select_at_loop.body__u32__U32_Insts_Deep_modelsPick.deep)
+      (table ::ₑ i ::ₑ iter ::ₑ t ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::{impl deep_models::Twice for T}::pick_twice]:
+    Source: 'tests/src/deep-models.rs', lines 146:4-148:5
+    Visibility: public -/
+def Twice.Blanket.pick_twice__u32__U32_Insts_Deep_modelsPick.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .U32)), (.scalar (.u .U32)), .bool]
+    (.result (.scalar (.u .U32))) :=
+  (.bind
+    (.call (.crate FunName.U32_Insts_Deep_modelsPick_pick) [] [] [(.scalar (.u .U32)), (.scalar (.u .U32)), .bool] (.result (.scalar (.u .U32))) rfl rfl
+      (.cons (.var .zero) (.cons (.var (.succ .zero))
+        (.cons (.var (.succ (.succ .zero))) .nil)))) .var
+  (.call (.crate FunName.U32_Insts_Deep_modelsPick_pick) [] [] [(.scalar (.u .U32)), (.scalar (.u .U32)), .bool] (.result (.scalar (.u .U32))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ (.succ .zero)))
+      (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))))
+
+theorem Twice.Blanket.pick_twice__u32__U32_Insts_Deep_modelsPick.deep_eq
+  (self : Std.U32) (other : Std.U32) (c : Bool) :
+  Twice.Blanket.pick_twice U32.Insts.Deep_modelsPick self other c =
+    Aeneas.Deep.Expr.denote
+      (Twice.Blanket.pick_twice__u32__U32_Insts_Deep_modelsPick.deep)
+      (self ::ₑ other ::ₑ c ::ₑ Aeneas.Deep.Env.nil)
   := by deep_rfl
 
 end deep_models

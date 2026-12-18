@@ -1475,6 +1475,8 @@ let extract_file (config : gen_config) (ctx : gen_ctx) (fi : extract_file_info)
      closed world of types (see [ExtractDeep.extract_closed_world]) *)
   if config.extract_deep then ExtractDeep.extract_closed_world ctx fmt;
   extract_definitions fmt config ctx;
+  (* The deep terms of the instances of the functions with trait clauses *)
+  if config.extract_deep then ExtractDeep.extract_instances_deep ctx fmt;
 
   (* Append the deep embedding of the function bodies, if requested *)
   if config.append_deep then (
@@ -1501,7 +1503,8 @@ let extract_file (config : gen_config) (ctx : gen_ctx) (fi : extract_file_info)
       (Printf.sprintf "set_option maxRecDepth %d" (deep_max_recdepth ()));
     Format.pp_print_break fmt 0 0;
     ExtractDeep.extract_closed_world ctx fmt;
-    extract_definitions fmt deep_config ctx);
+    extract_definitions fmt deep_config ctx;
+    ExtractDeep.extract_instances_deep ctx fmt);
 
   (* Close the box and end the formatting *)
   Format.pp_close_box fmt ();
