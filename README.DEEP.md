@@ -322,7 +322,7 @@ theorem mul_limbs_l (hplat : System.Platform.numBits = 64) (a b r : Array U64 4#
 ```
 
 These theorems depend on the axioms of `fn_correctU`; `l_correct` adds the two
-`native_decide`. On curve25519-dalek the compiler covers 1,396 of the 1,616 functions; the
+`native_decide`. On curve25519-dalek the compiler covers 1,409 of the 1,629 functions; the
 theorem is instantiated on the test crate (`Tests/LCrate.lean`; `Tests/LRec.lean` for its
 recursive functions, whose groups are stated by hand) and on modinv, not on dalek yet. That
 the program `#deep_l` prints is `lProg` is a check (`#guard`, in the modinv example), not a
@@ -340,8 +340,9 @@ theorem.
 - **IR and C.** The deep test crate (`Aeneas/Deep/Tests`): 40/43 terms compile (the 3
   refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
   repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
-  `curve25519-dalek/lean`, at `0040d7b0`): 1,431/1,926 terms compile,
-  1,341/1,616 functions (20 of them models of `subtle`) print to clang-clean C (23,979 lines)
+  `curve25519-dalek/lean`, at `0040d7b0`; the configuration `64bit-tables`): 1,465/1,946
+  terms compile, 1,354/1,629 functions (20 of them models of `subtle`, 13 the dispatchers on
+  the target at that configuration) print to clang-clean C (24,038 lines)
   under the proved ownership discipline, which refuses 55 instances (32 loops over a body
   with no IR, 18 loops whose state holds two views, and the 5 the former check refused).
   The 28 which use a structure holding a vector print since phase M.5 (the memory semantics
@@ -357,11 +358,20 @@ theorem.
   `#deep_report check`); `#deep_c` and `#deep_l` write the graph of their output
   (`closure := "file"`: every instance, the causes of its refusal, the instances its deep
   term refers to), and `#deep_closure` measures it from a set of roots, by cause or by
-  groups of causes. On dalek: 617 of the 1,640 instances of the C are closed (37%), 227 of
+  groups of causes. On dalek: 619 of the 1,640 instances of the C are closed (37%), 229 of
   649 for the configuration `64bit-tables`, 102 of the 222 which 19 entry points of that
   configuration reach; of these entry points `EdwardsPoint::compress` is closed, the
   addition of points and `decompress` wait for one construct (`core::array::from_fn`), and
   the multiplications for several (`PLAN-compiler.md`, "Dalek coverage").
+- **Crates translated for several targets** (`Target.lean`, `#deep_targets`). A function whose
+  body differs between the configurations is a dispatcher on the opaque `target`
+  (`let tgt ← get_target; if tgt = "64bit-tables" then f.«64bit-tables» x else …`), whose deep
+  term does not compile. `#deep_targets crate [configurations]` gives each dispatcher, at each
+  configuration `t`, the deep term of the call of its branch (`f.deep_target.«t»`) with its
+  denotation theorem under `target = t` (`f.deep_target_eq.«t»`, by `simp` and the kernel), and
+  the drivers take the configuration (`target := "t"`). The crate theorem at a configuration is
+  not stated: a crate with a dispatcher has a noncomputable table of functions, which the
+  evaluated checks of `#deep_l_theorem` can not run on.
 - **External code, from its Lean models** (`Model.lean`). An external type whose Lean model
   is a definition of a scalar type has the descriptor of that type (`subtle::Choice` is a
   `u8`); one whose Lean model is a structure or an enumeration with fields of parameter,
@@ -399,7 +409,8 @@ theorem.
   returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
-  Dalek: 1,396/1,616 functions (the 1,596 instances of the crate and 20 models of `subtle`),
+  Dalek: 1,409/1,629 functions (the 1,609 instances of the crate at `64bit-tables`, the 13
+  dispatchers among them, and 20 models of `subtle`),
   including the field and scalar multiplications of the 64-bit backend, the constant-time
   selections and comparisons and the Montgomery ladder; of the others, 205 do not compile to
   the IR, 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),

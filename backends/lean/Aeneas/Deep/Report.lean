@@ -3,6 +3,7 @@ public import Lean
 public import Aeneas.Deep.Compile
 public import Aeneas.Deep.Blockers
 public import Aeneas.Deep.Closure
+public import Aeneas.Deep.Target
 public meta import Aeneas.Deep.Closure
 public section
 
@@ -77,13 +78,6 @@ meta def blockerReasons (e : Lean.Expr) : MetaM (Array String) := do
     unless out.contains r do out := out.push r
   return out
 
-/-- Is this constant a deep term (its type is `Aeneas.Deep.Expr …` under binders)? -/
-meta def isDeepTerm (n : Name) : TermElabM Bool := do
-  if n.isInternal || n.getString! != "deep" then return false
-  let some ci := (← getEnv).find? n | return false
-  forallTelescope ci.type fun _ ty => do
-    return (← whnfD ty).getAppFn.constName? == some ``Aeneas.Deep.Expr
-
 /-- Compile a deep term and classify the result. With `check`, compare the compiler and the
 list of the blockers. -/
 meta def reportConst (check : Bool) (n : Name) : TermElabM ReportEntry := do
@@ -113,19 +107,23 @@ meta def reportConst (check : Bool) (n : Name) : TermElabM ReportEntry := do
   catch ex => return .failed n (← ex.toMessageData.toString)
 
 syntax (name := deepReport) "#deep_report" (&" verbose")? (&" check")?
-  (&" closure" " := " str)? : command
+  (&" target" " := " str)? (&" closure" " := " str)? : command
 
 /-- Run the compiler on every deep term of the environment and report. With `verbose`,
 list every term; otherwise list the unsupported ones only. With `check`, compare the
 compiler and `Compile.blockers` on every term. With `closure := "file"`, write the terms and
-their causes as a graph (without edges) for `#deep_closure`. -/
+their causes as a graph (without edges) for `#deep_closure`. With `target := "t"`, compile the
+dispatchers of a crate translated for several targets at the configuration `t`
+(`#deep_targets`). -/
 elab_rules : command
-  | `(#deep_report $[verbose%$verbose]? $[check%$check]? $[closure := $clo:str]?) => do
+  | `(#deep_report $[verbose%$verbose]? $[check%$check]? $[target := $tgt:str]?
+      $[closure := $clo:str]?) => do
     let env ← getEnv
     let names := env.constants.fold (init := #[]) fun acc n _ =>
       if !n.isInternal && n.getString! == "deep" then acc.push n else acc
     let names := names.qsort (fun a b => a.toString < b.toString)
     let names ← liftTermElabM <| names.filterM isDeepTerm
+    let names := names.map (atTarget env (tgt.map (·.getString)))
     let entries ← liftTermElabM <| names.mapM (reportConst check.isSome)
     let mut ok : Nat := 0
     let mut failed : Nat := 0

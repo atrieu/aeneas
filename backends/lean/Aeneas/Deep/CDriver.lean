@@ -17,7 +17,9 @@ generated enumerations; all the crates of the environment when omitted) with
 with the trusted printer (`Aeneas.Deep.CPrint.program`) and writes the translation unit
 to `file.c`. Options: `externals := [(name, definition), …]` gives the C definitions of
 the opaque types (by C name), `entries := [(name, targs, cargs), …]` asks for instances
-of generic functions. `closure := "file"` writes the graph of the output (every instance
+of generic functions. `target := "t"`, for a crate translated for several targets, prints
+the program at the configuration `t`: the dispatchers are their terms at `t` (`#deep_targets`,
+`Target.lean`). `closure := "file"` writes the graph of the output (every instance
 reached, in the output or not, with the causes of its refusal and the instances it refers to)
 to a file, which `#deep_closure "file"` measures (`Closure.lean`): the instances which are
 closed (their whole call tree is in the output) from a set of roots, and what keeps the
@@ -61,8 +63,11 @@ meta def crateOf (n : Name) : TermElabM (Option Name) := do
   | _ => pure none
 
 /-- The deep terms of the environment (of the crate `crate`, if given), with their C
-names -/
-meta def crateDeepTerms (crate : Option Name) : TermElabM (Array (Name × String)) := do
+names. At a configuration `target` (a crate translated for several targets), the term of a
+dispatcher is its term at the configuration, `f.deep_target.«t»` (`#deep_targets`), under the
+name of the dispatcher. -/
+meta def crateDeepTerms (crate : Option Name) (target : Option String := none) :
+    TermElabM (Array (Name × String)) := do
   let env ← getEnv
   let names := env.constants.fold (init := #[]) fun acc n _ =>
     if !n.isInternal && n.getString! == "deep" then acc.push n else acc
@@ -74,7 +79,7 @@ meta def crateDeepTerms (crate : Option Name) : TermElabM (Array (Name × String
     if let some crate := crate then
       unless c == crate do continue
     let cs := (n.components.map Name.toString).dropLast.drop c.components.length
-    out := out.push (n, cNameOfLean (".".intercalate cs))
+    out := out.push (atTarget env target n, cNameOfLean (".".intercalate cs))
   pure out
 
 /-- `0 : Usize` (`Usize.ofNat 0` with its bound proved by `decide`) -/
@@ -274,14 +279,14 @@ meta def closureOf (nodes : Array Closure.Node) (terms : Array (Name × String))
     s!" ({generic} references at type arguments, in terms which are not evaluable, are not followed)"
   pure s!"\n{(Closure.analyse {} nodes).headline}{note}"
 
-syntax (name := deepC) "#deep_c" str (ident)? (&" externals" " := " term:max)?
+syntax (name := deepC) "#deep_c" str (ident)? (&" target" " := " str)? (&" externals" " := " term:max)?
   (&" entries" " := " term:max)? (&" closure" " := " str)? : command
 
 /-- Compile and print the deep terms of a crate to a C file -/
 elab_rules : command
-  | `(#deep_c $path:str $[$crate:ident]? $[externals := $ext:term]? $[entries := $ent:term]?
+  | `(#deep_c $path:str $[$crate:ident]? $[target := $tgt:str]? $[externals := $ext:term]? $[entries := $ent:term]?
       $[closure := $clo:str]?) => do
-    let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)))
+    let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)) (tgt.map (·.getString)))
     if terms.isEmpty then throwError "no deep term in the environment"
     let report ← liftTermElabM do
       let pk ← packageDeepTerms terms
@@ -322,13 +327,13 @@ elab_rules : command
     let notesMsg := if report.notes.isEmpty then "" else s!"\n{"\n".intercalate report.notes.toList}"
     logInfo m!"deep_c: {report.printed} / {report.total} function instances printed to {path.getString} ({terms.size} deep terms){closureMsg}{skippedMsg}{ncMsg}{ownMsg}{lifeMsg}{notesMsg}\n{"\n".intercalate report.failures.toList}"
 
-syntax (name := deepL) "#deep_l" str (ident)? (&" closure" " := " str)? : command
+syntax (name := deepL) "#deep_l" str (ident)? (&" target" " := " str)? (&" closure" " := " str)? : command
 
 /-- Compile and print the closed deep terms of a crate as an L program file (the con-agua
 pilot, `Aeneas.Deep.LPrint`) -/
 elab_rules : command
-  | `(#deep_l $path:str $[$crate:ident]? $[closure := $clo:str]?) => do
-    let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)))
+  | `(#deep_l $path:str $[$crate:ident]? $[target := $tgt:str]? $[closure := $clo:str]?) => do
+    let terms ← liftTermElabM (crateDeepTerms (crate.map (·.getId)) (tgt.map (·.getString)))
     if terms.isEmpty then throwError "no deep term in the environment"
     let (report, skipped, nc) ← liftTermElabM do
       let pk ← packageDeepTerms terms

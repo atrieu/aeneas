@@ -347,6 +347,59 @@ of the structure described from its Lean model; the models are written without a
 the secret, each is proved to meet the contract the repository declares, and the
 repository's contracts follow from the assumption).
 
+### Crates translated for several targets
+
+A crate translated for several targets at once (Charon's `--targets`) has, for each function
+whose body differs between the configurations, one function per configuration
+(`f.«64bit-tables»`, …) and a *dispatcher* `f`:
+
+```lean
+def f (x : T) : Result U := do
+  let tgt ← get_target
+  if tgt = "64bit-tables" then f.«64bit-tables» x
+  else if … else f.«32bit-notables» x
+```
+
+`Aeneas.Std.target` is opaque and `get_target` noncomputable: the deep term of `f` has the leaf
+`get_target`, its type `String` escaped into the type environment, and a string literal per
+configuration; it does not compile, and the drivers leave it out (it is not evaluable). At a
+configuration `t` the dispatcher is the call of the branch of `t`. `#deep_targets`
+(`Aeneas/Deep/Target.lean`) gives each dispatcher of a crate a deep term at each
+configuration, with its denotation theorem under the hypothesis `target = t`:
+
+```lean
+#deep_targets MyCrate ["64bit-tables", "64bit-notables", "32bit-tables", "32bit-notables"]
+
+-- for each dispatcher `f` and configuration `t`:
+def f.deep_target.«t» : Expr TypeName FunName GlobalName ⟨[], []⟩ [T] (.result U) :=
+  .call (.crate FunName.f_t) [] [] [T] (.result U) rfl rfl (.cons (.var .zero) .nil)
+theorem f.deep_target_eq.«t» : target = "t" → ∀ x, f x = (f.deep_target.«t»).denote (x ::ₑ .nil)
+```
+
+The configurations listed are those of the literals and one more (the last branch). The
+term is the branch of `t` taken from `f.deep` (the last one for the configuration which is not
+a literal), elaborated again outside the binder of `tgt` and in the type environment without
+`String`: a closed dispatcher has a closed term. The branch must be a call whose arguments are
+parameters or literals, which is the shape the translation gives; a dispatcher whose branches
+are leaves (calls of functions with trait clauses) is reported and left. The theorem is
+proved by `simp` (the definition of `get_target`, the hypothesis, and the comparisons of the
+literals, which the kernel does not decide by reduction) and `deep_rfl`: the terms are checked,
+nothing is trusted.
+
+The drivers take the configuration, `target := "t"` (`#deep_c`, `#deep_l`, `#deep_report`):
+the term of a dispatcher is then its term at `t`, under the name of the dispatcher (its callers
+call it). The drivers can not tell which functions belong to a configuration (Charon marks
+the items whose definition differs between the configurations, by the suffix; an item which
+exists in some of them only, such as dalek's 32-bit backend, is not marked): the output holds
+the code of every configuration, the dispatchers resolved at `t`, and the measure selects the
+configuration by name (`#deep_closure … skip`).
+
+The crate theorem (`#deep_l_theorem`) is not stated at a configuration: it evaluates its checks
+with `native_decide`, which needs the table of the functions to be computable, and a crate
+with a dispatcher has a noncomputable one (the dispatcher calls `get_target`).
+
+Tests: `Aeneas/Deep/Tests/Target.lean`.
+
 ## The tactics
 
 - `deep_rfl` closes `lhs = rhs` with `Eq.refl lhs` and lets the **kernel** check the
@@ -526,11 +579,12 @@ set_option maxHeartbeats 0 in
 ```
 
 (The value of an option is a term of the highest precedence: a list, a name, or a term in
-parentheses.) `externals` gives the C definitions of the opaque types of the closed world (external
-types, by C name; an external type whose Lean model is a scalar type needs none, its
-descriptor is the scalar's, see "What is read from the Lean models"), `entries` asks for
-instances of generic functions which no closed
-function reaches. The command evaluates the printer with the Lean interpreter
+parentheses.) `target := "t"` resolves the dispatchers of a crate translated for several
+targets at the configuration `t` ("Crates translated for several targets", above).
+`externals` gives the C definitions of the opaque types of the closed world (external types,
+by C name; an external type whose Lean model is a scalar type needs none, its descriptor is
+the scalar's, see "What is read from the Lean models"), `entries` asks for instances of
+generic functions which no closed function reaches. The command evaluates the printer with the Lean interpreter
 (`evalExpr`), which needs the generated enumerations to derive `Repr` (the printer
 derives the C names of the functions, globals and types from the names of their
 constructors; `-deep` emits the `deriving`); the tables of the crate (`FunNames`,

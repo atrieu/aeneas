@@ -20,6 +20,9 @@ noncomputable opaque target : String
 
 noncomputable def get_target : Result String := ok target
 
+/-- The definition of `get_target`, for the modules which do not see its body -/
+theorem get_target_eq : get_target = ok target := by simp only [get_target]
+
 @[step]
 theorem get_target.spec : get_target ⦃ fun _ => True ⦄ := by simp [get_target]
 

@@ -1,7 +1,9 @@
 #!/bin/bash
 # The dalek pipeline on the main repository (./curve25519-dalek): build its deep terms (with the
-# models of `subtle`, SubtleModels.lean), the
-# coverage report, the C (compiled by cc) and the L program, the closure of the two outputs.
+# models of `subtle`, SubtleModels.lean, and the dispatchers at the configurations,
+# TargetsDalek.lean), the
+# coverage report, the C (compiled by cc) and the L program at the configuration 64bit-tables,
+# the closure of the two outputs.
 # Usage: pipeline.sh TAG [--translate]
 # (logs in *-TAG.log; --translate regenerates the Lean first with translate.sh).
 tag=${1:?usage: pipeline.sh TAG [--translate]}
@@ -14,7 +16,10 @@ cd curve25519-dalek/curve25519-dalek/lean
 # the Lean models of the scalar operations of `subtle` (their deep terms are the bodies of these
 # functions in the programs)
 cp "$trial/SubtleModels.lean" Curve25519Dalek/SubtleModels.lean
-lake build Curve25519Dalek.SubtleModels > "$trial/build-$tag.log" 2>&1; echo "BUILD EXIT: $?"
+# the dispatchers on the target at each configuration (`#deep_targets`); the generators import
+# this module, which imports the models
+cp "$trial/TargetsDalek.lean" Curve25519Dalek/Targets.lean
+lake build Curve25519Dalek.Targets > "$trial/build-$tag.log" 2>&1; echo "BUILD EXIT: $?"
 tail -2 "$trial/build-$tag.log"
 lake env lean "$trial/DeepReportDalek.lean" > "$trial/report-$tag.log" 2>&1; echo "REPORT EXIT: $?"
 head -12 "$trial/report-$tag.log"

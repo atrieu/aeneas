@@ -19,6 +19,14 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   its deep term, which the drivers take as the body of the function, and the proof that it
   meets the repository's contract. `pipeline.sh` copies it to `Curve25519Dalek/SubtleModels.lean` in the clone; the
   generator files import it.
+- `TargetsDalek.lean`: the dispatchers on the target (the 15 functions of the public API whose
+  body differs between the four configurations, `Scalar::add`, `Scalar::invert`,
+  `MontgomeryPoint::mul_base`, …) at each configuration (`#deep_targets`: the call of the
+  branch, with its denotation theorem under `target = t`); 14 of them, `mul_bits_be` being
+  generic over an iterator. `pipeline.sh` copies it to `Curve25519Dalek/Targets.lean` in the
+  clone (it imports the models); the generators import it and run at the configuration
+  `64bit-tables` (`target := "64bit-tables"`): the output holds the code of every
+  configuration, the dispatchers resolved at `64bit-tables`.
 - `pipeline.sh TAG [--translate]`: build the deep terms and the models, `#deep_report`,
   `#deep_c` (compiled by `cc`), `#deep_l`; logs in `*-TAG.log`, the outputs in `c/dalek.c` and
   `l/dalek.l`. `l/dalek-U1.l` and `c/dalek-U1.c` are the outputs of the first run on the main
@@ -63,3 +71,4 @@ which end a stage).
 | run | C: all | C: `64bit-tables` | C: entry points | L: all | L: `64bit-tables` | L: entry points | terms |
 |---|---|---|---|---|---|---|---|
 | S0 (2026-12-17, the measure) | 617 / 1,640 | 227 / 649 | 102 / 222 | 630 / 1,640 | 231 / 649 | 102 / 222 | 1,451 / 1,946 |
+| S1 (2026-12-18, the target; the outputs at `64bit-tables`) | 619 / 1,640 | 229 / 649 | 102 / 222 | 632 / 1,640 | 233 / 649 | 102 / 222 | 1,465 / 1,946 |

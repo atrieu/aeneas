@@ -4281,3 +4281,84 @@ into a vector (12 each), which go with the schemas and the vectors.
 gone may still be refused by a back end (the 15 ownership refusals of the target are of
 bodies which compile), and a call which is a leaf hides what it will call (the 30 instances
 of stage 4 call functions whose instances exist only after it).
+
+### Dalek coverage, stage 1: the target (2026-12-18)
+
+The dispatchers on the target compile, at a configuration given to the drivers. The plan had
+the dispatch become a node of the AST and the compilers take the configuration; it is done on
+the deep side instead, like the unfoldings of `deep_unfold%`: the AST, the IR, the compilers
+and their proofs do not change, and nothing new is trusted.
+
+**The dispatchers.** A crate translated for several targets at once has, for a function whose
+body differs between the configurations, one function per configuration (`f.«64bit-tables»`,
+…) and a dispatcher `f`: `let tgt ← get_target; if tgt = "64bit-tables" then f.«64bit-tables» x
+else if … else f.«32bit-notables» x`. `target` is opaque and `get_target` noncomputable: the
+deep term of `f` has the leaf `get_target`, its type `String` escaped into the type
+environment, and a string literal per configuration; it does not compile, and the drivers
+leave it out (not evaluable). Dalek has 15, the public functions whose backend differs:
+`&Scalar + &Scalar`, `-`, `*`, `neg`, `*=`, `Scalar::reduce`, `invert`, `invert_batch`,
+`invert_batch_alloc`, `div_by_2`, `from_bytes_mod_order_wide`, `&MontgomeryPoint * &Scalar`,
+`MontgomeryPoint::mul_base`, `ct_eq` and `mul_bits_be`.
+
+**`#deep_targets crate [t₁, …, tₙ]`** (`Target.lean`). For each dispatcher of the crate (its
+deep term is a `bind` of the leaf `@getTarget` and a chain of `ite (eq (var 0) (lit cᵢ))`) and
+each configuration `t`: `f.deep_target.«t»`, the branch of `t` (the last one for the
+configuration which is not a literal; the configurations listed must be the literals and one
+more), elaborated again outside the binder of `tgt` and in the type environment without
+`String` (a closed dispatcher has a closed term: what the crate theorem's definitions need);
+and `f.deep_target_eq.«t» : target = t → ∀ x, f x = (f.deep_target.«t»).denote (x ::ₑ .nil)`,
+proved by `simp` (`get_target_eq`, the hypothesis, `bind_ok`, and `reduceIte` deciding the
+literals: the kernel does not decide the equality of two strings by reduction, which is the
+first thing tried) and `deep_rfl`. A branch must be a call whose arguments are parameters or
+literals (the shape of the translation); a dispatcher whose branches are leaves is reported
+and left. `Aeneas.Std.get_target_eq` is new: the body of `get_target` is not exposed to the
+modules which import it.
+
+**The drivers** (`#deep_c`, `#deep_l`, `#deep_report`) take `target := "t"`: the term of a
+dispatcher is then its term at `t`, under the name of the dispatcher, which its callers call.
+They can not tell which functions belong to a configuration: Charon marks the items whose
+definition differs between the configurations (the suffix, `PeTarget`), and an item which
+exists in some of them only (dalek's 32-bit backend) is not marked. So the output holds the
+code of every configuration, with the dispatchers resolved at `t`, and the measure selects the
+configuration by name (`skip`), as at stage 0.
+
+**Left: the crate theorem at a configuration.** `#deep_l_theorem` evaluates its checks (the
+definitions compile, the names are distinct) with `native_decide`, which needs the table of
+the functions to be computable; a crate with a dispatcher has a noncomputable one (the
+dispatcher calls `get_target`). The piece the theorem needs is there: the denotation theorems
+of the terms at a configuration, under the hypothesis, which the call-site tactic would take
+from the context (`l_site`). Running the checks on a table of signatures (as the drivers do),
+with the theorem that the compilation only reads the signatures, would lift the restriction.
+
+**Tests.** `Tests/Target.lean`: a crate in the shape of the translation (a dispatcher `inc` on
+two configurations, its caller, the noncomputable table); the term of the dispatcher has the
+two blockers (the target, the literal); `#deep_targets` gives it a term at each configuration,
+the call of its branch in the closed type environment (by `rfl`), which compiles; the
+denotation theorems give `inc x = inc_a x` under `target = "a"`; the drivers take the term at
+`a` under the name of the dispatcher, and nothing at a configuration without terms.
+
+**On curve25519-dalek** (run S1, at `64bit-tables`). `TargetsDalek.lean`, built in the clone
+after the models of `subtle`, specializes 14 dispatchers at the four configurations (56
+terms and theorems, four seconds); `mul_bits_be` is left (generic over an iterator, its
+branches call functions with trait clauses: stage 4), and `invert_batch` is specialized but
+generic (a const parameter: no instance is printed). The C has the 1,341 functions of stage 0,
+byte for byte, and 13 more, the dispatchers, each the call of its branch (1,354 of 1,629
+instances); the L program likewise (1,409 of 1,629); 1,465 of the 1,946 terms compile to the
+IR (14 more). The closure is what stage 0 said of stage 1 alone:
+
+| | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | terms |
+|---|---|---|---|---|
+| stage 0 | 227 of 649 | 102 of 222 | 231 of 649 | 1,451 of 1,946 |
+| stage 1 | 229 of 649 | 102 of 222 | 233 of 649 | 1,465 of 1,946 |
+
+The stage of the target is empty in every measure of the outputs; with it, by stage, the C of
+`64bit-tables` closes 229, 329, 335, 365, 401, 468, 490, 525 and 649 instances. What it changes
+is what the entry points wait for: the scalars (`from_bytes_mod_order`, `_wide`,
+`from_canonical_bytes`, `+`, `-`, `*`, `invert`) need stages 3 and 6 only, X25519
+(`mul_clamped`) stages 2 and 5 (the model of `zeroize` on `bool`), and the multiplications by
+the base point all of 2 to 9. (The one string literal left at the configuration is the message
+of an assertion in `read_le_u64_into`, in the residue.)
+
+**Next:** stage 2, `core::array::from_fn`: alone it closes 100 instances of the target and
+three entry points (the addition of points, `decompress`, the compression of Ristretto), and
+X25519 with the model of `zeroize` on `bool`.

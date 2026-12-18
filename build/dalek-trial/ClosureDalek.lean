@@ -9,8 +9,9 @@ causes are gathered by the stages of the plan. Run from the Lean project of the 
 /-- The stages of the plan: the texts which a cause of the stage contains. A cause is of the
 first stage which has it; the residue takes the others. -/
 def stages : List (String × List String) := [
-  -- the dispatchers on `get_target`, and the names of the targets they compare it with
-  ("1 the target", ["@getTarget", "leaf lit"]),
+  -- the dispatchers on `get_target` (the literals they compare it with go with them; the one
+  -- literal left at a configuration, the message of an assertion, is in the residue)
+  ("1 the target", ["@getTarget"]),
   ("2 from_fn", ["core::array::from_fn"]),
   ("3 scalars, ranges", ["core::num::", "core::cmp::", "core::iter::range::",
     "core::iter::adapters::rev", "Iterator::rev", "RangeInclusive"]),
