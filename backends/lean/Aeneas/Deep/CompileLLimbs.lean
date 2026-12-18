@@ -605,23 +605,27 @@ theorem limbs_iLit (ty : IScalarTy) (h : wide (.i ty) = true) (n : Int)
   rw [hbv, BitVec.toNat_ofInt]
   rfl
 
+/-- The bitwise operations on the naturals (the others: none, see `ScalarBitop.bitwise`) -/
 def bitNat : ScalarBitop → Nat → Nat → Nat
   | .and, x, y => x &&& y
   | .or, x, y => x ||| y
   | .xor, x, y => x ^^^ y
+  | _, _, _ => 0
 
-theorem scalarNat_bitop (op : ScalarBitop) (ty : ScalarTy) (x y : ty.denote) :
+theorem scalarNat_bitop (op : ScalarBitop) (hop : op.bitwise = true) (ty : ScalarTy) (x y : ty.denote) :
     scalarNat ty (op.denote ty x y) = bitNat op (scalarNat ty x) (scalarNat ty y) := by
-  cases op <;> cases ty <;> simp [ScalarBitop.denote, scalarNat, bitNat] <;> rfl
+  cases op <;> simp [ScalarBitop.bitwise] at hop <;>
+    cases ty <;> simp [ScalarBitop.denote, scalarNat, bitNat] <;> rfl
 
-theorem limbs_bitop (op : ScalarBitop) (ty : ScalarTy) (x y : ty.denote) :
+theorem limbs_bitop (op : ScalarBitop) (hop : op.bitwise = true) (ty : ScalarTy) (x y : ty.denote) :
     bitW (bitop op) (limbsOf 2 (scalarNat ty x)) (limbsOf 2 (scalarNat ty y)) =
       limbsOf 2 (scalarNat ty (op.denote ty x y)) := by
-  rw [scalarNat_bitop]
+  rw [scalarNat_bitop op hop]
   cases op
   · exact andW_limbsOf 2 _ _
   · exact orW_limbsOf 2 _ _
   · exact xorW_limbsOf 2 _ _
+  all_goals simp [ScalarBitop.bitwise] at hop
 
 theorem limbs_bitNot (ty : ScalarTy) (h : wide ty = true) (x : ty.denote) :
     notW (limbsOf 2 (scalarNat ty x)) = limbsOf 2 (scalarNat ty (ty.bitNot x)) := by

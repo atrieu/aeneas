@@ -589,11 +589,8 @@ def mod_add.deep :
   (.bind (.scalarBinop .add (.u .U32) (.var .zero) (.var (.succ .zero))) .var
   (.bind
     (.call (.prim .lift) [(.scalar (.u .U32))] [] [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) rfl rfl
-      (.cons (.app (.app (.leaf (.fn "core::num::{u32}::wrapping_sub")
-                           (.arrow (.scalar (.u .U32)) (.arrow (.scalar (.u .U32)) (.scalar (.u .U32))))
-                           (fun (i : Std.U32) (i1 : Std.U32) =>
-                           (core.num.U32.wrapping_sub i i1 : Std.U32)))
-               (.var .zero)) (.uscalarLit .U32 3329 (by decide))) .nil)) .var
+      (.cons (.scalarBitop .wsub (.u .U32) (.var .zero)
+               (.uscalarLit .U32 3329 (by decide))) .nil)) .var
   (.bind
     (.scalarBinop (.shr (.i .I32)) (.u .U32) (.var .zero)
       (.iscalarLit .I32 16 (by decide))) .var
@@ -602,11 +599,7 @@ def mod_add.deep :
       (.cons (.scalarBitop .and (.u .U32) (.uscalarLit .U32 3329 (by decide))
                (.var .zero)) .nil)) .var
   (.ok
-    (.app (.app (.leaf (.fn "core::num::{u32}::wrapping_add")
-                  (.arrow (.scalar (.u .U32)) (.arrow (.scalar (.u .U32)) (.scalar (.u .U32))))
-                  (fun (i : Std.U32) (i1 : Std.U32) =>
-                  (core.num.U32.wrapping_add i i1 : Std.U32)))
-      (.var (.succ (.succ .zero)))) (.var .zero)))))))))
+    (.scalarBitop .wadd (.u .U32) (.var (.succ (.succ .zero))) (.var .zero)))))))))
 
 theorem mod_add.deep_eq (a : Std.U32) (b : Std.U32) :
   mod_add a b =

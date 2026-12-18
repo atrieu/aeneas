@@ -3,6 +3,7 @@ public import Aeneas.Deep.CompileLCorrect
 public import Aeneas.Deep.CompileLRun
 public import Aeneas.Deep.CompileLPrim
 public import Aeneas.Deep.CompileLFoot
+public import Aeneas.Deep.CompileLOps
 @[expose] public section
 
 /-! # The expression theorem with hoisted statements (phases L.3 and L.4)
@@ -530,6 +531,14 @@ theorem mulL_closed (as bs : List L.Expr) (ha : ∀ e ∈ as, P e) (hb : ∀ e �
   | [_, _], [] => simp [mulL]
   | [_, _], [_] => simp [mulL]
   | [_, _], _ :: _ :: _ :: _ => simp [mulL]
+
+theorem bitopL_closed (op : ScalarBitop) (as bs : List L.Expr) (ha : ∀ e ∈ as, P e) (hb : ∀ e ∈ bs, P e) :
+    ∀ e ∈ bitopL op as bs, P e := by
+  cases op
+  case wadd => exact addL_closed hP as bs _ ha hb (hP.const _)
+  case wsub => exact subL_closed hP as bs ha hb
+  case wmul => exact mulL_closed hP as bs ha hb
+  all_goals exact bitL_closed hP _ as bs ha hb
 
 theorem sarE_closed (a : L.Expr) (j : Nat) (ha : P a) : P (sarE a j) :=
   hP.bin _ _ _ (hP.bin _ _ _ (hP.bin _ _ _ ha (hP.const _)) (hP.const _)) (hP.const _)
@@ -1535,12 +1544,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
                 cases hl
                 refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
                 · intro hpa hpb
-                  exact List.all_eq_true.mpr (bitL_closed closed_pure _ _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb))
+                  exact List.all_eq_true.mpr (bitopL_closed closed_pure op _ _ (List.all_eq_true.mp hpa) (List.all_eq_true.mp hpb))
                 · intro hra hrb
-                  exact bitL_closed (closed_reads _ _ _) _ _ _ hra hrb
+                  exact bitopL_closed (closed_reads _ _ _) op _ _ hra hrb
                 · intro fr env m loc hwa hwb
                   rw [rel_limbs] at hwa hwb ⊢
-                  rw [pval_bitL, hwa, hwb, limbs_bitop]
+                  rw [limbs_bitopL hplat op ty hw _ _ loc _ _ hwa hwb]
                   simp only [IExpr.denote]
           · split at h
             · cases h
@@ -1569,13 +1578,28 @@ theorem expr_correct_aux : ∀ (n : Nat),
                     refine ExprRes.seq2 W₀ R C prog hW hctxb (relMono W₀ R C hW _ _ _) hA hB _ ?_ ?_ ?_
                     · rw [ha', hb']; intro hpa hpb
                       simp only [List.all_cons, List.all_nil, Bool.and_true] at hpa hpb
-                      simp [pureE, hpa, hpb]
+                      have hbin : pureE (.bin (bitop op) a' b') = true := by simp [pureE, hpa, hpb]
+                      unfold bitopE
+                      split
+                      · simp [hbin]
+                      · simp [pureE_norm ty _ hbin]
                     · rw [ha', hb']; intro hra hrb
-                      exact mem_single (readsIn_bin _ _ _ (hra _ (List.mem_singleton_self _)) (hrb _ (List.mem_singleton_self _)))
+                      have hbin := readsIn_bin (bitop op) _ _ (hra _ (List.mem_singleton_self _))
+                        (hrb _ (List.mem_singleton_self _))
+                      unfold bitopE
+                      split
+                      · exact mem_single hbin
+                      · exact mem_single (readsIn_norm ty _ hbin)
                     · rw [ha', hb']; intro fr env m loc hwa hwb
                       simp only [List.map] at hwa hwb ⊢
                       rw [rel_scalar] at hwa hwb; rw [rel_scalar]
-                      simp only [pval, hwa, hwb, IExpr.denote, scalarWord_bitop hplat op ty hb]
+                      unfold bitopE
+                      split
+                      · rename_i hop
+                        simp only [pval, hwa, hwb, IExpr.denote, scalarWord_bitop hplat op hop ty hb]
+                      · rename_i hop
+                        simp only [pval_norm, pval, hwa, hwb, IExpr.denote,
+                          scalarWord_wrap hplat op (by simpa using hop) ty hb]
       | bitNot ty a =>
           simp only [IExpr.std] at hstd
           simp only [IExpr.callees] at hcal

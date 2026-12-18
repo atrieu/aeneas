@@ -59,6 +59,10 @@ def fns : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "pair_fst" pair_fst.deep,
   compileTo "mk_pair" mk_pair.deep,
   compileTo "lift_add" lift_add.deep,
+  compileTo "wrap_u64" wrap_u64.deep,
+  compileTo "wrap_u8" wrap_u8.deep,
+  compileTo "wrap_i8" wrap_i8.deep,
+  compileTo "wrap_u128" wrap_u128.deep,
   compileTo "opt_or" opt_or.deep]
 
 -- every function of the fragment compiles
@@ -90,6 +94,12 @@ def runL (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word) 
 #guard runL "pair_fst" [1, 2] == some [1]
 #guard runL "mk_pair" [1, 2] == some [1, 2]
 #guard runL "lift_add" [6, 3] == some [2]
+-- the wrapping arithmetic: modulo the width; a signed scalar sign-extended in its word; a
+-- `u128` in two words, the least significant first
+#guard runL "wrap_u64" [2 ^ 63, 3] == some [2 ^ 63]
+#guard runL "wrap_u8" [1, 2] == some [255]
+#guard runL "wrap_i8" [127, 1] == some [2 ^ 64 - 128]
+#guard runL "wrap_u128" [0, 0, 1, 0] == some [2 ^ 64 - 1, 2 ^ 64 - 1]
 -- an option is a tag and a word
 #guard runL "opt_or" [0, 0, 5] == some [5]
 #guard runL "opt_or" [1, 1, 5] == some [1]

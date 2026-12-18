@@ -331,7 +331,9 @@ theorem width (ty : ScalarTy) (h : bitsOf ty < 128) :
   obtain ⟨hw, hb⟩ := ScalarTy.width4 hplat ty h
   exact ⟨hw, hb, by rcases hw with h | h | h | h <;> omega⟩
 
-theorem scalarWord_bitop (op : ScalarBitop) (ty : ScalarTy) (h : bitsOf ty < 128) (x y : ty.denote) :
+/-- The bitwise operations: the operation on the words -/
+theorem scalarWord_bitop (op : ScalarBitop) (hop : op.bitwise = true) (ty : ScalarTy)
+    (h : bitsOf ty < 128) (x y : ty.denote) :
     scalarWord ty (op.denote ty x y) = (bitop op).eval (scalarWord ty x) (scalarWord ty y) := by
   cases ty with
   | u ty =>
@@ -340,12 +342,14 @@ theorem scalarWord_bitop (op : ScalarBitop) (ty : ScalarTy) (h : bitsOf ty < 128
     · exact ofBitVec_inj.mpr (bv_and_u _ hw x.bv y.bv)
     · exact ofBitVec_inj.mpr (bv_or_u _ hw x.bv y.bv)
     · exact ofBitVec_inj.mpr (bv_xor_u _ hw x.bv y.bv)
+    all_goals simp [ScalarBitop.bitwise] at hop
   | i ty =>
     obtain ⟨hw, _⟩ := IScalarTy.width4 hplat ty h
     cases op
     · exact ofBitVec_inj.mpr (bv_and_i _ hw x.bv y.bv)
     · exact ofBitVec_inj.mpr (bv_or_i _ hw x.bv y.bv)
     · exact ofBitVec_inj.mpr (bv_xor_i _ hw x.bv y.bv)
+    all_goals simp [ScalarBitop.bitwise] at hop
 
 theorem scalarWord_bitNot (ty : ScalarTy) (h : bitsOf ty < 128) (x : ty.denote) :
     scalarWord ty (ty.bitNot x) =

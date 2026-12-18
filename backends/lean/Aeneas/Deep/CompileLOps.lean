@@ -182,6 +182,17 @@ theorem scalarWord_mul (ty : ScalarTy) (h : bitsOf ty < 128) (x y : ty.denote) :
     simp only [normBV, isSigned, ← hb, ↓reduceIte]
     rcases hw with h | h | h | h <;> (simp [h]; try bv_decide)
 
+/-- The wrapping arithmetic of the pure operations (`ScalarBitop.wadd`, …): the operation on the
+words, normalised -/
+theorem scalarWord_wrap (op : ScalarBitop) (hop : op.bitwise = false) (ty : ScalarTy)
+    (h : bitsOf ty < 128) (x y : ty.denote) :
+    scalarWord ty (op.denote ty x y) = normW ty ((bitop op).eval (scalarWord ty x) (scalarWord ty y)) := by
+  cases op
+  case and | or | xor => simp [ScalarBitop.bitwise] at hop
+  case wadd => cases ty <;> exact scalarWord_add hplat _ h x y
+  case wsub => cases ty <;> exact scalarWord_sub hplat _ h x y
+  case wmul => cases ty <;> exact scalarWord_mul hplat _ h x y
+
 /-! ### The shifts -/
 
 /-- The amount of a shift, as a number: the value of the scalar, when it is non-negative -/
@@ -592,6 +603,29 @@ theorem wide_mul (ty : ScalarTy) (hw : wide ty = true) (x y v : ty.denote)
     subst hv
     show limbsOf 2 (x.bv * y.bv).toNat = _
     rw [BitVec.toNat_mul]; exact limbsOf_mod 2 _
+
+/-- The pure operations on wide scalars: on the limbs, limb by limb (bitwise) or with the
+carries (the wrapping arithmetic) -/
+theorem limbs_bitopL (op : ScalarBitop) (ty : ScalarTy) (hw : wide ty = true) (x y : ty.denote)
+    (loc : L.Locals) (as bs : List L.Expr)
+    (ha : as.map (pval loc) = limbsOf 2 (scalarNat ty x))
+    (hb : bs.map (pval loc) = limbsOf 2 (scalarNat ty y)) :
+    (bitopL op as bs).map (pval loc) = limbsOf 2 (scalarNat ty (op.denote ty x y)) := by
+  cases op
+  case wadd =>
+    rw [bitopL, pval_addL, ha, hb, pval_word]
+    exact (wide_add hplat ty hw x y _ (by cases ty <;> rfl)).symm
+  case wsub =>
+    rw [bitopL, pval_subL, ha, hb]
+    exact (wide_sub hplat ty hw x y _ (by cases ty <;> rfl)).symm
+  case wmul =>
+    have hla : as.length = 2 := by simpa using congrArg List.length ha
+    have hlb : bs.length = 2 := by simpa using congrArg List.length hb
+    rw [bitopL, pval_mulL loc _ _ hla hlb, ha, hb]
+    exact (wide_mul hplat ty hw x y _ (by cases ty <;> rfl)).symm
+  all_goals
+    simp only [bitopL]
+    rw [pval_bitL, ha, hb, limbs_bitop _ rfl]
 
 /-- The amount of a shift of a wide scalar: below `128`, the value of the word of the
 amount -/

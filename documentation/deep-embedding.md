@@ -221,7 +221,7 @@ the values of the variables (`x ::ₑ y ::ₑ .nil`).
 | `let_ e p k` | pure `let p := e; k` | `let x := e.denote env; k.denote (…)` |
 | `bind e p k` | monadic `let p ← e; k` | `Std.bind (e.denote env) (fun x => …)` |
 | `ite c t e` | `if c then t else e` | `ite` on the proposition of `c` |
-| `scalarBinop op ty a b`, `scalarBitop`, `neg`, `bitNot`, `cast`, `castFromBool` | the scalar primitives, as data | fixed tables mirroring the shallow notations |
+| `scalarBinop op ty a b`, `scalarBitop`, `neg`, `bitNot`, `cast`, `castFromBool` | the scalar primitives, as data (`scalarBitop`: the bitwise `&&& \|\|\| ^^^` and the wrapping arithmetic `wrapping_add`, `wrapping_sub`, `wrapping_mul`, pure) | fixed tables mirroring the shallow notations |
 | `boolBinop op a b`, `boolNot`, `bne` | `&&`, `\|\|`, `^^`, `¬`, `!=` | idem |
 | `uscalarLit ty n h`, `iscalarLit`, `boolLit`, `unitLit` | literals, as data | `UScalar.ofNat n h`, … |
 | `decide c` | a condition used as a boolean | `decide` |
@@ -532,7 +532,29 @@ reads `v[i]` and renders the application of the backward function as the store
 `v[i] = x'`. The compiler checks that the only closures of a body are these backward
 functions and that they are only applied (`Stmt.borrowsOk`); the closures returned by the
 functions of the crate (`list_nth_mut`-style functions and the `IndexMut` impls of the
-crate) are outside the fragment.
+crate) are outside the fragment. An `IndexMut` impl which is the primitive, wrapped (a type
+wrapping an array: `let (x, back) ← Array.index_mut_usize self i; ok (x, fun y => back y)`), is
+inlined in its callers by `#deep_inline` (below), which then compile.
+
+### The functions which are a borrow primitive
+
+The `IndexMut` of a type wrapping an array (`Scalar52(pub [u64; 5])`) returns the element and
+its backward function from the borrow primitive: the function equals the primitive by the
+right identity of the monad (`bind_back_eta`: `Result` is an interaction tree, the law is not
+definitional), and its callers bind a backward function which does not come from a primitive.
+`#deep_inline crate` (`Aeneas/Deep/Inline.lean`) defines:
+
+- for each function `g` of the crate whose deep term is the call of a borrow primitive on its
+  parameters followed by the return of the pair (the backward function possibly
+  eta-expanded, as the translation writes it): `g.deep_prim`, the call, and `g.deep_prim_eq`,
+  its denotation theorem (by `bind_back_eta`);
+- for each deep term `c.deep` which calls such functions: `c.deep_inline`, the term with these
+  calls replaced by the calls of the primitives (the proofs of the calls elaborated again),
+  and `c.deep_inline_eq`, its denotation theorem (the definition of `c` unfolded, the calls of
+  the functions rewritten by their `deep_prim_eq`, then the kernel).
+
+The drivers take `c.deep_inline` in place of `c.deep` (`variantOf`): the call is then a borrow,
+which the compiler accepts. Nothing is trusted. Tests: `Aeneas/Deep/Tests/Inline.lean`.
 
 `#deep_report` (`Report.lean`) runs the compiler on every deep term of the environment and
 lists the unsupported ones with their causes:
@@ -889,7 +911,8 @@ on a 64-bit platform, the hypothesis `System.Platform.numBits = 64` of the theor
 divisions as calls of the division routines, the signed ones on the magnitudes, the
 negation), `CompileLLimbs.lean`
 the scalars wider than a word (the addition, the subtraction, the bitwise operations, the
-equality and the unsigned order on `n` limbs for any `n`, by induction on the limbs; the
+equality and the unsigned order on `n` limbs for any `n`, which the pure wrapping arithmetic
+of `scalarBitop` shares with the checked operations, by induction on the limbs; the
 product, the shifts by a constant, the signed order and the casts on two limbs, the
 product on the naturals and the rest by `bv_decide`), `CompileLPrim.lean`
 the primitives of the containers and of the iterators (the representation of the result

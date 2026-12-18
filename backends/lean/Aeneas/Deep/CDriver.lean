@@ -79,7 +79,7 @@ meta def crateDeepTerms (crate : Option Name) (target : Option String := none) :
     if let some crate := crate then
       unless c == crate do continue
     let cs := (n.components.map Name.toString).dropLast.drop c.components.length
-    out := out.push (atTarget env target n, cNameOfLean (".".intercalate cs))
+    out := out.push (variantOf env target n, cNameOfLean (".".intercalate cs))
   pure out
 
 /-- `0 : Usize` (`Usize.ofNat 0` with its bound proved by `decide`) -/

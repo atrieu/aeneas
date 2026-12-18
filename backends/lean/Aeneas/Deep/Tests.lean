@@ -339,6 +339,21 @@ def lift_add.deep : DeepExpr ⟨[], []⟩ [U32T, U32T] (.result U32T) :=
 theorem lift_add.deep_eq (x y : Std.U32) :
     lift_add x y = lift_add.deep.denote (x ::ₑ y ::ₑ .nil) := by deep_rfl
 
+/-- The wrapping arithmetic (`u64::wrapping_mul`, …): pure operations, as the bitwise ones -/
+def wrapDeep (op : ScalarBitop) (ty : ScalarTy) : DeepExpr ⟨[], []⟩ [.scalar ty, .scalar ty] (.result (.scalar ty)) :=
+  .call (.prim .lift) [.scalar ty] [] [.scalar ty] (.result (.scalar ty)) rfl rfl
+    (.cons (.scalarBitop op ty (.var .zero) (.var (.succ .zero))) .nil)
+
+def wrap_u64.deep := wrapDeep .wmul (.u .U64)
+def wrap_u8.deep := wrapDeep .wsub (.u .U8)
+def wrap_i8.deep := wrapDeep .wadd (.i .I8)
+def wrap_u128.deep := wrapDeep .wsub (.u .U128)
+
+theorem wrap_u64.deep_eq (x y : Std.U64) : wrap_u64 x y = wrap_u64.deep.denote (x ::ₑ y ::ₑ .nil) := by deep_rfl
+theorem wrap_u8.deep_eq (x y : Std.U8) : wrap_u8 x y = wrap_u8.deep.denote (x ::ₑ y ::ₑ .nil) := by deep_rfl
+theorem wrap_i8.deep_eq (x y : Std.I8) : wrap_i8 x y = wrap_i8.deep.denote (x ::ₑ y ::ₑ .nil) := by deep_rfl
+theorem wrap_u128.deep_eq (x y : Std.U128) : wrap_u128 x y = wrap_u128.deep.denote (x ::ₑ y ::ₑ .nil) := by deep_rfl
+
 def opt_or.deep : DeepExpr ⟨[], []⟩ [.adt (.builtin .option) [U32T] [], U32T] U32T :=
   .match_ (.builtin .option) [U32T] [] [[], [U32T]] rfl (.var .zero)
     (.cons (.var (.succ .zero))
@@ -590,6 +605,12 @@ example : (match Compile.compile arr_borrow.deep with
     | _ => false) = true := by decide
 
 example : reducesOn mul2_add1.deep (3#u32 ::ₑ .nil) 7#u32 := by native_decide
+example : (Compile.compile wrap_u64.deep).toBool = true := by decide
+example : (Compile.compile wrap_u128.deep).toBool = true := by decide
+example : reducesOn wrap_u64.deep ((2 ^ 63 : Nat)#u64 ::ₑ 3#u64 ::ₑ .nil) (2 ^ 63 : Nat)#u64 := by native_decide
+example : reducesOn wrap_u8.deep (1#u8 ::ₑ 2#u8 ::ₑ .nil) 255#u8 := by native_decide
+example : reducesOn wrap_i8.deep (127#i8 ::ₑ 1#i8 ::ₑ .nil) (-128)#i8 := by native_decide
+example : reducesOn wrap_u128.deep (0#u128 ::ₑ 1#u128 ::ₑ .nil) (2 ^ 128 - 1 : Nat)#u128 := by native_decide
 example : reducesOn i32_id.deep (2#i32 ::ₑ .nil) 2#i32 := by native_decide
 example : reducesOn sum.deep (4#u32 ::ₑ .nil) 12#u32 := by native_decide
 example : reducesOn pair_sum.deep (⟨1#u32, 2#u32⟩ ::ₑ .nil) 3#u32 := by native_decide

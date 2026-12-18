@@ -1,5 +1,5 @@
 import Aeneas.Deep.CDriver
-import Curve25519Dalek.Targets
+import Curve25519Dalek.Variants
 
 set_option maxRecDepth 1000000 in
 set_option maxHeartbeats 0 in

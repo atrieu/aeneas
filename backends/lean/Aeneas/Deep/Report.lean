@@ -4,6 +4,7 @@ public import Aeneas.Deep.Compile
 public import Aeneas.Deep.Blockers
 public import Aeneas.Deep.Closure
 public import Aeneas.Deep.Target
+public import Aeneas.Deep.Inline
 public meta import Aeneas.Deep.Closure
 public section
 
@@ -123,7 +124,7 @@ elab_rules : command
       if !n.isInternal && n.getString! == "deep" then acc.push n else acc
     let names := names.qsort (fun a b => a.toString < b.toString)
     let names ← liftTermElabM <| names.filterM isDeepTerm
-    let names := names.map (atTarget env (tgt.map (·.getString)))
+    let names := names.map (variantOf env (tgt.map (·.getString)))
     let entries ← liftTermElabM <| names.mapM (reportConst check.isSome)
     let mut ok : Nat := 0
     let mut failed : Nat := 0

@@ -358,6 +358,21 @@ type closed_fun_info = {
 let fun_world : (int * (int * bool) option, closed_fun_info) Hashtbl.t =
   Hashtbl.create 64
 
+(** The wrapping operation of the integers this function is, if it is one
+    ([core::num::{u64}::wrapping_sub], ...): the operation of [ScalarBitop] *)
+let wrapping_builtin (ctx : extraction_ctx) (fid : FunDeclId.id) : string option =
+  match FunDeclId.Map.find_opt fid ctx.trans_funs with
+  | Some { f = { builtin_info = Some bi; _ }; _ } -> (
+      match String.split_on_char '.' bi.extract_name with
+      | [ "core"; "num"; _; op ] -> (
+          match op with
+          | "wrapping_add" -> Some "wadd"
+          | "wrapping_sub" -> Some "wsub"
+          | "wrapping_mul" -> Some "wmul"
+          | _ -> None)
+      | _ -> None)
+  | _ -> None
+
 (** Is this function the builtin with this extraction name? *)
 let is_builtin_fun (ctx : extraction_ctx) (fid : FunDeclId.id) (name : string) :
     bool =
@@ -1579,6 +1594,10 @@ let deep_binop (binop : binop) : string option =
   | BitAnd ty -> Some (".scalarBitop .and " ^ scalar_ty_str ty)
   | BitOr ty -> Some (".scalarBitop .or " ^ scalar_ty_str ty)
   | BitXor ty -> Some (".scalarBitop .xor " ^ scalar_ty_str ty)
+  (* The wrapping arithmetic: pure operations, as the bitwise ones *)
+  | Add (OWrap, ty) -> Some (".scalarBitop .wadd " ^ scalar_ty_str ty)
+  | Sub (OWrap, ty) -> Some (".scalarBitop .wsub " ^ scalar_ty_str ty)
+  | Mul (OWrap, ty) -> Some (".scalarBitop .wmul " ^ scalar_ty_str ty)
   | BoolAnd -> Some ".boolBinop .and"
   | BoolOr -> Some ".boolBinop .or"
   | BoolXor -> Some ".boolBinop .xor"
@@ -2535,6 +2554,17 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
               F.pp_close_box fmt ()
           | _ -> eta_leaf q)
       | _ -> eta_leaf q)
+  | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); _ },
+      [ ({ ty = TLiteral (TInt _ | TUInt _); _ } as a); _ ] )
+    when Option.is_some (wrapping_builtin ctx fid) ->
+      (* The wrapping arithmetic of the integers ([u64::wrapping_sub], ...): a
+         pure operation, as the bitwise ones *)
+      let ty = ty_as_integer span a.ty in
+      print_simple
+        (".scalarBitop ."
+        ^ Option.get (wrapping_builtin ctx fid)
+        ^ " " ^ scalar_ty_str ty)
+        args
   | Qualif ({ id = FunOrOp (Fun (FromLlbc (FunId fid, lp))); generics } as q), _
     -> (
       (* A call to a function of the closed world, applied to all its

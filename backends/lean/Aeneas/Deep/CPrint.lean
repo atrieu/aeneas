@@ -623,8 +623,14 @@ mutual
     | .unitLit => pure "((unit_t)0)"
     | .scalarBitop op ty a b => do
       let (a, b) ← expr2 ctx a b
-      let sym := match op with | .and => "&" | .or => "|" | .xor => "^"
-      pure s!"(({cNameScalar ty})({a} {sym} {b}))"
+      match op with
+      -- the wrapping arithmetic, as the unchecked one
+      | .wadd => pure (uncheckedOp .add ty a b)
+      | .wsub => pure (uncheckedOp .sub ty a b)
+      | .wmul => pure (uncheckedOp .mul ty a b)
+      | _ =>
+        let sym := match op with | .and => "&" | .or => "|" | _ => "^"
+        pure s!"(({cNameScalar ty})({a} {sym} {b}))"
     | .bitNot ty a => do pure s!"(({cNameScalar ty})(~{← expr ctx a}))"
     | .cast _ tgt a => do pure s!"(({cNameScalar tgt}){← expr ctx a})"
     | .castFromBool tgt a => do pure s!"(({cNameScalar tgt})({← expr ctx a} ? 1 : 0))"

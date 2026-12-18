@@ -134,10 +134,18 @@ inductive ScalarBinop where
   | .shr (.u _), .i _ => fun x y => x >>> y
   | .shr (.i _), .i _ => fun x y => x >>> y
 
-/-- The bitwise binary operations on scalars: `&&& ||| ^^^` (pure) -/
+/-- The pure binary operations on scalars: the bitwise `&&& ||| ^^^`, and the wrapping
+arithmetic (`wrapping_add`, `wrapping_sub`, `wrapping_mul` of Rust's integers: the operation
+modulo the width) -/
 inductive ScalarBitop where
   | and | or | xor
+  | wadd | wsub | wmul
   deriving DecidableEq, Repr
+
+/-- Is the pure operation bitwise (`&&& ||| ^^^`), rather than wrapping arithmetic? -/
+def ScalarBitop.bitwise : ScalarBitop → Bool
+  | .and | .or | .xor => true
+  | .wadd | .wsub | .wmul => false
 
 @[reducible] def ScalarBitop.denote :
     (op : ScalarBitop) → (ty : ScalarTy) → ty.denote → ty.denote → ty.denote
@@ -147,6 +155,12 @@ inductive ScalarBitop where
   | .or, .i _ => fun x y => x ||| y
   | .xor, .u _ => fun x y => x ^^^ y
   | .xor, .i _ => fun x y => x ^^^ y
+  | .wadd, .u _ => fun x y => x.wrapping_add y
+  | .wadd, .i _ => fun x y => x.wrapping_add y
+  | .wsub, .u _ => fun x y => x.wrapping_sub y
+  | .wsub, .i _ => fun x y => x.wrapping_sub y
+  | .wmul, .u _ => fun x y => x.wrapping_mul y
+  | .wmul, .i _ => fun x y => x.wrapping_mul y
 
 /-- `~~~ x` -/
 @[reducible] def ScalarTy.bitNot : (ty : ScalarTy) → ty.denote → ty.denote

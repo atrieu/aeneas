@@ -4430,3 +4430,79 @@ since the arithmetic of `Scalar52` needs both (`wrapping_sub` and `wrapping_mul`
 back function of its `IndexMut`); together they close 73 (417 of 651) and the eight entry points
 of the scalars (186 of the 229 reachable from the entry points: 81%). Stage 7 alone closes the two
 of Ristretto (+9); stages 9 and 4 then the multiplications of points.
+
+### Dalek coverage, stages 3 and 6: the arithmetic of the scalars (2026-12-18)
+
+The stage 0 measure said that the scalars need the two stages together, and of stage 3 only
+the wrapping arithmetic on `u64` (412 of the target against 417 with all of stage 3). The seven
+instances between the scalars and closure were all in `Scalar52`: its `IndexMut` (the backward
+function of an element, `lambda`), its five callers which bind that function (`closureVar`:
+the loops of `add`, `sub`, `conditional_add_l`, `from_bytes`, `from_bytes_wide`), and
+`u64::wrapping_sub` and `wrapping_mul` (`sub`, `montgomery_reduce_part1`). Both mechanisms are
+general; the rest of stage 3 is left (below).
+
+**Stage 6: the borrow functions** (`Inline.lean`, `#deep_inline crate`; on the deep side, nothing
+verified changes). The `IndexMut` of a type wrapping an array is the borrow primitive, wrapped:
+`let (x, back) ← Array.index_mut_usize self i; ok (x, fun y => back y)`. It equals the primitive
+by the right identity of the monad (`bind_back_eta`: `Result` is an interaction tree, so the law
+is a theorem, not a reduction). `#deep_inline` recognizes these functions on their deep terms
+(the call of a borrow primitive on the parameters, in order, then the return of the pair, the
+backward function possibly eta-expanded as the translation writes it: a strict shape, so that
+no proof is attempted which could fail in the kernel) and defines `g.deep_prim`, the call, with
+`g.deep_prim_eq`; and, for each term which calls such functions, `c.deep_inline`, the term with
+these calls replaced by the calls of the primitives (each call elaborated again, its proofs by
+`rfl`), with `c.deep_inline_eq` (the definition of `c` unfolded, the calls rewritten by
+`g.deep_prim_eq`, the kernel). The drivers take the variant (`variantOf`: the term at the
+configuration for a dispatcher, the inlined term for a caller of a borrow function): the call is
+then a borrow, which the compiler, the discipline of phase M and the compiler to L accept as
+they are. Tests: `Tests/Inline.lean` (a wrapper and its caller in the shape of the translation;
+the term of the caller is refused, `closureVar`, its variant compiles). On dalek: the `IndexMut`
+of `Scalar52` and of `Scalar29`, inlined in 12 terms.
+
+**Stage 3: the wrapping arithmetic** (a verified change). `wrapping_add`, `wrapping_sub` and
+`wrapping_mul` of Rust's integers are pure, total operations: they are operators of the AST next
+to the bitwise ones, `ScalarBitop.wadd`, `wsub`, `wmul`, denoting `UScalar.wrapping_add`, …, so
+that the printer's terms are equal to the shallow code by `rfl`. The printer
+(`ExtractDeep.ml`) maps to them the builtins `core::num::{T}::wrapping_*` (calls of pure
+functions, in `lift`) and the wrapping binary operations of Charon (`Add (OWrap, _)`, …,
+printed `Std.U64.wrapping_add`). The compiler to the IR, its proof and the memory semantics are
+unchanged (they are generic in the operator). The C printer renders them as the unchecked
+arithmetic of the IR already was (in the unsigned type of the width: no signed overflow in the
+C). The compiler to L: a pure operation is the operation of L on the words (`bitop`), the
+arithmetic normalised to the width (`bitopE`: a mask, or a sign extension), and on the limbs of
+a wide scalar the arithmetic with the carries (`bitopL`: `addL`, `subL`, `mulL`); the proof case
+of `expr_correct` composes the lemmas of the unchecked semantics, which wraps `+ - *` already
+(`scalarWord_add`, `_sub`, `_mul`; `wide_add`, `_sub`, `_mul`; `scalarWord_wrap`, `limbs_bitopL`
+are new and short), the bitwise lemmas now taking `op.bitwise`. No `sorry`; the axioms are those
+of before. Tests: four functions of the test crate (`wrap_u64`, a product modulo `2^64`;
+`wrap_u8`, masked; `wrap_i8`, sign-extended; `wrap_u128`, on the limbs), interpreted in Lean, run
+in L (`Tests/L.lean`) and in C (the differential test: 52 checks); and the crates `scalars.rs`
+and `demo.rs`, which call `wrapping_add` and `wrapping_sub`: their terms have the operators in
+place of leaves, and build.
+
+**On curve25519-dalek** (run S3, at `64bit-tables`). The C has the 1,359 functions of stage 2 byte
+for byte and 16 more (1,375 of 1,632 instances; the inlined callers, `montgomery_reduce_part1`,
+…); the L program 1,430 of 1,632; 1,486 of the 1,949 terms compile to the IR.
+
+| | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | C, every instance |
+|---|---|---|---|---|
+| stage 2 | 344 of 651 | 144 of 229 | 349 of 651 | 805 of 1,642 |
+| stages 3 and 6 | 413 of 651 (63%) | 185 of 228 (81%) | 419 of 651 | 941 of 1,642 (57%) |
+
+**The scalars are closed**: `Scalar::from_bytes_mod_order`, `from_bytes_mod_order_wide`,
+`from_canonical_bytes`, `&Scalar + &Scalar`, `-`, `*`, `Scalar::invert` (the second milestone).
+Twelve of the 19 entry points are closed. Left: the multiplications of a point by a scalar
+(Edwards and Ristretto: stages 4, 9 and the rest of 6), those by the base point (3 to 9 but 5),
+Ristretto's `decompress` and `from_uniform_bytes` (stage 7 alone).
+
+**Left of stage 3**, measured: `to_le_bytes` at five widths, `from_le_bytes`, `usize::min`,
+`div_ceil`, `i16::cmp`, `Rev::next` and `Iterator::rev`, `RangeInclusive`, `Range<u32>::next`
+(`mul_by_pow_2`), `PartialEq::ne`: alone they close three instances of the target. Left of stage
+6: the `closureVar` of `as_radix_2w` and `non_adjacent_form`, which come from the `IndexMut` of
+arrays through a range (a sub-slice: stage 7).
+
+**Next**, by the measure (of the target, of the entry points): stage 7 alone closes the two
+entry points of Ristretto (422, 188); stage 4 alone the most instances (443, 189); stages 9 and
+4 then the rest of 6, the multiplications of points (487, 204: 89% of what the entry points
+reach). Stage 4 starts with its spike, `LookupTable<ProjectiveNielsPoint>::select` written as a
+model, to see what its body meets in the IR, the discipline and L.

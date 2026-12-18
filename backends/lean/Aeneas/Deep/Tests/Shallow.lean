@@ -143,6 +143,13 @@ def arr_get (a : Array Std.U32 4#usize) (i : Std.Usize) : Result Std.U32 :=
 
 def lift_add (x : Std.U32) (y : Std.U32) : Result Std.U32 := lift (x &&& y)
 
+/-- The wrapping arithmetic: a word, a narrow unsigned and a narrow signed scalar (normalised to
+the width), a wide scalar (on the limbs) -/
+def wrap_u64 (x : Std.U64) (y : Std.U64) : Result Std.U64 := lift (core.num.U64.wrapping_mul x y)
+def wrap_u8 (x : Std.U8) (y : Std.U8) : Result Std.U8 := lift (core.num.U8.wrapping_sub x y)
+def wrap_i8 (x : Std.I8) (y : Std.I8) : Result Std.I8 := lift (core.num.I8.wrapping_add x y)
+def wrap_u128 (x : Std.U128) (y : Std.U128) : Result Std.U128 := lift (core.num.U128.wrapping_sub x y)
+
 def opt_or (o : Option Std.U32) (d : Std.U32) : Std.U32 :=
   match o with
   | none => d

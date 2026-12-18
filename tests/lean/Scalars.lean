@@ -546,12 +546,7 @@ instance : Aeneas.Deep.GlobalNames GlobalName TypeName where
 def u32_use_wrapping_add.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .U32)), (.scalar (.u .U32))] (.result (.scalar (.u .U32))) :=
-  (.ok
-    (.app (.app (.leaf (.fn "core::num::{u32}::wrapping_add")
-                  (.arrow (.scalar (.u .U32)) (.arrow (.scalar (.u .U32)) (.scalar (.u .U32))))
-                  (fun (i : Std.U32) (i1 : Std.U32) =>
-                  (core.num.U32.wrapping_add i i1 : Std.U32))) (.var .zero))
-      (.var (.succ .zero))))
+  (.ok (.scalarBitop .wadd (.u .U32) (.var .zero) (.var (.succ .zero))))
 
 theorem u32_use_wrapping_add.deep_eq (x : Std.U32) (y : Std.U32) :
   u32_use_wrapping_add x y =
@@ -564,12 +559,7 @@ theorem u32_use_wrapping_add.deep_eq (x : Std.U32) (y : Std.U32) :
 def i32_use_wrapping_add.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.i .I32)), (.scalar (.i .I32))] (.result (.scalar (.i .I32))) :=
-  (.ok
-    (.app (.app (.leaf (.fn "core::num::{i32}::wrapping_add")
-                  (.arrow (.scalar (.i .I32)) (.arrow (.scalar (.i .I32)) (.scalar (.i .I32))))
-                  (fun (i : Std.I32) (i1 : Std.I32) =>
-                  (core.num.I32.wrapping_add i i1 : Std.I32))) (.var .zero))
-      (.var (.succ .zero))))
+  (.ok (.scalarBitop .wadd (.i .I32) (.var .zero) (.var (.succ .zero))))
 
 theorem i32_use_wrapping_add.deep_eq (x : Std.I32) (y : Std.I32) :
   i32_use_wrapping_add x y =
@@ -582,12 +572,7 @@ theorem i32_use_wrapping_add.deep_eq (x : Std.I32) (y : Std.I32) :
 def u32_use_wrapping_sub.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .U32)), (.scalar (.u .U32))] (.result (.scalar (.u .U32))) :=
-  (.ok
-    (.app (.app (.leaf (.fn "core::num::{u32}::wrapping_sub")
-                  (.arrow (.scalar (.u .U32)) (.arrow (.scalar (.u .U32)) (.scalar (.u .U32))))
-                  (fun (i : Std.U32) (i1 : Std.U32) =>
-                  (core.num.U32.wrapping_sub i i1 : Std.U32))) (.var .zero))
-      (.var (.succ .zero))))
+  (.ok (.scalarBitop .wsub (.u .U32) (.var .zero) (.var (.succ .zero))))
 
 theorem u32_use_wrapping_sub.deep_eq (x : Std.U32) (y : Std.U32) :
   u32_use_wrapping_sub x y =
@@ -600,12 +585,7 @@ theorem u32_use_wrapping_sub.deep_eq (x : Std.U32) (y : Std.U32) :
 def i32_use_wrapping_sub.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.i .I32)), (.scalar (.i .I32))] (.result (.scalar (.i .I32))) :=
-  (.ok
-    (.app (.app (.leaf (.fn "core::num::{i32}::wrapping_sub")
-                  (.arrow (.scalar (.i .I32)) (.arrow (.scalar (.i .I32)) (.scalar (.i .I32))))
-                  (fun (i : Std.I32) (i1 : Std.I32) =>
-                  (core.num.I32.wrapping_sub i i1 : Std.I32))) (.var .zero))
-      (.var (.succ .zero))))
+  (.ok (.scalarBitop .wsub (.i .I32) (.var .zero) (.var (.succ .zero))))
 
 theorem i32_use_wrapping_sub.deep_eq (x : Std.I32) (y : Std.I32) :
   i32_use_wrapping_sub x y =

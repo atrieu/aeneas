@@ -694,10 +694,28 @@ def ctorVals (tagged : Bool) (vs : List (List Layout)) (v : Nat) (fields : List 
   (if tagged then [word v] else []) ++ List.replicate (Layout.sizess (vs.take v)) (word 0) ++
     fields ++ List.replicate (Layout.sizess (vs.drop (v + 1))) (word 0)
 
+/-- The operation of L on words of a pure operation on scalars -/
 def bitop : ScalarBitop → L.BinOp
   | .and => .and
   | .or => .or
   | .xor => .xor
+  | .wadd => .add
+  | .wsub => .sub
+  | .wmul => .mul
+
+/-- A pure operation on the words of two scalars of type `ty` (up to 64 bits): the bitwise
+operation, or the wrapping arithmetic normalised to the width -/
+def bitopE (op : ScalarBitop) (ty : ScalarTy) (a b : L.Expr) : L.Expr :=
+  if op.bitwise then .bin (bitop op) a b else norm ty (.bin (bitop op) a b)
+
+/-- A pure operation on the limbs of two wide scalars: limb by limb (bitwise), or the
+arithmetic of the limbs (the carries) -/
+def bitopL (op : ScalarBitop) (as bs : List L.Expr) : List L.Expr :=
+  match op with
+  | .wadd => addL as bs (word 0)
+  | .wsub => subL as bs
+  | .wmul => mulL as bs
+  | op => bitL (bitop op) as bs
 
 def boolop : BoolBinop → L.BinOp
   | .and => .and
@@ -839,13 +857,13 @@ mutual
       if wide ty then do
         let va ← expr st ctx a
         let vb ← expr va.st ctx b
-        pure { stmts := va.stmts ++ vb.stmts, vals := bitL (bitop op) va.vals vb.vals, st := vb.st }
+        pure { stmts := va.stmts ++ vb.stmts, vals := bitopL op va.vals vb.vals, st := vb.st }
       else do
       check64 ty
       let va ← expr st ctx a
       let vb ← expr va.st ctx b
       let (a, b, st, ss) ← two va vb
-      pure { stmts := ss, vals := [.bin (bitop op) a b], st }
+      pure { stmts := ss, vals := [bitopE op ty a b], st }
     | .bitNot ty a =>
       if wide ty then do
         let va ← expr st ctx a

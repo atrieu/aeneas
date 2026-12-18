@@ -26,6 +26,10 @@ int main(void) {
   CHECK(sum(4) == 12, "sum 4 = 12");
   CHECK(sum(0) == 0, "sum 0 = 0");
   CHECK(lift_add(6, 3) == 2, "lift_add 6 3 = 2");
+  CHECK(wrap_u64(UINT64_C(1) << 63, 3) == (UINT64_C(1) << 63), "wrap_u64 2^63 3 = 2^63");
+  CHECK(wrap_u8(1, 2) == 255, "wrap_u8 1 2 = 255");
+  CHECK(wrap_i8(127, 1) == -128, "wrap_i8 127 1 = -128");
+  CHECK(wrap_u128(0, 1) == ~(u128_t)0, "wrap_u128 0 1 = 2^128 - 1");
   Pair__u32_u32 p = mk_pair(1, 2);
   CHECK(pair_fst(p) == 1, "pair_fst (1,2) = 1");
   CHECK(pair_sum(p) == 3, "pair_sum (1,2) = 3");

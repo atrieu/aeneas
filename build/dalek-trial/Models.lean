@@ -25,7 +25,7 @@ The bodies of two kinds of functions of the closed world which have no deep term
   `zeroize` is for.
 
 `pipeline.sh` copies this file to `Curve25519Dalek/Models.lean` in the clone; the generators
-import it (through `TargetsDalek.lean`). -/
+import it (through `VariantsDalek.lean`). -/
 
 open Aeneas Aeneas.Std Result Aeneas.Deep
 
