@@ -5,6 +5,7 @@ public import Aeneas.Deep.Basic
 public import Aeneas.Deep.Tactic
 public import Aeneas.Deep.Target
 public import Aeneas.Deep.Model
+public import Aeneas.Deep.Replace
 public section
 
 /-! # The functions of a crate which are a borrow primitive
@@ -205,12 +206,15 @@ meta def ctorOfDeep (F : Name) (deep : Name) : MetaM (Option Name) := do
     if iv.ctors.contains ctor then return some ctor
   return none
 
-/-- The deep term the drivers take for the deep term `deep` (`f.deep`): its term at the
-configuration `target` for a dispatcher (`#deep_targets`), its term with the borrow functions
-inlined for a caller of these (`#deep_inline`), `deep` otherwise -/
+/-- The deep term the drivers take for the deep term `deep` (`f.deep`): its replacement when
+it is recorded (`#deep_replace`, `Replace.lean`), its term at the configuration `target` for a
+dispatcher (`#deep_targets`), its term with the borrow functions inlined for a caller of these
+(`#deep_inline`), `deep` otherwise -/
 meta def variantOf (env : Environment) (target : Option String) (deep : Name) : Name :=
-  let n := atTarget env target deep
-  if n == deep && env.contains (inlineTerm deep) then inlineTerm deep else n
+  if env.contains (replaceOk deep) then replaceTerm deep
+  else
+    let n := atTarget env target deep
+    if n == deep && env.contains (inlineTerm deep) then inlineTerm deep else n
 
 syntax (name := deepInline) "#deep_inline " ident : command
 

@@ -14,6 +14,7 @@ public import Aeneas.Deep.Compile
 public import Aeneas.Deep.CompileCorrect
 public import Aeneas.Deep.Target
 public import Aeneas.Deep.Inline
+public import Aeneas.Deep.Replace
 public import Aeneas.Deep.Blockers
 public import Aeneas.Deep.Closure
 public import Aeneas.Deep.Report
@@ -45,6 +46,7 @@ public import Aeneas.Deep.Tests
 public import Aeneas.Deep.Tests.Closure
 public import Aeneas.Deep.Tests.Target
 public import Aeneas.Deep.Tests.Inline
+public import Aeneas.Deep.Tests.Replace
 public import Aeneas.Deep.Tests.LRec
 public import Aeneas.Deep.Tests.LCrate
 public import Aeneas.Deep.Tests.Model

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The dalek pipeline on the main repository (./curve25519-dalek): build its deep terms (with the
-# models of `subtle`, SubtleModels.lean, the other models, Models.lean, and the variants of the
-# deep terms, VariantsDalek.lean), the
+# models of `subtle`, SubtleModels.lean, the other models, Models.lean, the replacements,
+# ReplacementsDalek.lean, and the variants of the deep terms, VariantsDalek.lean), the
 # coverage report, the C (compiled by cc) and the L program at the configuration 64bit-tables,
 # the closure of the two outputs.
 # Usage: pipeline.sh TAG [--translate]
@@ -22,6 +22,9 @@ cp "$trial/Models.lean" Curve25519Dalek/Models.lean
 # the variants of the deep terms (the dispatchers at each configuration, `#deep_targets`; the
 # borrow functions inlined in their callers, `#deep_inline`); the generators import this
 # module, which imports the models
+# the replacements of the terms which use what the IR does not have (`square2`: an `IterMut`),
+# proved equal; the variants import them
+cp "$trial/ReplacementsDalek.lean" Curve25519Dalek/Replacements.lean
 cp "$trial/VariantsDalek.lean" Curve25519Dalek/Variants.lean
 lake build Curve25519Dalek.Variants > "$trial/build-$tag.log" 2>&1; echo "BUILD EXIT: $?"
 tail -2 "$trial/build-$tag.log"

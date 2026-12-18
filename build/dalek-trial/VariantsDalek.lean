@@ -1,6 +1,7 @@
 module
 public import Curve25519Dalek.SubtleModels
 public import Curve25519Dalek.Models
+public import Curve25519Dalek.Replacements
 public import Aeneas.Deep.Target
 public import Aeneas.Deep.Inline
 @[expose] public section
@@ -25,8 +26,13 @@ denotation theorem; the generators take the variants (`crateDeepTerms`, `variant
   primitive. `#deep_inline` gives the callers a variant with the call of the primitive, with its
   denotation theorem (`Aeneas/Deep/Inline.lean`).
 
+- **The replacements.** `square2` of each backend doubles the limbs through an `IterMut`, which
+  the IR does not have: `ReplacementsDalek.lean` gives each a replacement, proved equal, which
+  the generators take (`#deep_replace`, `Aeneas/Deep/Replace.lean`).
+
 `pipeline.sh` copies this file to `Curve25519Dalek/Variants.lean` in the clone and builds it;
-the generators import it (and through it the models, `SubtleModels.lean` and `Models.lean`). -/
+the generators import it (and through it the models, `SubtleModels.lean` and `Models.lean`, and
+the replacements, `ReplacementsDalek.lean`). -/
 
 #deep_targets Curve25519Dalek ["64bit-tables", "64bit-notables", "32bit-tables", "32bit-notables"]
 

@@ -322,7 +322,7 @@ theorem mul_limbs_l (hplat : System.Platform.numBits = 64) (a b r : Array U64 4#
 ```
 
 These theorems depend on the axioms of `fn_correctU`; `l_correct` adds the two
-`native_decide`. On curve25519-dalek the compiler covers 1,582 of the 1,696 functions; the
+`native_decide`. On curve25519-dalek the compiler covers 1,584 of the 1,696 functions; the
 theorem is instantiated on the test crate (`Tests/LCrate.lean`; `Tests/LRec.lean` for its
 recursive functions, whose groups are stated by hand) and on modinv, not on dalek yet. That
 the program `#deep_l` prints is `lProg` is a check (`#guard`, in the modinv example), not a
@@ -338,17 +338,20 @@ theorem.
   (backward functions of `index_mut` and friends, lowered to in-place updates, M.0).
   The `IndexMut` of a type wrapping an array (the primitive, wrapped) is inlined in its
   callers (`#deep_inline`, `Inline.lean`: a variant of each caller's term with its theorem).
-  Not covered: closures (lambdas, applications of variables outside the idioms),
+  The functions with trait clauses called at closed instances are instantiated by the
+  printer (their bodies at the instances, with their theorems). A function whose term uses
+  what the IR does not have can be given a replacement written by hand and proved equal
+  (`#deep_replace`, `Replace.lean`; the `IterMut` update loop unrolled). Not covered: closures (lambdas, applications of variables outside the idioms),
   recursion (loops only), traits at open instances.
 - **IR and C.** The deep test crate (`Aeneas/Deep/Tests`): 40/43 terms compile (the 3
   refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
   repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
-  `curve25519-dalek/lean`, at `0040d7b0`; the configuration `64bit-tables`): 1,638/2,013
-  terms compile, 1,547/1,696 functions (23 of them models: 20 of `subtle`, 2 of
+  `curve25519-dalek/lean`, at `0040d7b0`; the configuration `64bit-tables`): 1,640/2,013
+  terms compile, 1,549/1,696 functions (23 of them models: 20 of `subtle`, 2 of
   `core::array::from_fn` at the closures of the field arithmetic, `zeroize` on `bool`; 13 the
   dispatchers on the target at that configuration; 64 the instances of the functions with
-  trait clauses, the `select` of the lookup tables and their `Default` at the points) print
-  to clang-clean C (30,717 lines) under the proved ownership discipline, which refuses 35
+  trait clauses, the `select` of the lookup tables and their `Default` at the points; 2
+  replacements, `square2` of both backends) print to clang-clean C (30,843 lines) under the proved ownership discipline, which refuses 35
   instances (22 for aliased arguments, 13 for a use after a store).
   The 28 which use a structure holding a vector print since phase M.5 (the memory semantics
   holds a structure with its fields). Vectors of vectors and slices of slices are rendered
@@ -363,13 +366,14 @@ theorem.
   `#deep_report check`); `#deep_c` and `#deep_l` write the graph of their output
   (`closure := "file"`: every instance, the causes of its refusal, the instances its deep
   term refers to), and `#deep_closure` measures it from a set of roots, by cause or by
-  groups of causes. On dalek: 1,097 of the 1,710 instances of the C are closed (64%), 476
-  of 679 for the configuration `64bit-tables`, 207 of the 243 which 19 entry points of that
-  configuration reach; fourteen of these entry points are closed (X25519, the arithmetic of
-  the scalars, `decompress` and `compress` of the Edwards points, their addition, Ristretto's
-  `decompress`, `compress` and `from_uniform_bytes`), the multiplications of points wait for
-  the `IterMut` of `square2` and the back functions of `as_radix_2w` and
-  `non_adjacent_form` (`PLAN-compiler.md`, "Dalek coverage").
+  groups of causes. On dalek: 1,266 of the 1,710 instances of the C are closed (74%), 518
+  of 679 for the configuration `64bit-tables`, 220 of the 241 which 19 entry points of that
+  configuration reach; sixteen of these entry points are closed (X25519, the arithmetic of
+  the scalars, `decompress` and `compress` of the Edwards points, their addition and their
+  multiplication by a scalar, Ristretto's `decompress`, `compress`, `from_uniform_bytes` and
+  multiplication by a scalar); the multiplications by the base point and the verification of
+  Ed25519 wait for `Range<u32>`, the mutable sub-slices and the constant tables
+  (`PLAN-compiler.md`, "Dalek coverage").
 - **Crates translated for several targets** (`Target.lean`, `#deep_targets`). A function whose
   body differs between the configurations is a dispatcher on the opaque `target`
   (`let tgt ← get_target; if tgt = "64bit-tables" then f.«64bit-tables» x else …`), whose deep
@@ -418,11 +422,11 @@ theorem.
   returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
-  Dalek: 1,582/1,696 functions (the 1,609 instances of the crate at `64bit-tables`, the 13
-  dispatchers among them, 23 models: `subtle`, `from_fn`, `zeroize` on `bool`, and 64
-  instances of functions with trait clauses), including the field and scalar
+  Dalek: 1,584/1,696 functions (the 1,609 instances of the crate at `64bit-tables`, the 13
+  dispatchers among them, 23 models: `subtle`, `from_fn`, `zeroize` on `bool`, 64
+  instances of functions with trait clauses, and the 2 replacements of `square2`), including the field and scalar
   multiplications of the 64-bit backend, the constant-time selections and comparisons, the
-  Montgomery ladder and the lookup tables of the multiplications of points; of the others, 99 do not compile to
+  Montgomery ladder and the lookup tables of the multiplications of points; of the others, 97 do not compile to
   the IR, 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),
   6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)

@@ -4668,3 +4668,67 @@ multiscalar API, not on an entry point.
 - Stages 9 and the rest of 6, the multiplications of points: 522, 222 (91% of what the entry
   points reach).
 - With stage 3: 568, 225.
+
+### Dalek coverage, stage 9: `IterMut`, by replacement terms (2026-12-18)
+
+`square2` of each backend doubles the limbs of a square through an `IterMut`
+(`for limb in &mut square { *limb *= 2 }`, and `coeff + coeff` on the 32-bit backend). The
+state of the loop holds the composition of the backward functions of the limbs, which the IR
+does not have. As the plan proposed, each gets a replacement term rather than loop states with
+backward functions in the IR. This settles the plan's open question on replacements: a
+hand-written term proved equal to the function, with no assumption. To reconsider if the idiom
+shows up elsewhere.
+
+**The mechanism** (`Aeneas/Deep/Replace.lean`; the compilers and their proofs do not change):
+- **The replacement.** Next to the generated `f.deep` and `f.deep_eq`, the user writes
+  `f.deep_replace` (a deep term of the same type) and `f.deep_replace_eq` (its theorem, the
+  statement of `f.deep_eq` with the replacement in place of the generated term).
+- **The check.** `#deep_replace f` checks the type of the term and the statement of the
+  theorem, then records the replacement as `f.deep_replace_ok` (the theorem, restated from
+  `f.deep_eq`). The drivers take a recorded replacement before any other variant (`variantOf`);
+  one that is not recorded is not taken. The crate theorem's `l_site` now names the theorem of
+  a variant after its term (`f.deep_replace_eq`, `f.deep_inline_eq`), where it took
+  `f.deep_eq` for every term.
+- **The loop unrolled.** `IterMut.loop_updateBody_eq`, proved by induction on the remaining
+  steps: the update loop over an `IterMut` (`IterMut.updateBody g`, the shape
+  `iter_mut_update_body` recognises) equals `IterMut.updFrom`. That function applies `g` to the
+  elements in order and composes the writes. At a known length `updFrom` unfolds: `simp` then
+  proves the function equal to its code written out (the elements read and transformed in
+  order, then written with `Array.update`), and `deep_rfl` proves that code equal to the
+  replacement.
+
+Tests: `Aeneas/Deep/Tests/Replace.lean` has an array of four words doubled through an
+`IterMut`. Its replacement compiles, and the drivers take it under the name of the function. A
+replacement whose theorem is about another function is refused (`#guard_msgs`), and the
+drivers keep the generated term.
+
+**On curve25519-dalek** (`build/dalek-trial/ReplacementsDalek.lean`, imported by the variants):
+- `FieldElement51::square2` and `FieldElement2625::square2` are replaced: 5 limbs doubled by
+  `* 2`, and 10 coefficients by `+`. The theorems depend on `propext`, `Classical.choice` and
+  `Quot.sound` only.
+- Run S9 (no retranslation): the C has the two replacements more (1,549 of 1,696,
+  clang-clean), and the other functions are byte-identical to S4i, as is L (1,584).
+
+| | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | C, every instance |
+|---|---|---|---|---|
+| stage 4 | 476 of 679 | 207 of 243 | 482 of 679 | 1,097 of 1,710 |
+| stage 9 | 518 of 679 (76%) | 220 of 241 (91%) | 524 of 679 | 1,266 of 1,710 (74%) |
+
+**The multiplications by a scalar are closed**: `EdwardsPoint * Scalar` and
+`RistrettoPoint * Scalar`. 16 of the 19 entry points are closed. The measure had predicted
+that these also need the rest of stage 6, but the `closureVar` and `lambda` it counted there
+were those of the `square2` loop, which the replacement removes; its loops are no longer
+reachable, hence 241 instances reached and not 243.
+
+**Left**, from the last three entry points (`mul_base`, `mul_base_clamped`, and the verification
+`vartime_double_scalar_mul_basepoint`):
+- `Range<u32>::next` in `mul_by_pow_2` (stage 3).
+- `read_le_u64_into`: `TryFrom<&[T]> for [T; N]`, `Result::expect`, the arguments of a panic
+  message (stages 7, 8).
+- The mutable sub-slices of `as_radix_2w` and `non_adjacent_form` (`IndexMut` through a range,
+  the rest of stages 6 and 7), and `usize::div_ceil` (stage 3).
+- The constant tables of the base point (`ED25519_BASEPOINT_TABLE`, too long for a deep term:
+  the escape hatch; `AFFINE_ODD_MULTIPLES_OF_BASEPOINT`), stage 8.
+
+By the measure on the S9 graph, stage 3 alone gives 564 at the target and 223 at the entry
+points, and stages 3, 6, 7 and 8 together close the three: 241 of 241.

@@ -579,6 +579,34 @@ definitional), and its callers bind a backward function which does not come from
 The drivers take `c.deep_inline` in place of `c.deep` (`variantOf`): the call is then a borrow,
 which the compiler accepts. Nothing is trusted. Tests: `Aeneas/Deep/Tests/Inline.lean`.
 
+### Replacement terms
+
+A function whose generated term uses what the IR does not have can be given a *replacement*
+(`Aeneas/Deep/Replace.lean`). Next to the generated `f.deep` and `f.deep_eq`, the user writes:
+
+- `f.deep_replace`, a deep term of the same type;
+- `f.deep_replace_eq`, its theorem: the statement of `f.deep_eq` with `f.deep_replace` in place
+  of `f.deep`.
+
+Then `#deep_replace f` checks the type of the term and the statement of the theorem. If both
+match, it records the replacement as `f.deep_replace_ok` (the theorem, restated from
+`f.deep_eq`). The drivers take a recorded replacement for `f` before any other variant
+(`variantOf`); a replacement that is not recorded is not taken. Nothing is trusted: the
+replacement is checked by its theorem, like the generated terms. The theorem of a variant is
+`f.deep_replace_eq` (`f.deep_inline_eq` for an inlined term), which the crate theorem uses
+(`l_site`, `CompileLAuto.lean`).
+
+The idiom the library helps replace is the update of the elements of an array through an
+`IterMut` (`for x in &mut a { *x = g(*x) }`): the state of its loop holds the composition of the
+backward functions, which the IR does not have. `IterMut.loop_updateBody_eq` unrolls the loop to
+`IterMut.updFrom`, which applies `g` to the elements in order and composes the writes. When the
+length is known, `updFrom` unfolds to the calls of `g` and the writes, the code a replacement
+can be written with (the primitives of arrays). `simp` then closes the equality of the function
+with the code written out, and `deep_rfl` closes the equality of that code with the
+replacement. Tests: `Aeneas/Deep/Tests/Replace.lean` (an array of four words doubled; a
+replacement whose theorem is about another function, refused). The dalek trial replaces
+`square2` of both backends (`build/dalek-trial/ReplacementsDalek.lean`).
+
 `#deep_report` (`Report.lean`) runs the compiler on every deep term of the environment and
 lists the unsupported ones with their causes:
 

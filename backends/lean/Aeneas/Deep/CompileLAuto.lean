@@ -185,7 +185,11 @@ elab "l_site " ih:term:max hp:(ppSpace colGt term:max)? : tactic => withMainCont
   -- the denotation theorem of the term of the definition
   let e := defs[j]!.getAppArgs.back!
   let some te := e.getAppFn.constName? | throwError "l_site: the term of {c} is not a constant"
-  let thm := te.getPrefix ++ `deep_eq
+  -- `f.deep_eq` for `f.deep`, and the theorem of a variant (`f.deep_inline_eq`,
+  -- `f.deep_replace_eq`)
+  let thm := match te with
+    | .str p s => if s.startsWith "deep" then .str p (s ++ "_eq") else te.getPrefix ++ `deep_eq
+    | _ => te.getPrefix ++ `deep_eq
   let jl := Syntax.mkNumLit (toString j)
   -- a call in `Result` (`CalleeOKR`) or a pure call or a global (`CalleeOK`)
   let goalTy ← whnfR (← instantiateMVars (← (← getMainGoal).getType))
