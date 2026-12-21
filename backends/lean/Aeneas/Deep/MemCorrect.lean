@@ -606,6 +606,13 @@ theorem readSlice_alloc {α : Type} (xs : List α) (hl : xs.length ≤ Usize.max
     readSlice (h.alloc ⟨α, xs⟩) α h.length 0 xs.length = some (Slice.from xs hl) := by
   simp [readSlice, Heap.seg_alloc, hl]
 
+/-- A segment of a new cell -/
+theorem readSlice_alloc_at {α : Type} (xs : List α) (off len : Nat) (hol : off + len ≤ xs.length)
+    (hl : ((xs.drop off).take len).length ≤ Usize.max) :
+    readSlice (h.alloc ⟨α, xs⟩) α h.length off len = some (Slice.from ((xs.drop off).take len) hl) := by
+  rw [readSlice, Heap.seg_of_cell (Heap.cell_alloc_self h _)]
+  simp only [hol, ↓reduceIte, Option.bind_some, hl, ↓reduceDIte]
+
 theorem bindVar_nonarray {τ : Ty N} (hτ : isArray τ = false) (m : MVal) :
     bindVar σ τ m h =
       match m with
@@ -3536,6 +3543,50 @@ theorem borrowShape_arraySlice {targs : List (Ty N)} {cargs : List CArg} {inputs
       exact ⟨_, _, rfl, rfl, rfl, by rw [isSliceOf_eq ha.1.1, isSliceOf_eq ha.1.2, Ty.eq_of_beq ha.2]⟩
     · contradiction
 
+omit [TVars N] [TypeNames N] in
+theorem borrowShape_arraySubslice {targs : List (Ty N)} {cargs : List CArg} {inputs : List (Ty N)}
+    {α : Ty N} (h : borrowShape .arraySubslice targs cargs inputs α = true) :
+    ∃ τ k, targs = [τ] ∧ cargs = [k] ∧
+      inputs = [.array τ k, .adt (.builtin .range) [.scalar (.u .Usize)] []] ∧
+      α = .tuple [.slice τ, .arrow (.slice τ) (.array τ k)] := by
+  unfold borrowShape at h
+  split at h <;> try contradiction
+  all_goals
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨hsh, ha⟩ := h
+    split at hsh
+    · rename_i k τ' k' r
+      simp only [Bool.and_eq_true, beq_iff_eq] at hsh
+      obtain ⟨⟨hb, rfl⟩, hr⟩ := hsh
+      rw [Ty.eq_of_beq hb, isRangeUsize_eq hr] at ha ⊢
+      split at ha
+      · rename_i heq
+        simp only [Bool.and_eq_true] at ha
+        cases heq
+        exact ⟨_, _, rfl, rfl, rfl, by rw [isSliceOf_eq ha.1.1, isSliceOf_eq ha.1.2, Ty.eq_of_beq ha.2]⟩
+      · contradiction
+    · contradiction
+
+omit [TVars N] [TypeNames N] [DecidableEq N] in
+/-- `&mut a[i..j]` in the model: within the array, the elements of the range -/
+theorem array_index_range_mut_ok {α : Type} {n : Usize} (a : Std.Array α n) (r : core.ops.range.Range Usize)
+    (x : Slice α × (Slice α → Std.Array α n))
+    (h : core.array.Array.index_mut
+      (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeUsizeSlice α)) a r = .ok x) :
+    r.start.val ≤ r.end.val ∧ r.end.val ≤ a.val.length ∧
+      x.1.val = (a.val.drop r.start.val).take (r.end.val - r.start.val) := by
+  unfold core.array.Array.index_mut at h
+  simp only [core.ops.index.IndexMutSlice, core.slice.index.Slice.index_mut,
+    core.slice.index.SliceIndexRangeUsizeSlice, core.slice.index.SliceIndexRangeUsizeSlice.index_mut] at h
+  split at h
+  · rename_i hb
+    simp only [bind_tc_ok, Result.ok.injEq] at h
+    subst h
+    have hl : (Array.to_slice a).val = a.val := by simp [Array.to_slice]
+    refine ⟨by scalar_tac, by simp [Slice.length, hl] at hb; scalar_tac, ?_⟩
+    simp [hl, List.slice]
+  · simp at h
+
 /-- A mutable borrow, from the memory values of its arguments -/
 theorem borrow_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F G σ Γ inputs)
     (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg) (α : Ty N)
@@ -3702,6 +3753,49 @@ theorem borrow_ok {Γ : List (Ty N)} {inputs : List (Ty N)} (args : IExprs N F G
               simp only [MVal.locs, List.append_nil, List.mem_singleton] at hℓ
               subst hℓ
               exact ⟨n, by simp, by simp⟩
+      · cases ho
+    · -- the elements of a range of an array: a view of a new cell at the start of the range,
+      -- and the backward function of the model
+      rename_i τ₀ k₀ ity ma mr
+      simp only [ownBorrow] at ho
+      replace ho := (OM.else_ok ho).2
+      split at ho
+      · rename_i hsh
+        cases OM.pure_ok ho
+        obtain ⟨τ, k, rfl, rfl, hin, rfl⟩ := borrowShape_arraySubslice hsh
+        cases hin
+        generalize hxs : args.denote env = xs at hms hx
+        cases xs with
+        | cons a xs =>
+          cases xs with
+          | cons r xs =>
+            cases xs with
+            | nil =>
+              obtain ⟨hma, hms'⟩ := ofMs_cons_inv h hms
+              obtain ⟨hmr, -⟩ := ofMs_cons_inv h hms'
+              simp only [Env.toHList] at hx
+              have hx' := (ofResult_eq_some _ _).mp hx
+              change core.array.Array.index_mut
+                (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeUsizeSlice _)) a r =
+                  .ok x at hx'
+              obtain ⟨hse, hel, hval⟩ := array_index_range_mut_ok a r x hx'
+              simp only [hma, hmr, Option.bind_some] at hbm
+              rw [(ofResult_eq_some _ _).mpr hx', Option.map_some, Option.some.injEq] at hbm
+              subst hbm
+              refine ⟨_, _, fun ℓ => if ℓ = h.length then some n else ρ ℓ, rfl, ?_, ?_,
+                Step.alloc hd _ n _⟩
+              · simp only [ofM, ofMT]
+                rw [readSlice_alloc_at h a.val _ _ (by omega) (by
+                  have := x.1.property; rw [hval] at this; exact this)]
+                simp only [Option.bind_some, castTo_self, Option.map_some]
+                congr 1
+                obtain ⟨s, f⟩ := x
+                congr 1
+                exact ((Slice.eq_iff _ _).mpr (by rw [Slice.from_val]; exact hval.symm))
+              · intro ℓ hℓ
+                simp only [MVal.locs, List.append_nil, List.mem_singleton] at hℓ
+                subst hℓ
+                exact ⟨n, by simp, by simp⟩
       · cases ho
     · -- an element of a slice of memory values: its memory value, and its setter
       rename_i ct ity ℓ off len inner mi

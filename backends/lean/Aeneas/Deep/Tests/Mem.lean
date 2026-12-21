@@ -93,6 +93,12 @@ def mayRefer {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
 #guard accepted sub_slice.deep
 #guard accepted arr_copy_mid.deep
 #guard accepted arr_full_get.deep
+#guard accepted arr_sub_set.deep
+-- the scalar primitives and the match on a value hold no view
+#guard accepted div_ceil_usize.deep
+#guard accepted le_bytes_u32.deep
+#guard accepted from_le_u64.deep
+#guard accepted match_val.deep
 #guard accepted slice_into_iter.deep
 #guard accepted array_into_iter.deep
 #guard accepted slice_iter_next.deep
@@ -201,6 +207,7 @@ def lives {σ : TyEnv} {Γ : List (Ty TypeName)} {τ : Ty TypeName}
 #guard lives sub_slice.deep
 #guard lives arr_copy_mid.deep
 #guard lives arr_full_get.deep
+#guard lives arr_sub_set.deep
 #guard lives vec_set.deep
 #guard lives arr_slice_set.deep
 #guard lives arr_hold.deep

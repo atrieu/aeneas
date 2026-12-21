@@ -3382,6 +3382,7 @@ theorem borrowOut_cases {Γ : List (Ty N)} {resolve : Ty N → Ty N} {own : Own}
   | slice => exact Or.inl hb.symm
   | vec => exact Or.inl hb.symm
   | arraySlice => exact Or.inl hb.symm
+  | arraySubslice => exact Or.inl hb.symm
   | array =>
   cases args with
   | nil => exact Or.inl hb.symm

@@ -605,6 +605,61 @@ def arr_full_get.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide))]
 theorem arr_full_get.deep_eq (a : Array Std.U32 4#usize) :
     arr_full_get a = arr_full_get.deep.denote (a ::ₑ .nil) := by deep_rfl
 
+/-- The mutable sub-slice of an array: a borrow, whose backward function writes the slice back
+at the start of the range -/
+def arr_sub_set.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide)), U32T]
+    (.result (.array U32T (.lit 4 (by decide)))) :=
+  .bind (.call (.prim .arrayIndexRangeMut) [U32T] [.lit 4 (by decide)] [.array U32T (.lit 4 (by decide)), RangeU]
+          (.result (.tuple [SliceU32, .arrow SliceU32 (.array U32T (.lit 4 (by decide)))])) rfl rfl
+          (.cons (.var .zero)
+            (.cons (.ctor (.builtin .range) 0 [.scalar (.u .Usize)] [] [.scalar (.u .Usize), .scalar (.u .Usize)] rfl
+              (.cons (.uscalarLit .Usize 1 (by decide)) (.cons (.uscalarLit .Usize 3 (by decide)) .nil))) .nil)))
+    (.tuple (.cons .var (.cons .var .nil)))
+    -- s=0, back=1, a=2, x=3
+    (.bind (.call (.prim .sliceUpdate) [U32T] [] [SliceU32, .scalar (.u .Usize), U32T]
+             (.result SliceU32) rfl rfl
+             (.cons (.var .zero) (.cons (.uscalarLit .Usize 0 (by decide))
+               (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))) .var
+      -- s1=0, s=1, back=2, a=3, x=4
+      (.ok (.app (.var (.succ (.succ .zero))) (.var .zero))))
+
+theorem arr_sub_set.deep_eq (a : Array Std.U32 4#usize) (x : Std.U32) :
+    arr_sub_set a x = arr_sub_set.deep.denote (a ::ₑ x ::ₑ .nil) := by deep_rfl
+
+local notation "UsizeT'" => Ty.scalar (ScalarTy.u UScalarTy.Usize)
+
+def div_ceil_usize.deep : DeepExpr ⟨[], []⟩ [UsizeT', UsizeT'] (.result UsizeT') :=
+  .call (.prim (.divCeil .Usize)) [] [] [UsizeT', UsizeT'] (.result UsizeT') rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil))
+
+theorem div_ceil_usize.deep_eq (a b : Std.Usize) :
+    div_ceil_usize a b = div_ceil_usize.deep.denote (a ::ₑ b ::ₑ .nil) := by deep_rfl
+
+def le_bytes_u32.deep : DeepExpr ⟨[], []⟩ [U32T] (.array (.scalar (.u .U8)) (.lit 4 (by decide))) :=
+  .call (.prim (.toLeBytes .U32)) [] [] [U32T] (.array (.scalar (.u .U8)) (.lit 4 (by decide))) rfl rfl
+    (.cons (.var .zero) .nil)
+
+theorem le_bytes_u32.deep_eq (x : Std.U32) :
+    le_bytes_u32 x = le_bytes_u32.deep.denote (x ::ₑ .nil) := by deep_rfl
+
+def from_le_u64.deep : DeepExpr ⟨[], []⟩ [.array (.scalar (.u .U8)) (.lit 8 (by decide))]
+    (.scalar (.u .U64)) :=
+  .call (.prim (.fromLeBytes .U64)) [] [] [.array (.scalar (.u .U8)) (.lit 8 (by decide))]
+    (.scalar (.u .U64)) rfl rfl (.cons (.var .zero) .nil)
+
+theorem from_le_u64.deep_eq (a : Array Std.U8 8#usize) :
+    from_le_u64 a = from_le_u64.deep.denote (a ::ₑ .nil) := by deep_rfl
+
+/-- The match on the value of a scalar: a `matchVal` per literal, nested -/
+def match_val.deep : DeepExpr ⟨[], []⟩ [UsizeT', U32T] (.result U32T) :=
+  .matchVal (.var .zero) 8 (by decide) (.ok (.var (.succ .zero)))
+    (.matchVal (.var .zero) 9 (by decide)
+      (.scalarBinop .add (.u .U32) (.var (.succ .zero)) (.uscalarLit .U32 1 (by decide)))
+      (.ok (.uscalarLit .U32 0 (by decide))))
+
+theorem match_val.deep_eq (w : Std.Usize) (x : Std.U32) :
+    match_val w x = match_val.deep.denote (w ::ₑ x ::ₑ .nil) := by deep_rfl
+
 def arr_borrow.deep : DeepExpr ⟨[], []⟩ [.array U32T (.lit 4 (by decide)), .scalar (.u .Usize)]
     (.result (.tuple [U32T, .arrow U32T (.array U32T (.lit 4 (by decide)))])) :=
   .call (.prim .arrayIndexMut) [U32T] [.lit 4 (by decide)]
@@ -672,6 +727,11 @@ example : (Compile.compile cmp_i8.deep).toBool = true := by decide
 example : (Compile.compile sub_slice.deep).toBool = true := by decide
 example : (Compile.compile arr_copy_mid.deep).toBool = true := by decide
 example : (Compile.compile arr_full_get.deep).toBool = true := by decide
+example : (Compile.compile arr_sub_set.deep).toBool = true := by decide
+example : (Compile.compile div_ceil_usize.deep).toBool = true := by decide
+example : (Compile.compile le_bytes_u32.deep).toBool = true := by decide
+example : (Compile.compile from_le_u64.deep).toBool = true := by decide
+example : (Compile.compile match_val.deep).toBool = true := by decide
 example : execOn cmp_i8.deep ((-3)#i8 ::ₑ 2#i8 ::ₑ .nil) = some .lt := by decide +kernel
 /-- The backward function of the borrow escapes: rejected by the closure check -/
 example : (match Compile.compile arr_borrow.deep with

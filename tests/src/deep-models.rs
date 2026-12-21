@@ -180,3 +180,24 @@ pub fn cmp_i16(a: i16, b: i16) -> core::cmp::Ordering {
 pub fn min_usize(a: usize, b: usize) -> usize {
     a.min(b)
 }
+
+/// `&mut a[i..j]` on an array: the mutable sub-slice, a borrow whose backward function writes
+/// the slice back at the start of the range
+pub fn set_middle(a: &mut [u32; 4], x: u32) {
+    let s = &mut a[1..3];
+    s[0] = x;
+}
+
+/// `div_ceil` on `usize`, and a match on the value of a scalar: the primitive `divCeil`, the
+/// node `matchVal`
+pub fn digits_count(w: usize) -> usize {
+    match w {
+        8 => 256usize.div_ceil(w) + 1,
+        _ => 256usize.div_ceil(w),
+    }
+}
+
+/// `to_le_bytes` and `from_le_bytes` on `u32`
+pub fn le_roundtrip(x: u32) -> u32 {
+    u32::from_le_bytes(x.to_le_bytes())
+}

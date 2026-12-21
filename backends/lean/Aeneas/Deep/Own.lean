@@ -229,7 +229,7 @@ partial def call (f : FunRef F) (output : Ty N) (rss : List Roots) : M Roots := 
     -- an element of an array is copied (a fresh local), the others are scalars
     rootsFor resolve output {}
   | .prim .arrayIndexMut | .prim .sliceIndexMut | .prim .vecIndexMut
-  | .prim .arrayToSliceMut => throw .closureValue
+  | .prim .arrayToSliceMut | .prim .arrayIndexRangeMut => throw .closureValue
   | .prim _ => pure (Roots.unions rss)
   | .crate fn => do
     -- the callee stores into the buffers its arguments are views of (the arrays are its
@@ -370,14 +370,15 @@ mutual
       let rc := (rss.getD 0 {}).views
       -- the element and the backward function
       let (elemTy, storeRoots) ← match m, α with
-        | .arraySlice, .tuple [e, _] => pure (e, [])
+        | .arraySlice, .tuple [e, _] | .arraySubslice, .tuple [e, _] => pure (e, [])
         | .array, .tuple [e, _] => pure (e, [])
         | _, .tuple [e, _] => pure (e, rc)
         | _, _ => throw .closureValue
       -- the "element" of `as_mut_slice` is the slice itself
-      if m != .arraySlice && hasView resolve 8 elemTy then throw .nested
-      -- (`as_mut_slice`: a view of a copy of the array, a fresh local)
-      let elemRoots : Roots ← if m == .arraySlice then pure { views := [← freshRoot true] } else pure {}
+      let wholeOrSub := m == .arraySlice || m == .arraySubslice
+      if !wholeOrSub && hasView resolve 8 elemTy then throw .nested
+      -- (`as_mut_slice`, `&mut a[i..j]`: a view of a copy of the array, a fresh local)
+      let elemRoots : Roots ← if wholeOrSub then pure { views := [← freshRoot true] } else pure {}
       let vs ← bindBorrowPat resolve p elemRoots storeRoots
       let (rk, Sk) ← stmt (vs ++ ctx) k
       pure (rk, union S0 Sk)

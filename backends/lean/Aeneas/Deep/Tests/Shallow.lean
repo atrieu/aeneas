@@ -249,6 +249,13 @@ def arr_slice_set (a : Array Std.U32 4#usize) (x : Std.U32) : Result (Array Std.
   let s1 ← Slice.update s 0#usize x
   ok (to_slice_mut_back s1)
 
+/-- `(&mut a[1..3])[0] = x`: the mutable sub-slice of an array, and its backward function -/
+def arr_sub_set (a : Array Std.U32 4#usize) (x : Std.U32) : Result (Array Std.U32 4#usize) := do
+  let (s, index_mut_back) ← core.array.Array.index_mut (core.ops.index.IndexMutSlice
+    (core.slice.index.SliceIndexRangeUsizeSlice Std.U32)) a { start := 1#usize, «end» := 3#usize }
+  let s1 ← Slice.update s 0#usize x
+  ok (index_mut_back s1)
+
 /-- `&s[i..j]`: the sub-slice -/
 def sub_slice (s : Slice Std.U32) (i j : Std.Usize) : Result (Slice Std.U32) :=
   core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice Std.U32) s
@@ -274,5 +281,22 @@ def arr_full_get (a : Array Std.U32 4#usize) : Result Std.U32 := do
 def arr_borrow (a : Array Std.U32 4#usize) (i : Std.Usize) :
     Result (Std.U32 × (Std.U32 → Array Std.U32 4#usize)) :=
   Array.index_mut_usize a i
+
+/-- `a.div_ceil(b)` on `usize` -/
+def div_ceil_usize (a b : Std.Usize) : Result Std.Usize := core.num.Usize.div_ceil a b
+
+/-- `x.to_le_bytes()` on `u32` -/
+def le_bytes_u32 (x : Std.U32) : Array Std.U8 4#usize := core.num.U32.to_le_bytes x
+
+/-- `u64::from_le_bytes(a)` -/
+def from_le_u64 (a : Array Std.U8 8#usize) : Std.U64 := core.num.U64.from_le_bytes a
+
+/-- `match w { 8 => x, 9 => x + 1, _ => 0 }`, as the translation writes it: a match on the
+value of the scalar -/
+def match_val (w : Std.Usize) (x : Std.U32) : Result Std.U32 :=
+  match w.val with
+  | 8 => ok x
+  | 9 => x + 1#u32
+  | _ => ok 0#u32
 
 end Aeneas.Deep.Tests.Shallow

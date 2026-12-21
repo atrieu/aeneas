@@ -4800,3 +4800,121 @@ verification) need, besides `to_le_bytes` and `div_ceil`:
 - `read_le_u64_into`: `TryFrom<&[T]> for [T; N]`, `Result::expect`, the arguments of a panic
   message (stages 7 and 8);
 - the constant tables of the base point (stage 8).
+
+### Dalek coverage, the last three entry points (2026-12-18)
+
+The three entry points left open after the rest of stage 3 (the multiplications by the base
+point, `mul_base` and `mul_base_clamped`, and the verification, `vartime_double_scalar_mul_basepoint`)
+needed the mutable sub-slices of `as_radix_2w` and `non_adjacent_form`, `div_ceil`, the
+conversions of the scalars to and from bytes, `read_le_u64_into` and the tables of the base
+point. All 19 entry points are now closed in C; in L, 16 of them.
+
+**The mutable sub-slices** (stages 6 and 7, a verified change; run S67). `&mut a[i..j]` on an
+array (`core.array.Array.index_mut` at `IndexMutSlice` of `SliceIndexRangeUsizeSlice`) is the
+primitive `arrayIndexRangeMut`: the sub-slice and the backward function, which writes the slice
+back from the start of the range (`List.setSlice!`).
+- **The IR.** A new kind of borrow, `MutIndex.arraySubslice`, like `arraySlice` (the array as a
+  slice) but at a range; the compiler turns the call of the primitive into this borrow.
+- **The memory semantics.** The view of the sub-slice is `.view` of the cell of the array at the
+  start of the range, of the length of the range (`borrowM`); `borrow_ok` gains the case, with
+  `readSlice_alloc_at` (the slice read at an offset of a cell just allocated) and
+  `array_index_range_mut_ok` (the model: `start ≤ end ≤ len`, the elements of the range).
+  `Heap.seg_slice` gives the segment of a sub-slice.
+- **The C printer** declares the slice from the data of the array at the start of the range;
+  its backward function writes back with `memmove`, as many elements as fit.
+- **The compiler to L refuses it** (the closure would need a new layout).
+- **The printer** (`ExtractDeep.ml`, `is_range_index_mut`) recognises the instance.
+- Tests: `arr_sub_set` in the test crate (the discipline and the lifetime check accept it; C);
+  `set_middle` in `tests/src/deep-models.rs`, whose theorem the kernel checks.
+
+On dalek, `non_adjacent_form` compiles to C, but nothing closes yet: its callee
+`read_le_u64_into` is still open. The previous C and L bodies are byte-identical.
+
+**`div_ceil`, the bytes, the match on a value** (stage 3, a verified change; run S3c).
+- **`div_ceil`** is the primitive `divCeil ty` (`UScalar.div_ceil`, Mathlib's ceiling division).
+  It cannot be its Lean model written out with `/`, `%` and `+` (`deep_rfl` is a kernel `rfl`,
+  and the ceiling division is not definitionally that composition on variables). The C is
+  `a / b + (a % b != 0)`.
+- **`to_le_bytes` and `from_le_bytes`** on the unsigned types are the pure primitives
+  `toLeBytes ty` and `fromLeBytes ty`, whose output (input) is an array of `u8` of the width of
+  the type (`bytesOf`, `bytesTy`; `toLeBytesOf` and `fromLeBytesOf` name the functions of each
+  type). The C shifts and masks the bytes.
+- The compiler to L refuses these three (a division is a call of a routine there; the bytes
+  would need lemmas about `BitVec.toLEBytes`).
+- **The match on a value.** `match w { 8 => …, _ => … }` on a `usize`, which the translation
+  writes `match w.val with | 8 => … | _ => …`, was an escape hatch (`as_radix_2w`,
+  `to_radix_2w_size_hint`). It is a new node of the deep terms, `matchVal a n h t e`, one per
+  literal, the next one in the default branch of the previous, as Lean's matcher nests its
+  tests. Its denotation is the matcher unfolded: a `dite` on `a.val = n`, the branch of the
+  literal cast along the equality (`Eq.ndrec_symm`), so the theorem holds by `rfl`. The compiler
+  makes it the `if` of the comparison of `a` with the literal; `CompileCorrect.matchVal_ite`
+  proves the two equal. The IR is unchanged, so are the C and L backends.
+- **The printer** maps `div_ceil` and the bytes (`prim_table`), and the match on a value
+  (`plan_deep_match_val`: the literals are natural numbers after
+  `update_match_over_isize_usize`).
+- Tests: the test crate (`div_ceil_usize`, `le_bytes_u32`, `from_le_u64`, `match_val`: the
+  discipline accepts them; C, 62 checks; `match_val` runs in L, the others are refused there);
+  `digits_count` and `le_roundtrip` in `tests/src/deep-models.rs`. Two other test crates get
+  better terms: `Scalars` (`match_usize`, three literals) and `UintDivOps` (`div_ceil` at every
+  width), whose theorems the kernel checks.
+
+On dalek (run S3c, retranslated): `as_radix_2w`, `to_radix_2w_size_hint` and the four
+`From<u16..u128> for Scalar` compile to C (6 more functions). The previous bodies are
+byte-identical, and the C is clang-clean.
+
+**`read_le_u64_into` and the tables** (stage 8, replacements; run S8). No change to the library.
+- **`read_le_u64_into`** (`ReplacementsDalek.lean`). Its loop converts each chunk of eight bytes
+  with `TryFrom<&[u8]> for [u8; 8]` then `Result::expect`: the `Result` of Rust as a value, and a
+  string message. The replacement of the body of the loop reads the eight bytes one by one
+  into an array literal, then `from_le_bytes`. Its theorem: the chunk is the range
+  `8 * i .. 8 * i + 8`, of eight bytes when it is taken (`index_range_len`, `usize_add_ok`), and
+  the conversion of eight bytes is the array of its bytes (`tryFrom_expect8`). The continuations
+  need only agree on the values of a computation which returns or fails
+  (`bind_congr_okOrFail`). The function itself formats the message of its assertion (the models
+  of `fmt` are unit values) before it panics; the replacement panics. The refusal of the
+  discipline in the loop (`useAfterStore`) went with them: the summary of the body was the
+  conservative one because the body did not compile.
+- **The tables** (`TablesDalek.lean`, written by `GenTables.py` from the translation, in the
+  pipeline). The six tables of the base point (`ED25519_BASEPOINT_TABLE`,
+  `AFFINE_ODD_MULTIPLES_OF_BASEPOINT`, its `_128` variant, at both backends) bind up to 768
+  field elements (`from_limbs`) and then return them in arrays of points. Their generated terms
+  are a leaf (a closed term too large) or the escape hatch (too many bindings). The replacement
+  is the value as data: arrays, points and literals, without bindings. The theorem has three
+  steps:
+  - the table is `fromLimbsSeq limbs points`, the calls of `from_limbs` on the list of the
+    limbs, then the points (the kernel);
+  - the calls are the limbs (`fromLimbsSeq_eq`, by induction on the list);
+  - the points of the limbs are the denotation of the data (the kernel).
+  Rewriting the 768 calls one by one in the body takes 17 GB, the terms being quadratic in the
+  calls. So does a list literal of 768 elements (the list is written with conses). The six tables
+  take 87 s and 11 GB in one module.
+- The axioms of the replacements are `propext`, `Classical.choice` and `Quot.sound`.
+
+| run | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | L, the entry points | C, every instance | terms |
+|---|---|---|---|---|---|---|
+| rest of stage 3 (S3b) | 564 of 679 | 223 of 241 | 571 of 679 | 223 of 241 | 1,447 of 1,710 | 1,657 of 2,013 |
+| mutable sub-slices (S67) | 564 | 223 | 571 | 223 | 1,447 | 1,658 |
+| `div_ceil`, bytes, `matchVal` (S3c) | 569 | 223 | 571 | 223 | 1,452 | 1,664 |
+| `read_le_u64_into`, tables (S8) | 607 of 679 (89%) | 241 of 241 (100%) | 576 of 679 | 226 of 241 | 1,528 of 1,710 (89%) | 1,672 of 2,013 |
+
+At each run, the C and L bodies of the run before are byte-identical, the C is clang-clean
+(32,089 lines at S8), the translation of the repository is byte-identical, and the axioms of the
+theorems of the L crate are those of before. `execM_of_execU` and `fnM_ok` depend on `propext`,
+`Classical.choice` and `Quot.sound`. `Aeneas` and `tests/lean` build; `gmake test`
+regenerates the other crates as described.
+
+**All 19 entry points are closed in C.**
+
+**Left**:
+- In L, three entry points (`mul_base`, `mul_base_clamped`,
+  `vartime_double_scalar_mul_basepoint`) wait for what the compiler to L refuses:
+  - the borrow of a mutable sub-slice (`as_radix_2w`, `non_adjacent_form`);
+  - `fromLeBytes` (the replaced loop of `read_le_u64_into`);
+  - `divCeil` (`as_radix_2w`).
+- At the target, 72 instances in C, by the measure:
+  - schemas (5): 12 alone, the zeroize of arrays;
+  - arrays and vectors (7): `split_at_128` with `RangeTo`/`RangeFrom`, `Vec::is_empty`;
+  - the residue (8): `EIGHT_TORSION`, a constant left as a leaf; `decompress_rfc8032` with `?`
+    on `Option`; the clone of the basepoint table; the batch inversions refused by the
+    discipline (`aliasedArgs`); the closures as values;
+  - `Rev`/`RangeInclusive` (`vartime_triple_base_mul_128_128_256`).

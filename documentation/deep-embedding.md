@@ -155,16 +155,28 @@ called through an instance are not in the closed world: calls to them are leaves
 at the instances the printer recognises. `Vec::index` at a `usize` and the iterators over
 `Range<usize>` are primitives. Some primitives are indexed by a type: `Range<T>::next` at the
 unsigned types of a word (`rangeNext ty`, at the `Step` instance of `T`) and `Ord::cmp` at the
-signed ones (`cmp ty`); the compilers refuse them at 128 bits. `x.min(y)` on a scalar type is its
+signed ones (`cmp ty`); the compilers refuse them at 128 bits. So are `div_ceil` (`divCeil ty`,
+which fails on a zero divisor) and the conversions of an unsigned scalar to and from its bytes
+(`toLeBytes ty`, `fromLeBytes ty`, pure: an array of `u8` of the width of the type); the compiler
+to L refuses these three (a division is a call of a routine there). `x.min(y)` on a scalar type is its
 Lean model written out, `if y < x then y else x`. Indexing by a range is too: `&s[i..j]` (`Index` at
 `SliceIndex<Range<usize>, [T]>`) is the primitive `sliceIndexRange`, a sub-slice; on an
 array it applies to the array viewed as a slice (`arrayToSlice`). `&s[..]` is the slice
 itself (`ok`). `s.copy_from_slice(src)` is its Lean model written out,
 `if s.len = src.len then ok src else fail panic`: the backward function of the borrow of `s`
 then stores the source. These are the definitions of the Lean models, so the theorems still
-hold by `rfl`. Mutable indexing by a range (`IndexMut`) and the other ranges
-(`RangeTo`, `RangeFrom`, whose models take and drop) are not handled yet; their calls are
-leaves.
+hold by `rfl`. `&mut a[i..j]` on an array (`IndexMut` at `IndexMutSlice` of the same instance)
+is the primitive `arrayIndexRangeMut`: the sub-slice and the backward function, which writes
+the slice back from the start of the range (a borrow `arraySubslice` in the IR, whose C writes
+the elements back with `memmove`; the compiler to L refuses it). The other ranges (`RangeTo`,
+`RangeFrom`, whose models take and drop) are not handled yet; their calls are leaves.
+
+A match on a `usize` (`match w { 8 => …, _ => … }`, which the translation writes
+`match w.val with | 8 => … | _ => …`) is a `matchVal a n t e` node per literal, the next one in
+the default branch of the previous: its denotation is the matcher of Lean unfolded (a `dite` on
+`a.val = n`, the branch of the literal cast along the equality), so the theorem holds by `rfl`.
+The compiler turns it into the `if` of the comparison of `a` with the literal
+(`CompileCorrect.matchVal_ite`), which the C and L backends already handle.
 
 ### The terms and theorems
 
@@ -608,7 +620,19 @@ can be written with (the primitives of arrays). `simp` then closes the equality 
 with the code written out, and `deep_rfl` closes the equality of that code with the
 replacement. Tests: `Aeneas/Deep/Tests/Replace.lean` (an array of four words doubled; a
 replacement whose theorem is about another function, refused). The dalek trial replaces
-`square2` of both backends (`build/dalek-trial/ReplacementsDalek.lean`).
+`square2` of both backends (`build/dalek-trial/ReplacementsDalek.lean`), and two other idioms:
+
+- `read_le_u64_into`, whose loop converts each chunk of eight bytes with
+  `TryFrom<&[u8]> for [u8; 8]` and `Result::expect` (the `Result` of Rust as a value, a string
+  message): the chunk has eight bytes when it is taken, so the conversion is the array of its
+  bytes, read one by one; the function itself panics without formatting its message (the models
+  of `fmt` are unit values);
+- the precomputed tables of the base point, globals which bind hundreds of field elements
+  (`from_limbs`) before returning them in arrays of points: a closed term too large for a deep
+  term (a leaf) or too many bindings (the escape hatch). The replacement is the value of the
+  table as data, without bindings, written by a script from the translation
+  (`build/dalek-trial/GenTables.py`); its theorem unfolds the table and the calls of
+  `from_limbs`, then the kernel compares the value.
 
 `#deep_report` (`Report.lean`) runs the compiler on every deep term of the environment and
 lists the unsupported ones with their causes:

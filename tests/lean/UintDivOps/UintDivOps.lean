@@ -244,11 +244,8 @@ instance : Aeneas.Deep.GlobalNames GlobalName TypeName where
 def ceil_u8.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .U8)), (.scalar (.u .U8))] (.result (.scalar (.u .U8))) :=
-  (.app (.app (.leaf (.fn "core::num::{u8}::div_ceil")
-                (.arrow (.scalar (.u .U8)) (.arrow (.scalar (.u .U8)) (.result (.scalar (.u .U8)))))
-                (fun (i : Std.U8) (i1 : Std.U8) =>
-                (core.num.U8.div_ceil i i1 : Result Std.U8))) (.var .zero))
-    (.var (.succ .zero)))
+  (.call (.prim (.divCeil .U8)) [] [] [(.scalar (.u .U8)), (.scalar (.u .U8))] (.result (.scalar (.u .U8))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
 
 theorem ceil_u8.deep_eq (x : Std.U8) (y : Std.U8) :
   ceil_u8 x y =
@@ -290,11 +287,8 @@ theorem test_ceil_u8.deep_eq :
 def ceil_u16.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .U16)), (.scalar (.u .U16))] (.result (.scalar (.u .U16))) :=
-  (.app (.app (.leaf (.fn "core::num::{u16}::div_ceil")
-                (.arrow (.scalar (.u .U16)) (.arrow (.scalar (.u .U16)) (.result (.scalar (.u .U16)))))
-                (fun (i : Std.U16) (i1 : Std.U16) =>
-                (core.num.U16.div_ceil i i1 : Result Std.U16))) (.var .zero))
-    (.var (.succ .zero)))
+  (.call (.prim (.divCeil .U16)) [] [] [(.scalar (.u .U16)), (.scalar (.u .U16))] (.result (.scalar (.u .U16))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
 
 theorem ceil_u16.deep_eq (x : Std.U16) (y : Std.U16) :
   ceil_u16 x y =
@@ -325,11 +319,8 @@ theorem test_ceil_u16.deep_eq :
 def ceil_u32.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .U32)), (.scalar (.u .U32))] (.result (.scalar (.u .U32))) :=
-  (.app (.app (.leaf (.fn "core::num::{u32}::div_ceil")
-                (.arrow (.scalar (.u .U32)) (.arrow (.scalar (.u .U32)) (.result (.scalar (.u .U32)))))
-                (fun (i : Std.U32) (i1 : Std.U32) =>
-                (core.num.U32.div_ceil i i1 : Result Std.U32))) (.var .zero))
-    (.var (.succ .zero)))
+  (.call (.prim (.divCeil .U32)) [] [] [(.scalar (.u .U32)), (.scalar (.u .U32))] (.result (.scalar (.u .U32))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
 
 theorem ceil_u32.deep_eq (x : Std.U32) (y : Std.U32) :
   ceil_u32 x y =
@@ -360,11 +351,8 @@ theorem test_ceil_u32.deep_eq :
 def ceil_u64.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .U64)), (.scalar (.u .U64))] (.result (.scalar (.u .U64))) :=
-  (.app (.app (.leaf (.fn "core::num::{u64}::div_ceil")
-                (.arrow (.scalar (.u .U64)) (.arrow (.scalar (.u .U64)) (.result (.scalar (.u .U64)))))
-                (fun (i : Std.U64) (i1 : Std.U64) =>
-                (core.num.U64.div_ceil i i1 : Result Std.U64))) (.var .zero))
-    (.var (.succ .zero)))
+  (.call (.prim (.divCeil .U64)) [] [] [(.scalar (.u .U64)), (.scalar (.u .U64))] (.result (.scalar (.u .U64))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
 
 theorem ceil_u64.deep_eq (x : Std.U64) (y : Std.U64) :
   ceil_u64 x y =
@@ -396,11 +384,8 @@ def ceil_u128.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .U128)), (.scalar (.u .U128))] (.result (.scalar (.u .U128)))
   :=
-  (.app (.app (.leaf (.fn "core::num::{u128}::div_ceil")
-                (.arrow (.scalar (.u .U128)) (.arrow (.scalar (.u .U128)) (.result (.scalar (.u .U128)))))
-                (fun (i : Std.U128) (i1 : Std.U128) =>
-                (core.num.U128.div_ceil i i1 : Result Std.U128))) (.var .zero))
-    (.var (.succ .zero)))
+  (.call (.prim (.divCeil .U128)) [] [] [(.scalar (.u .U128)), (.scalar (.u .U128))] (.result (.scalar (.u .U128))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
 
 theorem ceil_u128.deep_eq (x : Std.U128) (y : Std.U128) :
   ceil_u128 x y =
@@ -432,11 +417,8 @@ def ceil_usize.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .Usize)), (.scalar (.u .Usize))]
     (.result (.scalar (.u .Usize))) :=
-  (.app (.app (.leaf (.fn "core::num::{usize}::div_ceil")
-                (.arrow (.scalar (.u .Usize)) (.arrow (.scalar (.u .Usize)) (.result (.scalar (.u .Usize)))))
-                (fun (i : Std.Usize) (i1 : Std.Usize) =>
-                (core.num.Usize.div_ceil i i1 : Result Std.Usize)))
-    (.var .zero)) (.var (.succ .zero)))
+  (.call (.prim (.divCeil .Usize)) [] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] (.result (.scalar (.u .Usize))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
 
 theorem ceil_usize.deep_eq (x : Std.Usize) (y : Std.Usize) :
   ceil_usize x y =
@@ -478,11 +460,8 @@ def num_chunks.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .Usize)), (.scalar (.u .Usize))]
     (.result (.scalar (.u .Usize))) :=
-  (.app (.app (.leaf (.fn "core::num::{usize}::div_ceil")
-                (.arrow (.scalar (.u .Usize)) (.arrow (.scalar (.u .Usize)) (.result (.scalar (.u .Usize)))))
-                (fun (i : Std.Usize) (i1 : Std.Usize) =>
-                (core.num.Usize.div_ceil i i1 : Result Std.Usize)))
-    (.var .zero)) (.var (.succ .zero)))
+  (.call (.prim (.divCeil .Usize)) [] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] (.result (.scalar (.u .Usize))) rfl rfl
+    (.cons (.var .zero) (.cons (.var (.succ .zero)) .nil)))
 
 theorem num_chunks.deep_eq (len : Std.Usize) (chunk : Std.Usize) :
   num_chunks len chunk =

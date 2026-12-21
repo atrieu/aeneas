@@ -2,6 +2,7 @@ module
 public import Curve25519Dalek.SubtleModels
 public import Curve25519Dalek.Models
 public import Curve25519Dalek.Replacements
+public import Curve25519Dalek.Tables
 public import Aeneas.Deep.Target
 public import Aeneas.Deep.Inline
 @[expose] public section

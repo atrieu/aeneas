@@ -44,6 +44,20 @@ macro "deep_denote" : tactic =>
   `(tactic| simp only [IExpr.denote, Expr.denote, IExprs.denote, Exprs.denote, ICond.denote,
       Cond.denote])
 
+/-- The matcher of a match on the value of a scalar at a literal is the comparison of the
+scalar with the literal (`Expr.matchVal`, compiled to an `ite`) -/
+theorem matchVal_ite {α : Sort _} {ty : UScalarTy} (x : UScalar ty) (n : Nat)
+    (h : n ≤ UScalar.cMax ty) (t e : α) (inst : Decidable (x = UScalar.ofNat n h)) :
+    @dite α (x.val = n) (instDecidableEqNat _ _) (@Eq.ndrec_symm Nat n (fun _ => α) t x.val)
+      (fun _ => e) = @ite α (x = UScalar.ofNat n h) inst t e := by
+  have hv : (UScalar.ofNat n h).val = n := UScalar.ofNatCore_val_eq _
+  by_cases hx : x.val = n
+  · have hx' : x = UScalar.ofNat n h := (UScalar.eq_equiv _ _).2 (by rw [hx, hv])
+    rw [dif_pos hx, if_pos hx']
+    subst hx; rfl
+  · have hx' : ¬ x = UScalar.ofNat n h := fun h' => hx (by rw [h', hv])
+    rw [dif_neg hx, if_neg hx']
+
 /-! ## The pure fragment -/
 
 theorem pure_correct : ∀ n : Nat,
@@ -107,6 +121,11 @@ theorem pure_correct : ∀ n : Nat,
         rename_i c t e; simp only [Expr.ite.sizeOf_spec] at hn
         deep_compile_cases h; rename_i x₁ c' hc x₂ t' ht x₃ e' he; deep_denote
         rw [ihC c (by omega) c' hc env, ihE t (by omega) t' ht env, ihE e (by omega) e' he env]
+      case matchVal =>
+        rename_i k hk a t e; simp only [Expr.matchVal.sizeOf_spec] at hn
+        deep_compile_cases h; rename_i x₁ a' ha x₂ t' ht x₃ e' he; deep_denote
+        rw [ihE a (by omega) a' ha env, ihE t (by omega) t' ht env, ihE e (by omega) e' he env]
+        exact (matchVal_ite _ _ _ _ _ _).symm
       case tuple =>
         rename_i tys es; simp only [Expr.tuple.sizeOf_spec] at hn
         deep_compile_cases h; rename_i x es' hes; deep_denote
@@ -230,6 +249,12 @@ theorem stmt_correct : ∀ n : Nat,
         deep_compile_cases h
         simp only [Stmt.exec, Expr.denote]
         rw [compileCond_correct c _ (by assumption : compileCond c = .ok _) env, ihS t (by omega) _ (by assumption : compileStmt t = .ok _) env, ihS e (by omega) _ (by assumption : compileStmt e = .ok _) env]
+      case matchVal =>
+        rename_i k hk a t e; simp only [Expr.matchVal.sizeOf_spec] at hn
+        deep_compile_cases h
+        simp only [Stmt.exec, Expr.denote, ICond.denote, IExpr.denote]
+        rw [compileExpr_correct a _ (by assumption : compileExpr a = .ok _) env, ihS t (by omega) _ (by assumption : compileStmt t = .ok _) env, ihS e (by omega) _ (by assumption : compileStmt e = .ok _) env]
+        exact (matchVal_ite _ _ _ _ _ _).symm
       case match_ =>
         rename_i T inst targs cargs shape hs s brs; simp only [Expr.match_.sizeOf_spec] at hn
         deep_compile_cases h

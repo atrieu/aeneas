@@ -704,7 +704,7 @@ mutual
       -- the element (copied out of the block) and the backward function, which captures
       -- the container; for `as_mut_slice`, a view of the array and its writing back
       let pair : AV := match m with
-        | .arraySlice => .node [c, .fn c true] false
+        | .arraySlice | .arraySubslice => .node [c, .fn c true] false
         | _ => .node [.leaf c.inner none, .fn c false] false
       nest (stmt (bindPat resolve p pair ++ ctx) (up Δ.length after) k)
 

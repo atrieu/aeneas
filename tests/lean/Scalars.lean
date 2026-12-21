@@ -887,13 +887,13 @@ theorem i32_default.deep_eq :
 def match_usize.deep :
   Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
     [(.scalar (.u .Usize))] (.result .bool) :=
-  (.shallow (.result .bool) (fun «deep env» =>
-    let x := Aeneas.Deep.Var.get .zero «deep env»
-    (match x.val with
-     | 0 => ok true
-     | 1 => ok true
-     | 2 => ok true
-     | _ => ok false : Result Bool)))
+  (.matchVal (.var .zero) 0 (by decide)
+  (.ok (.boolLit true))
+  (.matchVal (.var .zero) 1 (by decide)
+  (.ok (.boolLit true))
+  (.matchVal (.var .zero) 2 (by decide)
+  (.ok (.boolLit true))
+  (.ok (.boolLit false)))))
 
 theorem match_usize.deep_eq (x : Std.Usize) :
   match_usize x =

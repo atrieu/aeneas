@@ -346,6 +346,36 @@ def cmp_i16 (a : Std.I16) (b : Std.I16) : Result Ordering := do
 def min_usize (a : Std.Usize) (b : Std.Usize) : Result Std.Usize := do
   ok (core.cmp.impls.OrdUsize.min a b)
 
+/-- [deep_models::set_middle]:
+    Source: 'tests/src/deep-models.rs', lines 186:0-189:1
+    Visibility: public -/
+def set_middle
+  (a : Array Std.U32 4#usize) (x : Std.U32) :
+  Result (Array Std.U32 4#usize)
+  := do
+  let (s, index_mut_back) ←
+    core.array.Array.index_mut (core.ops.index.IndexMutSlice
+      (core.slice.index.SliceIndexRangeUsizeSlice Std.U32)) a
+      { start := 1#usize, «end» := 3#usize }
+  let s1 ← Slice.update s 0#usize x
+  ok (index_mut_back s1)
+
+/-- [deep_models::digits_count]:
+    Source: 'tests/src/deep-models.rs', lines 193:0-198:1
+    Visibility: public -/
+def digits_count (w : Std.Usize) : Result Std.Usize := do
+  match w.val with
+  | 8 => let i ← core.num.Usize.div_ceil 256#usize w
+         i + 1#usize
+  | _ => core.num.Usize.div_ceil 256#usize w
+
+/-- [deep_models::le_roundtrip]:
+    Source: 'tests/src/deep-models.rs', lines 201:0-203:1
+    Visibility: public -/
+def le_roundtrip (x : Std.U32) : Result Std.U32 := do
+  let a ← lift (core.num.U32.to_le_bytes x)
+  ok (core.num.U32.from_le_bytes a)
+
 /-! ## Deep embedding of the function bodies -/
 set_option maxRecDepth 10000
 
@@ -386,6 +416,9 @@ inductive FunName where
   | count_u32_loop_body
   | cmp_i16
   | min_usize
+  | set_middle
+  | digits_count
+  | le_roundtrip
   | U32_Insts_Deep_modelsBump_bump
   | U32_Insts_Deep_modelsPick_zero
   | U32_Insts_Deep_modelsPick_pick
@@ -450,6 +483,14 @@ instance : Aeneas.Deep.FunNames FunName TypeName where
     | FunName.min_usize =>
       ⟨⟨[(.scalar (.u .Usize)), (.scalar (.u .Usize))],
       (.result (.scalar (.u .Usize)))⟩, fun _ => min_usize⟩
+    | FunName.set_middle =>
+      ⟨⟨[(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .U32))],
+      (.result (.array (.scalar (.u .U32)) (.lit 4 (by decide))))⟩,
+      fun _ => set_middle⟩
+    | FunName.digits_count => ⟨⟨[(.scalar (.u .Usize))],
+      (.result (.scalar (.u .Usize)))⟩, fun _ => digits_count⟩
+    | FunName.le_roundtrip => ⟨⟨[(.scalar (.u .U32))],
+      (.result (.scalar (.u .U32)))⟩, fun _ => le_roundtrip⟩
     | FunName.U32_Insts_Deep_modelsBump_bump => ⟨⟨[(.scalar (.u .U32))],
       (.result (.scalar (.u .U32)))⟩,
       fun _ => U32.Insts.Deep_modelsBump.bump⟩
@@ -1139,6 +1180,72 @@ theorem min_usize.deep_eq (a : Std.Usize) (b : Std.Usize) :
   min_usize a b =
     Aeneas.Deep.Expr.denote (min_usize.deep)
       (a ::ₑ b ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::set_middle]:
+    Source: 'tests/src/deep-models.rs', lines 186:0-189:1
+    Visibility: public -/
+def set_middle.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.scalar (.u .U32))]
+    (.result (.array (.scalar (.u .U32)) (.lit 4 (by decide)))) :=
+  (.bind
+    (.call (.prim .arrayIndexRangeMut) [(.scalar (.u .U32))] [(.lit 4 (by decide))] [(.array (.scalar (.u .U32)) (.lit 4 (by decide))), (.adt (.builtin .range) [(.scalar (.u .Usize))] [])] (.result (.tuple [(.slice (.scalar (.u .U32))), (.arrow (.slice (.scalar (.u .U32))) (.array (.scalar (.u .U32)) (.lit 4 (by decide))))])) rfl rfl
+      (.cons (.var .zero)
+        (.cons (.ctor (.builtin .range) 0 [(.scalar (.u .Usize))] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] rfl
+                 (.cons (.uscalarLit .Usize 1 (by decide))
+                   (.cons (.uscalarLit .Usize 3 (by decide)) .nil))) .nil)))
+    (.tuple (.cons .var (.cons .var .nil)))
+  (.bind
+    (.call (.prim .sliceUpdate) [(.scalar (.u .U32))] [] [(.slice (.scalar (.u .U32))), (.scalar (.u .Usize)), (.scalar (.u .U32))] (.result (.slice (.scalar (.u .U32)))) rfl rfl
+      (.cons (.var .zero) (.cons (.uscalarLit .Usize 0 (by decide))
+        (.cons (.var (.succ (.succ (.succ .zero)))) .nil)))) .var
+  (.ok (.app (.var (.succ (.succ .zero))) (.var .zero)))))
+
+theorem set_middle.deep_eq (a : Array Std.U32 4#usize) (x : Std.U32) :
+  set_middle a x =
+    Aeneas.Deep.Expr.denote (set_middle.deep)
+      (a ::ₑ x ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::digits_count]:
+    Source: 'tests/src/deep-models.rs', lines 193:0-198:1
+    Visibility: public -/
+def digits_count.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .Usize))] (.result (.scalar (.u .Usize))) :=
+  (.matchVal (.var .zero) 8 (by decide)
+  (.bind
+    (.call (.prim (.divCeil .Usize)) [] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] (.result (.scalar (.u .Usize))) rfl rfl
+      (.cons (.uscalarLit .Usize 256 (by decide)) (.cons (.var .zero) .nil)))
+    .var
+  (.scalarBinop .add (.u .Usize) (.var .zero)
+    (.uscalarLit .Usize 1 (by decide))))
+  (.call (.prim (.divCeil .Usize)) [] [] [(.scalar (.u .Usize)), (.scalar (.u .Usize))] (.result (.scalar (.u .Usize))) rfl rfl
+    (.cons (.uscalarLit .Usize 256 (by decide)) (.cons (.var .zero) .nil))))
+
+theorem digits_count.deep_eq (w : Std.Usize) :
+  digits_count w =
+    Aeneas.Deep.Expr.denote (digits_count.deep) (w ::ₑ Aeneas.Deep.Env.nil)
+  := by deep_rfl
+
+/-- [deep_models::le_roundtrip]:
+    Source: 'tests/src/deep-models.rs', lines 201:0-203:1
+    Visibility: public -/
+def le_roundtrip.deep :
+  Aeneas.Deep.Expr TypeName FunName GlobalName ⟨[], []⟩
+    [(.scalar (.u .U32))] (.result (.scalar (.u .U32))) :=
+  (.bind
+    (.call (.prim .lift) [(.array (.scalar (.u .U8)) (.lit 4 (by decide)))] [] [(.array (.scalar (.u .U8)) (.lit 4 (by decide)))] (.result (.array (.scalar (.u .U8)) (.lit 4 (by decide)))) rfl rfl
+      (.cons (.call (.prim (.toLeBytes .U32)) [] [] [(.scalar (.u .U32))] (.array (.scalar (.u .U8)) (.lit 4 (by decide))) rfl rfl
+               (.cons (.var .zero) .nil)) .nil)) .var
+  (.ok
+    (.call (.prim (.fromLeBytes .U32)) [] [] [(.array (.scalar (.u .U8)) (.lit 4 (by decide)))] (.scalar (.u .U32)) rfl rfl
+      (.cons (.var .zero) .nil))))
+
+theorem le_roundtrip.deep_eq (x : Std.U32) :
+  le_roundtrip x =
+    Aeneas.Deep.Expr.denote (le_roundtrip.deep) (x ::ₑ Aeneas.Deep.Env.nil)
   := by deep_rfl
 
 /-! ### The instances of the functions with trait clauses -/

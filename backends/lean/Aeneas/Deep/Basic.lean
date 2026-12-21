@@ -688,6 +688,16 @@ inductive Prim where
   /-- `Index::index` on `[T]` at a `Range<usize>` (the `SliceIndex<Range<usize>, [T]>`
   instance): the sub-slice from the start to the end (fails out of bounds) -/
   | sliceIndexRange
+  /-- `IndexMut::index_mut` on `[T; N]` at a `Range<usize>` (`&mut a[i..j]`, through the
+  `IndexMut` of the slice at `SliceIndex<Range<usize>, [T]>`): the sub-slice and its backward
+  function, which writes a slice back into the array at the start of the range -/
+  | arrayIndexRangeMut
+  /-- `div_ceil` on an unsigned scalar type (fails on a zero divisor) -/
+  | divCeil (ty : UScalarTy)
+  /-- `to_le_bytes` on an unsigned scalar type (pure): the bytes, the least significant first -/
+  | toLeBytes (ty : UScalarTy)
+  /-- `from_le_bytes` on an unsigned scalar type (pure) -/
+  | fromLeBytes (ty : UScalarTy)
   deriving DecidableEq, Repr
 
 /-- The `Step` instance of an unsigned scalar type -/
@@ -707,6 +717,41 @@ inductive Prim where
   | .I32 => core.cmp.impls.OrdI32.cmp
   | .I64 => core.cmp.impls.OrdI64.cmp
   | .I128 => core.cmp.impls.OrdI128.cmp
+
+/-- The number of bytes of an unsigned scalar type (`usize`: 8, the primitives on bytes are not
+generated at `usize`, whose functions have no model) -/
+@[reducible] def bytesOf : UScalarTy → Nat
+  | .U8 => 1
+  | .U16 => 2
+  | .U32 => 4
+  | .U64 => 8
+  | .U128 => 16
+  | .Usize => 8
+
+theorem bytesOf_le (ty : UScalarTy) : bytesOf ty ≤ UScalar.cMax .Usize := by
+  cases ty <;> decide
+
+/-- The type of the bytes of an unsigned scalar type -/
+@[reducible] def bytesTy {N : Type} (ty : UScalarTy) : Ty N :=
+  .array (.scalar (.u .U8)) (.lit (bytesOf ty) (bytesOf_le ty))
+
+/-- `to_le_bytes` on an unsigned scalar type (`usize`: those of the `u64` of the same value) -/
+@[reducible] def toLeBytesOf : (ty : UScalarTy) → UScalar ty → Std.Array U8 (Usize.ofNat (bytesOf ty) (bytesOf_le ty))
+  | .U8 => core.num.U8.to_le_bytes
+  | .U16 => core.num.U16.to_le_bytes
+  | .U32 => core.num.U32.to_le_bytes
+  | .U64 => core.num.U64.to_le_bytes
+  | .U128 => core.num.U128.to_le_bytes
+  | .Usize => fun x => core.num.U64.to_le_bytes (UScalar.cast .U64 x)
+
+/-- `from_le_bytes` on an unsigned scalar type (`usize`: the `u64` of the bytes, cast) -/
+@[reducible] def fromLeBytesOf : (ty : UScalarTy) → Std.Array U8 (Usize.ofNat (bytesOf ty) (bytesOf_le ty)) → UScalar ty
+  | .U8 => core.num.U8.from_le_bytes
+  | .U16 => core.num.U16.from_le_bytes
+  | .U32 => core.num.U32.from_le_bytes
+  | .U64 => core.num.U64.from_le_bytes
+  | .U128 => core.num.U128.from_le_bytes
+  | .Usize => fun a => UScalar.cast .Usize (core.num.U64.from_le_bytes a)
 
 /-- The signature and the implementation of each primitive: `.var 0` is the element type,
 `CArg.var 0` the length of an array -/
@@ -811,6 +856,16 @@ inductive Prim where
     ⟨⟨[.slice (.var 0), .adt (.builtin .range) [.scalar (.u .Usize)] []], .result (.slice (.var 0))⟩,
      fun ρ => @core.slice.index.Slice.index (tyAt ρ.types 0) (core.ops.range.Range Usize)
        (Slice (tyAt ρ.types 0)) (core.slice.index.SliceIndexRangeUsizeSlice (tyAt ρ.types 0))⟩
+  | .arrayIndexRangeMut =>
+    ⟨⟨[.array (.var 0) (.var 0), .adt (.builtin .range) [.scalar (.u .Usize)] []],
+      .result (.tuple [.slice (.var 0), .arrow (.slice (.var 0)) (.array (.var 0) (.var 0))])⟩,
+     fun ρ => @core.array.Array.index_mut (tyAt ρ.types 0) (core.ops.range.Range Usize)
+       (Slice (tyAt ρ.types 0)) (ρ.consts.getD 0 (Usize.ofNat 0))
+       (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeUsizeSlice (tyAt ρ.types 0)))⟩
+  | .divCeil ty =>
+    ⟨⟨[.scalar (.u ty), .scalar (.u ty)], .result (.scalar (.u ty))⟩, fun _ => @UScalar.div_ceil ty⟩
+  | .toLeBytes ty => ⟨⟨[.scalar (.u ty)], bytesTy ty⟩, fun _ => toLeBytesOf ty⟩
+  | .fromLeBytes ty => ⟨⟨[bytesTy ty], .scalar (.u ty)⟩, fun _ => fromLeBytesOf ty⟩
 
 /-- A function name: a primitive, or a function of the crate -/
 inductive FunRef (F : Type) where
@@ -968,6 +1023,11 @@ mutual
         (e : Expr N F G σ Γ (.result α)) (p : Pat N α Δ) (k : Expr N F G σ (Δ ++ Γ) (.result β)) :
         Expr N F G σ Γ (.result β)
     | ite {Γ : List (Ty N)} {τ : Ty N} (c : Cond N F G σ Γ) (t e : Expr N F G σ Γ τ) : Expr N F G σ Γ τ
+    /-- `match a.val with | n => t | _ => e`: a match on the value of an unsigned scalar, at one
+    literal (the matcher of Lean tests the literals of a match in order, each in the default
+    branch of the previous one: nested `matchVal`) -/
+    | matchVal {Γ : List (Ty N)} {τ : Ty N} {ty : UScalarTy} (a : Expr N F G σ Γ (.scalar (.u ty)))
+        (n : Nat) (h : n ≤ UScalar.cMax ty) (t e : Expr N F G σ Γ τ) : Expr N F G σ Γ τ
     /-- A checked binary operation on scalars (see `ScalarBinop`) -/
     | scalarBinop {Γ : List (Ty N)} (op : ScalarBinop) (ty : ScalarTy)
         (a : Expr N F G σ Γ (.scalar ty)) (b : Expr N F G σ Γ (.scalar (op.rhsTy ty))) :
@@ -1117,6 +1177,11 @@ mutual
       Std.bind (e.denote env) (fun x => k.denote ((p.bindEnv x).append env))
     | _, _, .ite c t e, env =>
       @ite _ (c.denote env).prop (c.denote env).dec (t.denote env) (e.denote env)
+    | _, τ, .matchVal (ty := ty) a n _ t e, env =>
+      -- the matcher of `match a.val with | n => t | _ => e`, unfolded
+      @dite (τ.denote σ) ((a.denote env : UScalar ty).val = n) (instDecidableEqNat _ _)
+        (@Eq.ndrec_symm Nat n (fun _ => τ.denote σ) (t.denote env) (a.denote env : UScalar ty).val)
+        (fun _ => e.denote env)
     | _, _, .scalarBinop op ty a b, env => op.denote ty (a.denote env) (b.denote env)
     | _, _, .scalarBitop op ty a b, env => op.denote ty (a.denote env) (b.denote env)
     | _, _, .neg _ a, env => -. (a.denote env)

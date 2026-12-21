@@ -333,7 +333,9 @@ theorem.
 - **Language.** Scalars and their checked and wrapping operations, booleans, chars, tuples,
   ADTs (the "representable" ones: finitely many variants of the crate's types), `if`,
   `match`, `let`, loops (`ControlFlow`), calls and globals at closed instances, the slice
-  and array primitives (with the sub-slices `&s[i..j]` and `&s[..]`, and `copy_from_slice`),
+  and array primitives (with the sub-slices `&s[i..j]` and `&s[..]`, the mutable sub-slices
+  `&mut a[i..j]` of an array, and `copy_from_slice`), `div_ceil` and the conversions of the
+  scalars to and from bytes, the matches on the value of a `usize`,
   iterators over ranges and slices, the borrow idioms of Aeneas
   (backward functions of `index_mut` and friends, lowered to in-place updates, M.0).
   The `IndexMut` of a type wrapping an array (the primitive, wrapped) is inlined in its
@@ -341,18 +343,20 @@ theorem.
   The functions with trait clauses called at closed instances are instantiated by the
   printer (their bodies at the instances, with their theorems). A function whose term uses
   what the IR does not have can be given a replacement written by hand and proved equal
-  (`#deep_replace`, `Replace.lean`; the `IterMut` update loop unrolled). Not covered: closures (lambdas, applications of variables outside the idioms),
+  (`#deep_replace`, `Replace.lean`; the `IterMut` update loop unrolled; on dalek, the
+  conversions of `read_le_u64_into` and the precomputed tables as data). Not covered: closures (lambdas, applications of variables outside the idioms),
   recursion (loops only), traits at open instances.
 - **IR and C.** The deep test crate (`Aeneas/Deep/Tests`): 40/43 terms compile (the 3
   refusals are closures). curve25519-dalek (`build/dalek-trial/`, a clone of the main
   repository https://github.com/dalek-cryptography/curve25519-dalek, whose Lean project is
-  `curve25519-dalek/lean`, at `0040d7b0`; the configuration `64bit-tables`): 1,657/2,013
-  terms compile, 1,574/1,696 functions (23 of them models: 20 of `subtle`, 2 of
+  `curve25519-dalek/lean`, at `0040d7b0`; the configuration `64bit-tables`): 1,672/2,013
+  terms compile, 1,590/1,700 functions (23 of them models: 20 of `subtle`, 2 of
   `core::array::from_fn` at the closures of the field arithmetic, `zeroize` on `bool`; 13 the
   dispatchers on the target at that configuration; 64 the instances of the functions with
-  trait clauses, the `select` of the lookup tables and their `Default` at the points; 2
-  replacements, `square2` of both backends) print to clang-clean C (31,708 lines) under the proved ownership discipline, which refuses 27
-  instances (22 for aliased arguments, 5 for a use after a store).
+  trait clauses, the `select` of the lookup tables and their `Default` at the points; 10
+  replacements: `square2` of both backends, `read_le_u64_into` and its loop, the six tables of
+  the base point) print to clang-clean C (32,089 lines) under the proved ownership discipline,
+  which refuses 26 instances (22 for aliased arguments, 4 for a use after a store).
   The 28 which use a structure holding a vector print since phase M.5 (the memory semantics
   holds a structure with its fields). Vectors of vectors and slices of slices are rendered
   since phase M.5b, and the instances of the generic functions at a type which holds views
@@ -366,14 +370,15 @@ theorem.
   `#deep_report check`); `#deep_c` and `#deep_l` write the graph of their output
   (`closure := "file"`: every instance, the causes of its refusal, the instances its deep
   term refers to), and `#deep_closure` measures it from a set of roots, by cause or by
-  groups of causes. On dalek: 1,447 of the 1,710 instances of the C are closed (84%), 564
-  of 679 for the configuration `64bit-tables`, 223 of the 241 which 19 entry points of that
-  configuration reach; sixteen of these entry points are closed (X25519, the arithmetic of
-  the scalars, `decompress` and `compress` of the Edwards points, their addition and their
-  multiplication by a scalar, Ristretto's `decompress`, `compress`, `from_uniform_bytes` and
-  multiplication by a scalar); the multiplications by the base point and the verification of
-  Ed25519 wait for `to_le_bytes`, `div_ceil`, the mutable sub-slices and the constant tables
-  (`PLAN-compiler.md`, "Dalek coverage").
+  groups of causes. On dalek: 1,528 of the 1,710 instances of the C are closed (89%), 607
+  of 679 for the configuration `64bit-tables`, and all 241 which 19 entry points of that
+  configuration reach: the 19 entry points are closed in C (X25519, the arithmetic of the
+  scalars, `decompress` and `compress` of the Edwards points, their addition, their
+  multiplication by a scalar and by the base point, the verification of Ed25519
+  (`vartime_double_scalar_mul_basepoint`), Ristretto's `decompress`, `compress`,
+  `from_uniform_bytes` and multiplication by a scalar). In L, 576 of 679 and 226 of 241: the
+  multiplications by the base point and the verification wait for the mutable sub-slices,
+  `div_ceil` and `from_le_bytes` there (`PLAN-compiler.md`, "Dalek coverage").
 - **Crates translated for several targets** (`Target.lean`, `#deep_targets`). A function whose
   body differs between the configurations is a dispatcher on the opaque `target`
   (`let tgt ← get_target; if tgt = "64bit-tables" then f.«64bit-tables» x else …`), whose deep
@@ -422,12 +427,13 @@ theorem.
   returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
-  Dalek: 1,601/1,696 functions (the 1,609 instances of the crate at `64bit-tables`, the 13
+  Dalek: 1,608/1,700 functions (the instances of the crate at `64bit-tables`, the 13
   dispatchers among them, 23 models: `subtle`, `from_fn`, `zeroize` on `bool`, 64
-  instances of functions with trait clauses, and the 2 replacements of `square2`), including the field and scalar
+  instances of functions with trait clauses, and the 10 replacements: `square2`,
+  `read_le_u64_into`, the tables), including the field and scalar
   multiplications of the 64-bit backend, the constant-time selections and comparisons, the
-  Montgomery ladder and the lookup tables of the multiplications of points; of the others, 80 do not compile to
-  the IR, 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),
+  Montgomery ladder and the lookup tables of the multiplications of points; of the others, 77 do not compile to
+  the IR or use what the compiler to L refuses (the mutable sub-slices, `div_ceil`, the bytes), 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),
   6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
   The stores in place are done and proved (phases L.5c, L.5d G3 to G6):

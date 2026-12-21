@@ -77,6 +77,19 @@ int main(void) {
   arr_u32_2 cr = arr_copy_mid(ca);
   CHECK(cr.data[0] == 20 && cr.data[1] == 30, "arr_copy_mid: the elements 1..3 copied");
   CHECK(arr_full_get(ca) == 20, "arr_full_get = 20");
+  arr_u32_4 sa = { { 1, 2, 3, 4 } };
+  arr_u32_4 sr = arr_sub_set(sa, 9);
+  CHECK(sr.data[0] == 1 && sr.data[1] == 9 && sr.data[2] == 3 && sr.data[3] == 4 && sa.data[1] == 2,
+        "arr_sub_set: (&mut a[1..3])[0] = 9, the argument untouched");
+  /* `div_ceil`, the bytes of a scalar, the match on the value of a scalar */
+  CHECK(div_ceil_usize(256, 5) == 52 && div_ceil_usize(256, 8) == 32 && div_ceil_usize(0, 3) == 0,
+        "div_ceil_usize: 52, 32, 0");
+  arr_u8_4 lb = le_bytes_u32(UINT32_C(0x04030201));
+  CHECK(lb.data[0] == 1 && lb.data[1] == 2 && lb.data[2] == 3 && lb.data[3] == 4,
+        "le_bytes_u32 0x04030201 = [1, 2, 3, 4]");
+  arr_u8_8 fb = { { 1, 2, 3, 4, 5, 6, 7, 0x80 } };
+  CHECK(from_le_u64(fb) == UINT64_C(0x8007060504030201), "from_le_u64");
+  CHECK(match_val(8, 5) == 5 && match_val(9, 5) == 6 && match_val(10, 5) == 0, "match_val: 5, 6, 0");
   /* `array_into_iter` returns a view of its (local) array parameter: the ownership
      discipline refuses it (`escape`), so it is not in tests.c */
   /* the iterators over ranges */

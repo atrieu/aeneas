@@ -2299,6 +2299,12 @@ theorem expr_correct_aux : ∀ (n : Nat),
               | (exfalso; revert hl'; simp only [FunRef.sig, FunRef.def, Prim.def, subst, maxDepth, layoutF, layoutAt];
                  intro hl'; cases hl'; done)
               | skip
+            -- the primitives on bytes: not compiled to L
+            case toLeBytes | fromLeBytes =>
+              simp only [CompileL.call, prim, Bind.bind, Except.bind] at h
+              split at h
+              · cases h
+              simp [throw, throwThe, MonadExceptOf.throw] at h
             case arrayToSlice =>
               cases args with
               | nil => simp at hins

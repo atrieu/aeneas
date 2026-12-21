@@ -254,12 +254,13 @@ structure BorrowInfo where
   kind : MutIndex
   /-- The C variable holding the container at the borrow -/
   cont : String
-  /-- The C variable holding the index (an element borrow) -/
+  /-- The C variable holding the index (an element borrow), the C expression of the start of
+  the range (the elements of a range) -/
   idx : String := ""
   /-- The C type of the container -/
   contTy : String
-  /-- For the borrow of a whole array as a slice: the length, the C types of the elements
-  and of the slice -/
+  /-- For the borrow of a whole array as a slice, or of a range of it: the length, the C types
+  of the elements and of the slice -/
   len : String := ""
   elemTy : String := ""
   sliceTy : String := ""
@@ -616,6 +617,12 @@ mutual
         let xs ← fresh "s"
         emit s!"{b.sliceTy} {xs} = {x};"
         emit s!"if ({xs}.len == {b.len}) memmove({r}.data, {xs}.ptr, {b.len} * sizeof({b.elemTy}));"
+      | .arraySubslice =>
+        -- the backward function of `&mut a[i..j]` (`List.setSlice!`): the elements of the
+        -- slice written from the start of the range, as many as the array holds from there
+        let xs ← fresh "s"
+        emit s!"{b.sliceTy} {xs} = {x};"
+        emit s!"\{ size_t ae_k = {b.len} - {b.idx}; if ({xs}.len < ae_k) ae_k = {xs}.len; memmove({r}.data + {b.idx}, {xs}.ptr, ae_k * sizeof({b.elemTy})); }"
       | _ => emit s!"{r}.{if b.kind == .array then "data" else "ptr"}[{b.idx}] = {x};"
       pure r
     | .uscalarLit ty n _ => pure (uLit ty n)
@@ -766,6 +773,21 @@ mutual
       -- `Ordering`: `lt`, `eq`, `gt` are the variants 0, 1, 2
       let ty ← cType output
       pure s!"(({ty})\{ .tag = (({a} < {b}) ? 0 : (({a} == {b}) ? 1 : 2)) })"
+    | .toLeBytes ty, [x] => do
+      -- the bytes, the least significant first
+      let x ← atom (inputs.getD 0 .unit) x
+      let r ← fresh "r"
+      emit s!"{← cType output} {r};"
+      emit s!"for (size_t k = 0; k < {bytesOf ty}; k++) {r}.data[k] = (uint8_t)({x} >> (8 * k));"
+      pure r
+    | .fromLeBytes ty, [a] => do
+      -- the bytes, from the most significant
+      let a ← atom (inputs.getD 0 .unit) a
+      let T ← cType output
+      let r ← fresh "r"
+      emit s!"{T} {r} = 0;"
+      emit s!"for (size_t k = {bytesOf ty}; k-- > 0; ) {r} = ({T})(({r} << 8) | {a}.data[k]);"
+      pure r
     | _, _ => throw s!"the primitive {reprStr p} is not a pure expression"
 end
 
@@ -801,6 +823,12 @@ def fallPrim (d : Dest) (p : Prim) (inputs : List (Ty N)) (τ : Ty N) (as : List
     emit s!"if ({r}.f0 < {r}.f1) \{ {res} = (({outTy})\{ (({optTy})\{ .tag = 1, .u.v1 = \{ {r}.f0 } }), (({rangeTy})\{ {r}.f0 + 1, {r}.f1 }) }); }"
     emit s!"else \{ {res} = (({outTy})\{ (({optTy})\{ .tag = 0 }), {r} }); }"
     yield d res
+  | .divCeil ty, [a, b], [at_, bt] => do
+    -- `div_ceil`: the quotient, plus one if the remainder is not zero (the model fails on a
+    -- zero divisor)
+    let a ← atom at_ a
+    let b ← atom bt b
+    yield d s!"(({← cType (.scalar (.u ty) : Ty N)})(({a} / {b}) + (({a} % {b}) != 0)))"
   | .rangeRevUsize, [r], _ => do
     -- `Iterator::rev`: `Rev { iter: r }` (the model never fails)
     yield d s!"(({← cType τ})\{ {r} })"
@@ -1002,6 +1030,25 @@ mutual
         let x ← fresh "x"
         emit s!"{sliceTy} {x} = (({sliceTy})\{ {cv}.data, {n} });"
         let vs ← bindBorrowPat p x { kind := m, cont := a0, contTy, len := n, elemTy, sliceTy }
+        stmt (ctx.extend vs) d k
+      | .arraySubslice, [a, r], [at_, rt] => do
+        -- the elements of a range of an array (`borrowM`): a view of a new cell holding a copy
+        -- of the array, at the start of the range; the backward function holds the array and
+        -- the start, by value
+        let contTy ← cType at_
+        let a0 ← fresh "c"
+        emit s!"{contTy} {a0} = {a};"
+        let cv ← fresh "c"
+        emit s!"{contTy} {cv} = {a0};"
+        let rv ← atom rt r
+        let n ← lenOf at_ cv
+        let e ← elemOf at_
+        let elemTy ← cType e
+        let sliceTy ← cType (.slice e)
+        let x ← fresh "x"
+        emit s!"{sliceTy} {x} = (({sliceTy})\{ {cv}.data + {rv}.f0, {rv}.f1 - {rv}.f0 });"
+        let vs ← bindBorrowPat p x
+          { kind := m, cont := a0, idx := s!"{rv}.f0", contTy, len := n, elemTy, sliceTy }
         stmt (ctx.extend vs) d k
       | _, [c, i], [ct, _] => do
         let contTy ← cType ct

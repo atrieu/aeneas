@@ -237,6 +237,22 @@ let prim_table : (string * string) list =
     ("core.cmp.impls.OrdI16.cmp", "(.cmp .I16)");
     ("core.cmp.impls.OrdI32.cmp", "(.cmp .I32)");
     ("core.cmp.impls.OrdI64.cmp", "(.cmp .I64)");
+    ("core.num.U8.div_ceil", "(.divCeil .U8)");
+    ("core.num.U16.div_ceil", "(.divCeil .U16)");
+    ("core.num.U32.div_ceil", "(.divCeil .U32)");
+    ("core.num.U64.div_ceil", "(.divCeil .U64)");
+    ("core.num.U128.div_ceil", "(.divCeil .U128)");
+    ("core.num.Usize.div_ceil", "(.divCeil .Usize)");
+    ("core.num.U8.to_le_bytes", "(.toLeBytes .U8)");
+    ("core.num.U16.to_le_bytes", "(.toLeBytes .U16)");
+    ("core.num.U32.to_le_bytes", "(.toLeBytes .U32)");
+    ("core.num.U64.to_le_bytes", "(.toLeBytes .U64)");
+    ("core.num.U128.to_le_bytes", "(.toLeBytes .U128)");
+    ("core.num.U8.from_le_bytes", "(.fromLeBytes .U8)");
+    ("core.num.U16.from_le_bytes", "(.fromLeBytes .U16)");
+    ("core.num.U32.from_le_bytes", "(.fromLeBytes .U32)");
+    ("core.num.U64.from_le_bytes", "(.fromLeBytes .U64)");
+    ("core.num.U128.from_le_bytes", "(.fromLeBytes .U128)");
   ]
 
 (** A primitive modelled at fixed trait instances ([Vec::index] at a [usize]
@@ -412,6 +428,21 @@ let trait_ref_impl (span : Meta.span) (ctx : extraction_ctx) (tr : trait_ref) :
       try Some (ctx_get_trait_impl span id ctx, generics)
       with Errors.CFailure _ -> None)
   | _ -> None
+
+(** [IndexMut::index_mut] on an array at a [Range<usize>]
+    ([core.array.Array.index_mut] at [IndexMutSlice SliceIndexRangeUsizeSlice]):
+    the mutable sub-slice *)
+let is_range_index_mut (span : Meta.span) (ctx : extraction_ctx)
+    (fid : FunDeclId.id) (generics : generic_args) : bool =
+  match generics.trait_refs with
+  | [ tr ] when is_builtin_fun ctx fid "core.array.Array.index_mut" -> (
+      match trait_ref_impl span ctx tr with
+      | Some ("core.ops.index.IndexMutSlice", { trait_refs = [ tr' ]; _ }) -> (
+          match trait_ref_impl span ctx tr' with
+          | Some ("core.slice.index.SliceIndexRangeUsizeSlice", _) -> true
+          | _ -> false)
+      | _ -> false)
+  | _ -> false
 
 (** [Range<T>::next] at the [Step] instance of an unsigned type [T]
     ([core.iter.range.IteratorRange.next core.iter.range.StepU32]): the
@@ -1939,6 +1970,27 @@ let plan_deep_match (span : Meta.span) (fresh : unit -> fvar_id) (scrut : texpr)
         Some (info, List.map Option.get (Array.to_list brs))
       else None
 
+(** Plan a match on the value of an unsigned scalar
+    ([match x.val with | n => .. | _ => ..], what the translation makes of a
+    match on a [usize], {!PureMicroPassesGeneral.update_match_over_isize_usize}):
+    the scalar, its type, the literal branches in order, and the default branch
+*)
+let plan_deep_match_val (scrut : texpr) (branches : match_branch list) :
+    (texpr * integer_type * (Z.t * texpr) list * texpr) option =
+  match destruct_apps scrut with
+  | { e = Qualif { id = ScalarValProj ty; _ }; _ }, [ x ]
+    when not (Scalars.integer_type_is_signed ty) ->
+      let rec go acc (brs : match_branch list) =
+        match brs with
+        | [ { pat = { pat = PIgnored; _ }; branch } ] ->
+            if acc = [] then None else Some (x, ty, List.rev acc, branch)
+        | { pat = { pat = PConstant (VPureNat n); _ }; branch } :: rest ->
+            go ((n, branch) :: acc) rest
+        | _ -> None
+      in
+      go [] branches
+  | _ -> None
+
 (** Plan a struct pattern (a single-variant ADT pattern binding the fields of a
     structure): returns the closed-world information and the variables bound by
     the fields. *)
@@ -2177,10 +2229,38 @@ let rec extract_deep_texpr (span : Meta.span) (ctx : extraction_ctx)
       | Some (info, brs) ->
           extract_deep_match span ctx tenv fresh env fmt ?expected scrut None
             info brs
-      | None ->
-          extract_deep_escape span ctx tenv env fmt
-            (Option.value expected ~default:e.ty)
-            e)
+      | None -> (
+          match plan_deep_match_val scrut branches with
+          | Some (x, _, lits, default) ->
+              (* A match on the value of a scalar: a [matchVal] node per
+                 literal, the next one in the default branch of the previous
+                 (the matcher of Lean nests its tests in the same way) *)
+              let rec print lits =
+                match lits with
+                | [] ->
+                    extract_deep_texpr span ctx tenv fresh env fmt ?expected
+                      default
+                | (n, br) :: rest ->
+                    F.pp_open_hvbox fmt 0;
+                    F.pp_open_hovbox fmt ctx.indent_incr;
+                    F.pp_print_string fmt "(.matchVal";
+                    F.pp_print_space fmt ();
+                    extract_deep_texpr span ctx tenv fresh env fmt x;
+                    F.pp_print_space fmt ();
+                    F.pp_print_string fmt (Z.to_string n ^ " (by decide)");
+                    F.pp_close_box fmt ();
+                    F.pp_print_space fmt ();
+                    extract_deep_texpr span ctx tenv fresh env fmt ?expected br;
+                    F.pp_print_space fmt ();
+                    print rest;
+                    F.pp_print_string fmt ")";
+                    F.pp_close_box fmt ()
+              in
+              print lits
+          | None ->
+              extract_deep_escape span ctx tenv env fmt
+                (Option.value expected ~default:e.ty)
+                e))
   | App _ | Qualif _ -> extract_deep_app span ctx tenv fresh env fmt ?expected e
   | StructUpdate { struct_id = TBuiltin TArray; init = None; updates }
     when match e.ty with
@@ -2772,6 +2852,16 @@ and extract_deep_app (span : Meta.span) (ctx : extraction_ctx)
               F.pp_close_box fmt ()
           | _ -> eta_leaf q)
       | _ -> eta_leaf q)
+  | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); generics },
+      [ ({ ty = TAdt (TBuiltin TArray, { types = [ t ]; const_generics = [ n ]; _ }); _ } as a); r ] )
+    when is_range_index_mut span ctx fid generics ->
+      (* [&mut a[r]] on an array at a [Range<usize>]: the primitive of the mutable sub-slice,
+         whose bind the compiler turns into a borrow *)
+      let slice = mk_array_or_slice_ty Slice t [] in
+      extract_deep_call span ctx tenv fresh env fmt "(.prim .arrayIndexRangeMut)" [ t ] [ n ]
+        [ a.ty; r.ty ]
+        (mk_result_ty (mk_simpl_tuple_ty [ slice; mk_arrow slice a.ty ]))
+        [ a; r ]
   | ( Qualif { id = FunOrOp (Fun (FromLlbc (FunId fid, None))); generics },
       [ r ] )
     when Option.is_some (range_next_ty span ctx fid generics) ->

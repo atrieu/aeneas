@@ -82,6 +82,7 @@ mutual
     | .bne (inst := _) a b => blockersE false bs a ++ blockersE false bs b
     | .decide c => blockersC bs c
     | .ite c t e => blockersC bs c ++ blockersE stmt bs t ++ blockersE stmt bs e
+    | .matchVal a _ _ t e => blockersE false bs a ++ blockersE stmt bs t ++ blockersE stmt bs e
     | .tuple es => blockersEs bs es
     | .array _ _ _ es => blockersEs bs es
     | @Expr.ctor _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ args => blockersEs bs args
@@ -182,6 +183,7 @@ mutual
     | .let_ e _ k => refsE e ++ refsE k
     | .bind e _ k => refsE e ++ refsE k
     | .ite c t e => refsC c ++ refsE t ++ refsE e
+    | .matchVal a _ _ t e => refsE a ++ refsE t ++ refsE e
     | .scalarBinop _ _ a b => refsE a ++ refsE b
     | .scalarBitop _ _ a b => refsE a ++ refsE b
     | .neg _ a => refsE a

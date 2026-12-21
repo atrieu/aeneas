@@ -219,13 +219,13 @@ mutual
       let l1 ← fb l0
       let l2 ← fb (max l0 l1)
       if l2 ≤ max l0 l1 then pure (max l0 l1) else none
-    -- the element and its setter: a view of the container; `as_mut_slice`: a view of a copy
-    -- of the array, a local of the current block
+    -- the element and its setter: a view of the container; `as_mut_slice`, `&mut a[i..j]`: a
+    -- view of a copy of the array, a local of the current block
     | _, _, ctx, d, .borrow m _ _ _ _ _ args p k => do
       let ls ← lifeExprs oracle ctx d args
       let l := match m with
         | .slice | .vec => ls.headD 0
-        | .arraySlice => d + 1
+        | .arraySlice | .arraySubslice => d + 1
         | .array => 0
       lifeStmt (bindPatL p l d ++ ctx) d k
 

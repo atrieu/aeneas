@@ -239,6 +239,13 @@ def borrowShape (m : MutIndex) (targs : List (Ty N)) (cargs : List CArg) (inputs
       (match α, inputs with
         | .tuple [s, .arrow s' a], [a'] => isSliceOf τ s && isSliceOf τ s' && Ty.beq a a'
         | _, _ => false)
+  | .arraySubslice, [τ] =>
+    (match cargs, inputs with
+      | [k], [.array τ' k', r] => Ty.beq τ' τ && k' == k && isRangeUsize r
+      | _, _ => false) &&
+      (match α, inputs with
+        | .tuple [s, .arrow s' a], [a', _] => isSliceOf τ s && isSliceOf τ s' && Ty.beq a a'
+        | _, _ => false)
   | _, _ => false
 
 /-- The type of a closure which may be the setter of a slice or of a vector: it takes the
@@ -521,7 +528,7 @@ def ownBorrow {N : Type} [TypeNames N] [TVars N] [DecidableEq N] (m : MutIndex) 
   | .slice | .vec =>
     if borrowShape m targs cargs inputs α then pure (rss.headD [], n) else throw (.shape "borrow")
   -- the arrays of elements which hold views are not rendered on memory values
-  | .arraySlice =>
+  | .arraySlice | .arraySubslice =>
     if deepTy (targs.headD .unit) then throw (.nested "borrow")
     else if borrowShape m targs cargs inputs α then pure ([n], n + 1) else throw (.shape "borrow")
   | .array => if deepTy (targs.headD .unit) then throw (.nested "borrow") else pure ([], n)

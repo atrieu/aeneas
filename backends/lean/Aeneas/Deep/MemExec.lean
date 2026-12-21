@@ -244,7 +244,7 @@ def primM (σ : TyEnv) (p : Prim) (targs inputs : List (Ty N)) (ent : Option MVa
 
 /-- The borrows on views: the element of a slice or of a vector with its setter, an array as a
 slice (a view of a fresh cell holding a copy of the array, and the function writing a slice
-back). `none` when the borrow is the one of the model (an element of an array, a container
+back), the elements of a range of an array (likewise, the view at the start of the range). `none` when the borrow is the one of the model (an element of an array, a container
 held by value). -/
 def borrowM (σ : TyEnv) (m : MutIndex) (inputs : List (Ty N)) (ms : List MVal) (h : Heap) :
     Option (Option (MVal × Heap)) :=
@@ -259,6 +259,16 @@ def borrowM (σ : TyEnv) (m : MutIndex) (inputs : List (Ty N)) (ms : List MVal) 
     some ((ofM σ h (.array τ n) ma).map fun a =>
       (.pair (.view h.length 0 a.val.length) (.val (Array.from_slice a)),
         h.alloc ⟨τ.denote σ, a.val⟩))
+  -- the elements of a range of an array: a view of a new cell holding a copy of the array, at
+  -- the start of the range; the backward function of the model, by value
+  | .arraySubslice, [.array τ n, _], [ma, mr] =>
+    some ((ofM σ h (.array τ n) ma).bind fun a =>
+      (ofM σ h (.adt (.builtin .range) [.scalar (.u .Usize)] [] : Ty N) mr).bind
+        fun (r : core.ops.range.Range Usize) =>
+        (Option.ofResult (core.array.Array.index_mut
+          (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeUsizeSlice (τ.denote σ))) a r)).map
+          fun p => (.pair (.view h.length r.start.val (r.end.val - r.start.val)) (.val p.2),
+            h.alloc ⟨τ.denote σ, a.val⟩))
   -- an element of a slice or of a vector of memory values (phase M.5b): its memory value, and
   -- its setter
   | .slice, [ct, _], [.deep (.view ℓ off len) inner, mi] =>

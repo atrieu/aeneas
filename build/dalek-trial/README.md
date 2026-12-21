@@ -28,8 +28,18 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
 - `ReplacementsDalek.lean`: the replacements of `square2` of the two backends, whose generated
   terms double the limbs through an `IterMut`: the doubling written out with the primitives of
   arrays, proved equal to the function (the loop unrolled, `Aeneas/Deep/Replace.lean`), recorded
-  by `#deep_replace`. `pipeline.sh` copies it to `Curve25519Dalek/Replacements.lean` in the
-  clone; `VariantsDalek.lean` imports it.
+  by `#deep_replace`; and those of `read_le_u64_into` and of its loop: the conversion of each
+  chunk of eight bytes (`TryFrom<&[u8]> for [u8; 8]`, `Result::expect`) as the array of its
+  bytes read one by one, the panic without the formatting of its message.
+  `pipeline.sh` copies it to `Curve25519Dalek/Replacements.lean` in the clone;
+  `VariantsDalek.lean` imports it.
+- `GenTables.py`, `TablesDalek.lean`: the replacements of the six precomputed tables of the
+  base point (the tables of the two backends), whose generated terms are a leaf or the escape
+  hatch: the value of each table as data (arrays, points, literals), with its theorem (the
+  calls of `from_limbs` on the list of the limbs, `fromLimbsSeq`, then the kernel). The script
+  writes the file from the translation (`Funs.lean`, `Deep.lean`) at each run of
+  `pipeline.sh`, which copies it to `Curve25519Dalek/Tables.lean`; `VariantsDalek.lean`
+  imports it. The module takes 87 s and 11 GB.
 - `VariantsDalek.lean`: the variants of the deep terms which do not compile as they are, with
   their denotation theorems; the generators take them in place of the terms. The dispatchers on
   the target (the 15 functions of the public API whose body differs between the four
@@ -95,3 +105,6 @@ which end a stage).
 | S4i (2026-12-18, the instances of the functions with trait clauses: the lookup tables) | 1,097 / 1,710 | 476 / 679 | 207 / 243 | 1,116 / 1,710 | 482 / 679 | 207 / 243 | 1,638 / 2,013 |
 | S9 (2026-12-18, `square2` replaced: the multiplications by a scalar closed) | 1,266 / 1,710 | 518 / 679 | 220 / 241 | 1,285 / 1,710 | 524 / 679 | 220 / 241 | 1,640 / 2,013 |
 | S3b (2026-12-18, `Range<u32>::next`, `i16::cmp`, `usize::min`) | 1,447 / 1,710 | 564 / 679 | 223 / 241 | 1,471 / 1,710 | 571 / 679 | 223 / 241 | 1,657 / 2,013 |
+| S67 (2026-12-18, the mutable sub-slices: `non_adjacent_form` in C) | 1,447 / 1,710 | 564 / 679 | 223 / 241 | 1,471 / 1,710 | 571 / 679 | 223 / 241 | 1,658 / 2,013 |
+| S3c (2026-12-18, `div_ceil`, `to_le_bytes`/`from_le_bytes`, the match on a `usize`) | 1,452 / 1,710 | 569 / 679 | 223 / 241 | 1,471 / 1,710 | 571 / 679 | 223 / 241 | 1,664 / 2,013 |
+| S8 (2026-12-18, `read_le_u64_into` replaced, the tables as data: the 19 entry points closed in C) | 1,528 / 1,710 | 607 / 679 | 241 / 241 | 1,481 / 1,710 | 576 / 679 | 226 / 241 | 1,672 / 2,013 |

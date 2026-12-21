@@ -1,9 +1,9 @@
 #!/bin/bash
 # The dalek pipeline on the main repository (./curve25519-dalek): build its deep terms (with the
 # models of `subtle`, SubtleModels.lean, the other models, Models.lean, the replacements,
-# ReplacementsDalek.lean, and the variants of the deep terms, VariantsDalek.lean), the
-# coverage report, the C (compiled by cc) and the L program at the configuration 64bit-tables,
-# the closure of the two outputs.
+# ReplacementsDalek.lean, the tables as data, TablesDalek.lean by GenTables.py, and the variants
+# of the deep terms, VariantsDalek.lean), the coverage report, the C (compiled by cc) and the L
+# program at the configuration 64bit-tables, the closure of the two outputs.
 # Usage: pipeline.sh TAG [--translate]
 # (logs in *-TAG.log; --translate regenerates the Lean first with translate.sh).
 tag=${1:?usage: pipeline.sh TAG [--translate]}
@@ -22,9 +22,14 @@ cp "$trial/Models.lean" Curve25519Dalek/Models.lean
 # the variants of the deep terms (the dispatchers at each configuration, `#deep_targets`; the
 # borrow functions inlined in their callers, `#deep_inline`); the generators import this
 # module, which imports the models
-# the replacements of the terms which use what the IR does not have (`square2`: an `IterMut`),
-# proved equal; the variants import them
+# the replacements of the terms which use what the IR does not have (`square2`: an `IterMut`;
+# `read_le_u64_into`: `TryFrom` of a slice, `expect`, the message of a panic), proved equal; the
+# variants import them
 cp "$trial/ReplacementsDalek.lean" Curve25519Dalek/Replacements.lean
+# the precomputed tables of the base point as data (generated from the translation by
+# GenTables.py, their theorems checked by the kernel); the variants import them
+python3 "$trial/GenTables.py" Curve25519Dalek/Funs.lean Curve25519Dalek/Deep.lean "$trial/TablesDalek.lean"
+cp "$trial/TablesDalek.lean" Curve25519Dalek/Tables.lean
 cp "$trial/VariantsDalek.lean" Curve25519Dalek/Variants.lean
 lake build Curve25519Dalek.Variants > "$trial/build-$tag.log" 2>&1; echo "BUILD EXIT: $?"
 tail -2 "$trial/build-$tag.log"

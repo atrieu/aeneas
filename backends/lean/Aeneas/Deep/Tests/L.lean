@@ -63,7 +63,8 @@ def fns : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "wrap_u8" wrap_u8.deep,
   compileTo "wrap_i8" wrap_i8.deep,
   compileTo "wrap_u128" wrap_u128.deep,
-  compileTo "opt_or" opt_or.deep]
+  compileTo "opt_or" opt_or.deep,
+  compileTo "match_val" match_val.deep]
 
 -- every function of the fragment compiles
 #guard fns.all (·.isSome)
@@ -103,6 +104,10 @@ def runL (f : String) (args : List _root_.L.Word) : Option (List _root_.L.Word) 
 -- an option is a tag and a word
 #guard runL "opt_or" [0, 0, 5] == some [5]
 #guard runL "opt_or" [1, 1, 5] == some [1]
+-- the match on the value of a scalar: the comparisons with the literals in order
+#guard runL "match_val" [8, 5] == some [5]
+#guard runL "match_val" [9, 5] == some [6]
+#guard runL "match_val" [10, 5] == some [0]
 
 /-! ## The arena
 
@@ -132,6 +137,13 @@ def fnsA : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "arr_full_get" arr_full_get.deep]
 
 #guard fnsA.all (·.isSome)
+
+-- the mutable sub-slice of an array is not compiled to L
+#guard (compileTo "arr_sub_set" arr_sub_set.deep).isNone
+-- nor are `div_ceil` (a division is a call of a routine) and the conversions to and from bytes
+#guard (compileTo "div_ceil_usize" div_ceil_usize.deep).isNone
+#guard (compileTo "le_bytes_u32" le_bytes_u32.deep).isNone
+#guard (compileTo "from_le_u64" from_le_u64.deep).isNone
 
 def progA : _root_.L.Prog := fnsA.filterMap id ++ [("__alloc", allocFn)]
 

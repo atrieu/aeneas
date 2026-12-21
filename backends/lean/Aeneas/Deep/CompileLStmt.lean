@@ -4575,6 +4575,10 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
     refine Eq.mpr (RepTuple_one (W₀.instW R C) s₁.mem _ _ _ _) ?_
     refine Eq.mpr (Rep_setter_vec (W₀.instW R C) s₁.mem _ _ _ _ _) ?_
     exact ⟨x₁, y₂, [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val x₁).length], HEq.rfl, hi, hr₁c.1, rfl⟩
+  case arraySubslice =>
+    -- the elements of a range of an array: not compiled to L (refused)
+    split at h
+    all_goals first | contradiction | (simp [throw, throwThe, MonadExceptOf.throw, Except.bind] at h; done)
   case arraySlice =>
     split at h
     all_goals first | contradiction | (simp [throw, throwThe, MonadExceptOf.throw, Except.bind] at h; done) | skip

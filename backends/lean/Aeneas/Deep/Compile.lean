@@ -66,6 +66,10 @@ mutual
       pure (.bne (inst := inst) (← compileExpr a) (← compileExpr b))
     | .decide c => do pure (.decide (← compileCond c))
     | .ite c t e => do pure (.ite (← compileCond c) (← compileExpr t) (← compileExpr e))
+    | .matchVal (ty := ty) a n h t e => do
+      -- the test of the value against the literal, as a comparison of the scalars
+      pure (.ite (.eq (α := .scalar (.u ty)) (inst := (inferInstance : DecidableEq (UScalar ty)))
+        (← compileExpr a) (.uscalarLit ty n h)) (← compileExpr t) (← compileExpr e))
     | .tuple es => do pure (.tuple (← compileExprs es))
     | .array τ n h es => do pure (.array τ n h (← compileExprs es))
     | @Expr.ctor _ _ _ _ _ _ _ _ T v elim inst targs cargs fields h args => do
@@ -139,6 +143,8 @@ mutual
         pure (.borrow .vec targs cargs inputs h₁ h₂ (← compileExprs args) p (← compileStmt k))
       | .call (.prim .arrayToSliceMut) targs cargs inputs _ h₁ h₂ args, _ => do
         pure (.borrow .arraySlice targs cargs inputs h₁ h₂ (← compileExprs args) p (← compileStmt k))
+      | .call (.prim .arrayIndexRangeMut) targs cargs inputs _ h₁ h₂ args, _ => do
+        pure (.borrow .arraySubslice targs cargs inputs h₁ h₂ (← compileExprs args) p (← compileStmt k))
       | _, .ok e' => do pure (.bindStmt e' p (← compileStmt k))
       | _, .error u => throw u
     | .let_ (α := α) e p k => do
@@ -150,6 +156,9 @@ mutual
         if h : α.isResult then throw .effectInExpr
         else do pure (.letStmt (hα := by simpa using h) (← compileStmt e) p k')
     | .ite c t e => do pure (.ite (← compileCond c) (← compileStmt t) (← compileStmt e))
+    | .matchVal (ty := ty) a n h t e => do
+      pure (.ite (.eq (α := .scalar (.u ty)) (inst := (inferInstance : DecidableEq (UScalar ty)))
+        (← compileExpr a) (.uscalarLit ty n h)) (← compileStmt t) (← compileStmt e))
     | @Expr.match_ _ _ _ _ _ _ _ _ _ T inst targs cargs shape h s brs => do
       pure (@Stmt.switch _ _ _ _ _ _ _ _ _ T inst targs cargs shape h (← compileExpr s)
         (← compileBranches brs))
