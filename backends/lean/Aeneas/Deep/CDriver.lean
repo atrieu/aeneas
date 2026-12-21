@@ -155,7 +155,7 @@ meta def enumTable (T α : Lean.Expr) (entry : Lean.Expr → MetaM Lean.Expr) : 
 
 /-- The computable stand-ins for the function and global tables of a crate whose instances
 are noncomputable: the signatures (types) of the instance `inst`, read off by reduction,
-with no implementations (`CPrint.sigFunSigs`/`sigGlobalNames`); `none` if the names are
+with no implementations (`CPrint.sigFunSigs`/`sigGlobalSigs`); `none` if the names are
 not an enumeration or a signature does not reduce to a structure -/
 meta def sigFunNamesOf (F N instN inst : Lean.Expr) : MetaM (Option Lean.Expr) := do
   let sigTy := mkApp (Lean.mkConst ``Aeneas.Deep.Sig) N
@@ -176,7 +176,7 @@ meta def sigGlobalNamesOf (G N instN inst : Lean.Expr) : MetaM (Option Lean.Expr
     instantiateMVars e
   try
     let some table ← enumTable G tyTy entry | return none
-    return some (← mkAppOptM ``CPrint.sigGlobalNames #[G, N, instN, table])
+    return some (← mkAppOptM ``CPrint.sigGlobalSigs #[G, N, instN, table])
   catch _ => return none
 
 meta def packageDeepTerms (terms : Array (Name × String)) : TermElabM Packaged := do
@@ -204,12 +204,12 @@ meta def packageDeepTerms (terms : Array (Name × String)) : TermElabM Packaged 
       | none => mkAppOptM ``CPrint.dummyFunSigs #[F, N, instN]
     | none => mkAppOptM ``CPrint.dummyFunSigs #[F, N, instN]
   let dG ← match ← realInst ``Aeneas.Deep.GlobalNames G N with
-    | some (i, true) => pure i
+    | some (i, true) => mkAppOptM ``Aeneas.Deep.GlobalNames.toGlobalSigs #[G, N, instN, i]
     | some (i, false) => do
       match ← sigGlobalNamesOf G N instN i with
       | some d => pure d
-      | none => mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
-    | none => mkAppOptM ``CPrint.dummyGlobalNames #[G, N, instN]
+      | none => mkAppOptM ``CPrint.dummyGlobalSigs #[G, N, instN]
+    | none => mkAppOptM ``CPrint.dummyGlobalSigs #[G, N, instN]
   let anyTy := mkAppN (Lean.mkConst ``CPrint.AnyDeep) #[N, F, G, instN, dF, dG]
   let mut elems := #[]
   let mut skipped := #[]

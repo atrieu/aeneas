@@ -3490,12 +3490,13 @@ theorem borrow_caseO {n : Nat} (ihsO : StmtPO (F := F) (G := G) W₀ R C prog su
       have hl2 := hlen2 rfl
       rw [List.length_map, hsz2] at hlenw
       have hdrop : ls.length - as.vals.length = le₁.size := by omega
-      rw [hdrop] at hws₂
+      have hws₂' := hws₂ rfl
+      rw [hdrop] at hws₂'
       obtain ⟨rest, hrest⟩ : ∃ rest, as.vals = .var la :: rest := by
         cases hv : as.vals with
         | nil => rw [hv] at hhd; cases hhd
         | cons e rest => rw [hv] at hhd; cases hhd; exact ⟨rest, rfl⟩
-      rw [← hla₀, ← Nat.add_zero le₁.size, ← getD_drop', ← List.map_drop, hws₂, hrest]
+      rw [← hla₀, ← Nat.add_zero le₁.size, ← getD_drop', ← List.map_drop, hws₂', hrest]
       rfl
     · exact Nat.lt_of_lt_of_le ((hown.2.1 _ hq').2 a ha) hfr₂.1.le_top
   have hrunK := hK' fr s₀ s₂ _ hlive hc hown (hfr₂.1.mono fun y hy => hy.elim) hloc₂
@@ -5927,7 +5928,7 @@ theorem stmt_correct_aux (hdiv : DivOK prog) : ∀ (n : Nat),
             all_goals
               simp only [Stmt.std] at hstd
               simp only [Stmt.callees] at hcal
-              exact prim_case W₀ R C prog hW hal hplat hres hresC hctxb hd _ (by simp) targs cargs inputs τ' h₁ h₂
+              exact prim_case W₀ R C prog hW hal hplat hdiv hres hresC hctxb hd _ (by simp) targs cargs inputs τ' h₁ h₂
                 args hlv hstd hcal hdp ss st' h hl
       | fail τ' err =>
         simp only [stmt, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h

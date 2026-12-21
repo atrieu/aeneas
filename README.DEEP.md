@@ -279,18 +279,22 @@ theorem crate_correct (hdiv : DivOK prog) (summ : Summs)
 
 ```lean
 -- `#deep_l_theorem crate` (`LDriver.lean`) defines, in the namespace of the crate:
---   lDefs   its closed definitions which compile to L and are not recursive, callees first
+--   lDefs   its closed definitions which compile to L, are not recursive and pass the check,
+--           callees first (`SDef`: the term of a function or a global, with what it is)
 --   lSumm   their summaries
 --   lProg   their program: the function `compile` then `compileFn` give for each, and the
 --           division and allocation routines (the program `#deep_l` prints)
--- and proves `crate_correct_rec` on them (the names of the compiler are shortened here):
+-- and proves `crate_correct_rec` on them, through `crate_correct_checked` (`CompileLCheck.lean`;
+-- the names of the compiler are shortened here):
 theorem l_correct
-    -- no hypothesis but the platform: `hcal` is proved by a tactic from the `deep_eq` theorems,
-    -- the routines are those of `lProg`, and the hypotheses which are computations (each
-    -- definition compiles, the names are distinct) are evaluated by `native_decide`
+    -- no hypothesis but the platform (and those of the denotation theorems, `lHyps`, if any):
+    -- one check of all the definitions (their IR, their call sites, their compilation to L,
+    -- their names) is evaluated by `native_decide`; each definition has its model from its
+    -- denotation theorem (`lDef.«name»_ok`)
     (hplat : System.Platform.numBits = 64) :
     ∀ i (hi : i < lDefs.length),
-      CalleeOKV WEnv.closed lDefs[i].R lDefs[i].C lProg lDefs[i].name (lSumm lDefs[i].name) lDefs[i].model
+      CalleeOKV WEnv.closed lDefs[i].R lDefs[i].C lProg lDefs[i].name (lSumm lDefs[i].name)
+        (fun xs => lDefs[i].e.denote xs)
 
 -- Unfolding the contract on one function leaves no hypothesis on the compilers: they are in
 -- the definition of `lProg` (`tests/lean/Modinv/EndToEnd.lean`; `inv_mod` is the translated
@@ -376,18 +380,16 @@ theorem.
   scalars, `decompress` and `compress` of the Edwards points, their addition, their
   multiplication by a scalar and by the base point, the verification of Ed25519
   (`vartime_double_scalar_mul_basepoint`), Ristretto's `decompress`, `compress`,
-  `from_uniform_bytes` and multiplication by a scalar). In L, 576 of 679 and 226 of 241: the
-  multiplications by the base point and the verification wait for the mutable sub-slices,
-  `div_ceil` and `from_le_bytes` there (`PLAN-compiler.md`, "Dalek coverage").
+  `from_uniform_bytes` and multiplication by a scalar). In L, 1,551 of 1,710, 613 of 679 and
+  all 241: the 19 entry points are closed in L too (`PLAN-compiler.md`, "Dalek coverage").
 - **Crates translated for several targets** (`Target.lean`, `#deep_targets`). A function whose
   body differs between the configurations is a dispatcher on the opaque `target`
   (`let tgt ← get_target; if tgt = "64bit-tables" then f.«64bit-tables» x else …`), whose deep
   term does not compile. `#deep_targets crate [configurations]` gives each dispatcher, at each
   configuration `t`, the deep term of the call of its branch (`f.deep_target.«t»`) with its
   denotation theorem under `target = t` (`f.deep_target_eq.«t»`, by `simp` and the kernel), and
-  the drivers take the configuration (`target := "t"`). The crate theorem at a configuration is
-  not stated: a crate with a dispatcher has a noncomputable table of functions, which the
-  evaluated checks of `#deep_l_theorem` can not run on.
+  the drivers take the configuration (`target := "t"`). The crate theorem is stated at a
+  configuration (`#deep_l_theorem … target := "t"`), under the hypothesis `target = t`.
 - **External code, from its Lean models** (`Model.lean`). An external type whose Lean model
   is a definition of a scalar type has the descriptor of that type (`subtle::Choice` is a
   `u8`); one whose Lean model is a structure or an enumeration with fields of parameter,
@@ -418,22 +420,26 @@ theorem.
   `build/examples/modinv.l`). **The crate theorem, instantiated** (phase L.6):
   `#deep_l_theorem crate` (`LDriver.lean`) states and proves, for the closed definitions of a
   crate compiled to L and not recursive, callees first, that they are correct in their program
-  (`l_correct`, no hypothesis but the platform; `l_correct_of` for any program holding the
-  compiled functions), by the tactics `l_defs_ok` and `l_crate_callees` (`CompileLAuto.lean`)
-  and the denotation theorems; that each definition compiles and that the names are distinct
-  are evaluated by the compiled code (`native_decide`). `Modinv/EndToEnd.lean` does it for the
+  (`l_correct`), from one Boolean check of all the definitions (their IR, their call sites, their
+  compilation to L, their names: `checkAll`, evaluated by the compiled code on computable copies
+  of the tables of the crate, proved equal to them) and one theorem per definition (its model,
+  from its denotation theorem: `crate_correct_checked`, `CompileLCheck.lean`); the hypotheses
+  are those of the denotation theorems (the configuration, the assumptions of models). Dalek:
+  1,551 definitions at `64bit-tables` (all those the measure finds closed in L, the 19 entry
+  points among them), under `target = "64bit-tables"` and `subtle.Models`, in about 5 minutes
+  (`build/dalek-trial/TheoremDalek.lean`). `Modinv/EndToEnd.lean` does it for the
   24 definitions of modinv (`inv_mod_l`: the L function `inv_mod` returns the word of the
   result; `mul_limbs_l`: the L function `mul_limbs`, on the offsets of two blocks of limbs,
   returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to
   x86-64 with con-agua's `e2e-l asm`, the executables (`harness.c`) running on an x86-64 Linux
   runner.
-  Dalek: 1,608/1,700 functions (the instances of the crate at `64bit-tables`, the 13
+  Dalek: 1,615/1,700 functions (the instances of the crate at `64bit-tables`, the 13
   dispatchers among them, 23 models: `subtle`, `from_fn`, `zeroize` on `bool`, 64
   instances of functions with trait clauses, and the 10 replacements: `square2`,
   `read_le_u64_into`, the tables), including the field and scalar
   multiplications of the 64-bit backend, the constant-time selections and comparisons, the
-  Montgomery ladder and the lookup tables of the multiplications of points; of the others, 77 do not compile to
-  the IR or use what the compiler to L refuses (the mutable sub-slices, `div_ceil`, the bytes), 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),
+  Montgomery ladder and the lookup tables of the multiplications of points; of the others, 69 do not compile to
+  the IR, 1 converts a `u128` to bytes, 9 use types with no layout (`RangeInclusive`, `core::result::Result`, `IterMut`),
   6 take closures. (Dalek's crate tables are noncomputable: the
   driver reads their signatures off by reduction.)
   The stores in place are done and proved (phases L.5c, L.5d G3 to G6):

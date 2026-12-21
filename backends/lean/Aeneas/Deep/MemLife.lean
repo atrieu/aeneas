@@ -80,7 +80,7 @@ def paramsL (Γ : List (Ty N)) : List LInfo := Γ.map fun τ => bindVarL τ 0 0
 end
 
 section
-variable {N F G : Type} [TypeNames N] [TVars N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [TVars N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
   (oracle : F → List Bool → Summary)
 
 /-- The level of the value of a call, from the levels `ls` of its arguments, at depth `d` -/

@@ -157,8 +157,10 @@ at the instances the printer recognises. `Vec::index` at a `usize` and the itera
 unsigned types of a word (`rangeNext ty`, at the `Step` instance of `T`) and `Ord::cmp` at the
 signed ones (`cmp ty`); the compilers refuse them at 128 bits. So are `div_ceil` (`divCeil ty`,
 which fails on a zero divisor) and the conversions of an unsigned scalar to and from its bytes
-(`toLeBytes ty`, `fromLeBytes ty`, pure: an array of `u8` of the width of the type); the compiler
-to L refuses these three (a division is a call of a routine there). `x.min(y)` on a scalar type is its
+(`toLeBytes ty`, `fromLeBytes ty`, pure: an array of `u8` of the width of the type). In L,
+`div_ceil` is a call of the division routine and a correction (`q + (a ≠ q·b)`); the bytes are a
+fresh block of the masked shifts of the word, and the word of a block of bytes is computed by
+shifts and additions. `x.min(y)` on a scalar type is its
 Lean model written out, `if y < x then y else x`. Indexing by a range is too: `&s[i..j]` (`Index` at
 `SliceIndex<Range<usize>, [T]>`) is the primitive `sliceIndexRange`, a sub-slice; on an
 array it applies to the array viewed as a slice (`arrayToSlice`). `&s[..]` is the slice
@@ -168,7 +170,11 @@ then stores the source. These are the definitions of the Lean models, so the the
 hold by `rfl`. `&mut a[i..j]` on an array (`IndexMut` at `IndexMutSlice` of the same instance)
 is the primitive `arrayIndexRangeMut`: the sub-slice and the backward function, which writes
 the slice back from the start of the range (a borrow `arraySubslice` in the IR, whose C writes
-the elements back with `memmove`; the compiler to L refuses it). The other ranges (`RangeTo`,
+the elements back with `memmove`). In L, the backward function of the borrow of an array as a
+slice and that of a sub-slice share a layout (the type does not tell them apart): the words of
+the array, the start of the sub-slice, and whether it is one (`backFn`); its application is
+`Array.from_slice` for the whole array, and for a sub-slice a copy of the array with the slice
+copied from the start, as many elements as the array holds from there. The other ranges (`RangeTo`,
 `RangeFrom`, whose models take and drop) are not handled yet; their calls are leaves.
 
 A match on a `usize` (`match w { 8 => …, _ => … }`, which the translation writes
@@ -225,9 +231,10 @@ def foo.deep {T : Type _} (inst : Iterator T) :
 The AST lives in `backends/lean/Aeneas/Deep/Basic.lean`. It is **intrinsically typed over
 type descriptors**: `Expr N F G σ Γ τ` is the type of the terms of type `τ : Ty N` in a
 context `Γ : List (Ty N)`, over a closed world of types `N`, functions `F` and globals `G`
-(with their `TypeNames N`, `FunSigs F N`, `GlobalNames G N` instances: a term depends on
-the signatures of the functions only, `FunSigs`, derived from the table of their
-implementations `FunNames F N` by `FunNames.toFunSigs`) and a type
+(with their `TypeNames N`, `FunSigs F N`, `GlobalSigs G N` instances: a term depends on
+the signatures of the functions and the types of the globals only, `FunSigs` and `GlobalSigs`,
+derived from the tables of their implementations `FunNames F N` and of their values
+`GlobalNames G N` by `FunNames.toFunSigs` and `GlobalNames.toGlobalSigs`) and a type
 environment `σ : TyEnv`. The denotation (under the table `FunNames F N`)
 `Expr.denote : Expr N F G σ Γ τ → Env N σ Γ → τ.denote σ`
 is a structurally recursive function with no partiality, which is what makes the theorems
@@ -447,9 +454,10 @@ exists in some of them only, such as dalek's 32-bit backend, is not marked): the
 the code of every configuration, the dispatchers resolved at `t`, and the measure selects the
 configuration by name (`#deep_closure … skip`).
 
-The crate theorem (`#deep_l_theorem`) is not stated at a configuration: it evaluates its checks
-with `native_decide`, which needs the table of the functions to be computable, and a crate
-with a dispatcher has a noncomputable one (the dispatcher calls `get_target`).
+The crate theorem (`#deep_l_theorem … target := "t"`) is stated at a configuration: the
+dispatchers are their terms at `t`, and their denotation theorems give its hypothesis
+`target = t`. Its check runs on computable copies of the tables of the crate (a crate with a
+dispatcher has noncomputable ones: the dispatcher calls `get_target`), proved equal to them.
 
 Tests: `Aeneas/Deep/Tests/Target.lean`.
 
@@ -470,7 +478,7 @@ of a deep eliminator.
 
 ```lean
 mutual
-  def Expr.numBinds {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
+  def Expr.numBinds {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N]
       {σ : TyEnv} {Γ : List (Ty N)} {τ : Ty N} (e : Expr N F G σ Γ τ) : Nat :=
     match e with
     | .bind _ _ k => 1 + k.numBinds
@@ -485,7 +493,7 @@ mutual
     | _ => 0
   termination_by structural e
   def Exprs.numBinds … 
-  def Cond.numBinds {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
+  def Cond.numBinds {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N]
       {σ : TyEnv} {Γ : List (Ty N)} (c : Cond N F G σ Γ) : Nat :=
     match c with
     | .bool b => b.numBinds
@@ -707,7 +715,7 @@ constructors; `-deep` emits the `deriving`); the tables of the crate (`FunNames`
 printer never consults them, and the L compiler (`#deep_l`) only reads the signatures of
 the callees, so the driver replaces a noncomputable table by its signatures, read off the
 instance by reduction (`sigFunNamesOf` builds a `FunSigs` table, `CPrint.sigFunSigs`;
-`sigGlobalNamesOf` a table of globals with no implementations).
+`sigGlobalNamesOf` a `GlobalSigs` table, `CPrint.sigGlobalSigs`).
 
 The printer renders the *memory* semantics of the IR, `Stmt.execM`
 (`Aeneas/Deep/MemExec.lean`), clause for clause: the unchecked semantics `Stmt.execU`
@@ -920,8 +928,10 @@ computes a **layout** per type (`Layout`: a word for a scalar, a boolean, a unit
 character; the components of a tuple; the tag and the fields of every variant of an ADT;
 the tag and both payloads of a `ControlFlow`), with a fuel bounding the nesting of the
 ADTs; a block for an array, its offset and length for a slice or a vector; the
-container and the index for the backward function of `index_mut`; the slice and the index
-for a slice iterator; two limbs for a 128-bit scalar), and refuses the types
+container and the index for the backward function of `index_mut`; the array, the start and
+whether it is a sub-slice for the backward function of the borrow of an array as a slice or of
+a sub-slice of it; the slice and the index for a slice iterator; two limbs for a 128-bit
+scalar), and refuses the types
 it cannot lay out (type variables, `Result`, an array which does not fit
 the arena, the closures which are not the backward functions of the borrows). Where the IR only states that two denotations are equal
 (the fields of a constructor, the field of a projection, the arguments and the result of a
@@ -1063,33 +1073,49 @@ induction of a `mutual` block has a step per function assuming only the function
 the others read as an approximant which never returns, whose postcondition holds vacuously
 (`Tests/LRec.lean`, `is_even` and `is_odd`).
 
-**The crate theorem, instantiated** (phase L.6, `CompileLAuto.lean`, `LDriver.lean`). The
-function theorem holds of a term of any type (`fn_correctV`, the specification `CalleeOKV` on
-the value of the model, the value of a `Result` or the value itself; it composes the theorem
-of the compiler to L on the IR alone, `fn_correctU`, on the unchecked semantics of the
-statement, with `compile_correct`): `CalleeOKR` on a `Result`, and the specification of a pure callee (`CalleeOK`) for a global or a pure function
-consuming nothing (`CalleeOKV.pure`). `crate_correct_rec` takes the definitions of a crate
-(`DefInst`, functions and globals of any type), callees first. For a crate, its program is the
-compiled functions of its definitions followed by the routines (`defsProg`), and the
-hypotheses reduce to checks: the IR of each definition (evaluated by `rfl`), its standard
-comparisons (`simp`), its compilation to L (`DefInst.fd?`) and its layout (`DefOK.of_check`),
-the lookups of the program (comparisons of names, `defsProg_lookup`), and the callees of each,
-the earlier definitions whose models are the call sites' by the denotation theorems
-(`CalleeOKV.congr`). The tactics `l_defs_ok` and `l_crate_callees` (and `l_callees`, `l_site`
-for one definition, one call site: the callee is the definition of the same name, its
-denotation theorem `foo.deep_eq` for the term `foo.deep`) discharge them, and
-`#deep_l_theorem crate` states and proves the whole: for the closed definitions compiled to L
-and not recursive (callees first, the others reported), `lDefs`, `lSumm` (the summaries
-`compileCrate` infers), `lProg` (the program `#deep_l` prints), `l_correct_of` (any program
-holding the compiled functions) and `l_correct` (in `lProg`). Two checks are evaluated by the
-compiled code (`native_decide`: `l_compiled`, each definition compiles; `l_names`, the names
-are distinct): the kernel can evaluate the compilation of a small function but runs out of
-memory (over 20 GB) on the functions of modinv, and the names of the functions, built from
-their `Repr` (`ctorName`), do not reduce; `l_correct_of` itself depends only on the axioms of
-the compiler's theorems. When a definition consumes a parameter (a crate with arrays stored
-into in place, as modinv), the summaries are a table by name, and a third check is evaluated
-(`l_pure`): the globals and the functions which are not in `Result` consume none, which their
-call sites need (`CalleeOKV.pure`); `l_correct_of` then depends on it.
+**The crate theorem, instantiated** (phase L.6, `CompileLAuto.lean`, `CompileLCheck.lean`,
+`LDriver.lean`). The function theorem holds of a term of any type (`fn_correctV`, the
+specification `CalleeOKV` on the value of the model, the value of a `Result` or the value
+itself; it composes the theorem of the compiler to L on the IR alone, `fn_correctU`, on the
+unchecked semantics of the statement, with `compile_correct`): `CalleeOKR` on a `Result`, and
+the specification of a pure callee (`CalleeOK`) for a global or a pure function consuming
+nothing (`CalleeOKV.pure`). `crate_correct_rec` takes the definitions of a crate (`DefInst`,
+functions and globals of any type), callees first. For a crate, its program is the compiled
+functions of its definitions followed by the routines (`defsProg`), and the hypotheses reduce
+to **one check** (`checkAll`, `CompileLCheck.lean`) and **one proposition per definition**:
+
+- a definition is an `SDef`, a `DefInst` on the signatures of the crate (`FunSigs`,
+  `GlobalSigs`) with its key (`DefKey`: a function or a global, at type and const arguments)
+  and whether it brings the proof of its comparisons;
+- `checkAll` is a Boolean: for each definition, its IR (`compile`), its call sites
+  (`Stmt.sitesOK` with `siteOK`: each an earlier definition of the same key, instance, input
+  types, type and name, a pure call consuming nothing), its compilation to L, the layout of its
+  value, its comparisons (`Stmt.stdB`: only equalities on words, whose instances need no proof);
+  and the names distinct, none a routine's;
+- `SDef.OK`: its model (`ModelOK`: the implementation of its function or global in the tables,
+  at its instance, is the denotation of its term) and, when it brings it, the proof of its
+  comparisons;
+- `crate_correct_checked`: from the check and these, the definitions are correct in their
+  program (`Stmt.callees_of_sitesOK`, `siteSpec_of_siteOK`, `Stmt.std_of_stdB`).
+
+`#deep_l_theorem crate [target := "t"] [instances := [(f, targs, cargs, term), …]]` states and
+proves the whole for the closed definitions compiled to L and not recursive which have a
+denotation theorem (`foo.deep_eq`, `foo.deep_replace_eq`, `foo.deep_inline_eq`,
+`f.deep_target_eq.«t»`), and the instances of generic functions given as closed terms (with
+`term_eq`), callees first. The check is evaluated by the compiled code (`native_decide`), on
+computable copies of the tables (`lSigs`, `lTys`, read off by reduction: the tables of a crate
+with axiomatized functions or dispatchers are noncomputable), equal to the tables (`l_sigs_eq`,
+`l_tys_eq`, a case per constructor, by the kernel) and so to the check on the tables
+(`checkAll_congr`). The driver evaluates it first: the definitions which do not pass are left
+out (with those which call them, reported), and those whose comparisons are not all equalities
+on words bring their proof (the IR computed by the elaborator, `simp`). Each definition is a
+constant `lDef.«name»`, with its theorem `lDef.«name»_ok` (its model from its denotation
+theorem: the arguments taken apart, `exact`); `l_ok` gathers them (a proof term the kernel
+checks), `lHyps` the hypotheses of the denotation theorems (`target = t` for the dispatchers,
+the assumptions of models), and `l_correct` is the theorem in `lProg` (the program `#deep_l`
+prints): the axioms of the compiler's theorems and one `native_decide`. On dalek
+(`build/dalek-trial/TheoremDalek.lean`): 1,551 definitions at `64bit-tables`, the 19 entry
+points among them, under `subtle.Models` and `target = "64bit-tables"`, in about 5 minutes.
 
 ## The closure of an output
 

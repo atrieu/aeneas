@@ -138,7 +138,7 @@ def _root_.Aeneas.Deep.FunRef.isIndexMut {F : Type} : FunRef F → Bool
 
 mutual
   /-- Pure, C-expressible expressions -/
-  inductive IExpr (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] (σ : TyEnv) :
+  inductive IExpr (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalSigs G N] (σ : TyEnv) :
       List (Ty N) → Ty N → Type 1 where
     | var {Γ : List (Ty N)} {τ : Ty N} (v : Var N Γ τ) : IExpr N F G σ Γ τ
     /-- The application of a variable bound to a closure: the backward function of a
@@ -186,7 +186,7 @@ mutual
         (e : IExpr N F G σ Γ (.adt T targs cargs)) : IExpr N F G σ Γ τ
     /-- A global whose type is not in `Result` -/
     | global {Γ : List (Ty N)} (g : G) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N)
-        (h : Ty.denote (Ty.argEnv σ targs cargs) (GlobalNames.ty (N := N) g) = τ.denote σ) :
+        (h : Ty.denote (Ty.argEnv σ targs cargs) (GlobalSigs.ty (N := N) g) = τ.denote σ) :
         IExpr N F G σ Γ τ
     /-- A call to a function whose result is not in `Result` (a pure function) -/
     | call {Γ : List (Ty N)} (f : FunRef F) (targs : List (Ty N)) (cargs : List CArg)
@@ -201,14 +201,14 @@ mutual
     | break_ {Γ : List (Ty N)} (α β : Ty N) (e : IExpr N F G σ Γ β) :
         IExpr N F G σ Γ (.controlFlow α β)
 
-  inductive IExprs (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] (σ : TyEnv) :
+  inductive IExprs (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalSigs G N] (σ : TyEnv) :
       List (Ty N) → List (Ty N) → Type 1 where
     | nil {Γ : List (Ty N)} : IExprs N F G σ Γ []
     | cons {Γ : List (Ty N)} {τ : Ty N} {tys : List (Ty N)}
         (e : IExpr N F G σ Γ τ) (es : IExprs N F G σ Γ tys) : IExprs N F G σ Γ (τ :: tys)
 
   /-- Conditions (the propositions of `if` and `assert`, with their decidability) -/
-  inductive ICond (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] (σ : TyEnv) :
+  inductive ICond (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalSigs G N] (σ : TyEnv) :
       List (Ty N) → Type 1 where
     | bool {Γ : List (Ty N)} (b : IExpr N F G σ Γ .bool) : ICond N F G σ Γ
     | not {Γ : List (Ty N)} (c : ICond N F G σ Γ) : ICond N F G σ Γ
@@ -231,7 +231,7 @@ end
 mutual
   /-- Statements. `Stmt N F G σ Γ τ` computes a value of type `τ` (a `Result` for the
   fallible ones) in the context `Γ`. -/
-  inductive Stmt (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] (σ : TyEnv) :
+  inductive Stmt (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalSigs G N] (σ : TyEnv) :
       List (Ty N) → Ty N → Type 1 where
     /-- The value of a pure expression -/
     | pure {Γ : List (Ty N)} {τ : Ty N} (e : IExpr N F G σ Γ τ) : Stmt N F G σ Γ τ
@@ -263,7 +263,7 @@ mutual
         (args : IExprs N F G σ Γ inputs) : Stmt N F G σ Γ (.result τ)
     /-- A global whose type is in `Result` -/
     | global {Γ : List (Ty N)} (g : G) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N)
-        (h : Ty.denote (Ty.argEnv σ targs cargs) (GlobalNames.ty (N := N) g) =
+        (h : Ty.denote (Ty.argEnv σ targs cargs) (GlobalSigs.ty (N := N) g) =
           Ty.denote σ (.result τ)) :
         Stmt N F G σ Γ (.result τ)
     /-- A checked scalar operation (`+ - * / % <<< >>>`) -/
@@ -302,7 +302,7 @@ mutual
         (args : IExprs N F G σ Γ inputs) (p : Pat N α Δ)
         (k : Stmt N F G σ (Δ ++ Γ) (.result τ)) : Stmt N F G σ Γ (.result τ)
 
-  inductive SBranches (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N]
+  inductive SBranches (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalSigs G N]
       (σ : TyEnv) : List (Ty N) → List (List (Ty N)) → Ty N → Type 1 where
     | nil {Γ : List (Ty N)} {τ : Ty N} : SBranches N F G σ Γ [] τ
     | cons {Γ : List (Ty N)} {Δ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N}
@@ -418,7 +418,7 @@ structure CallSite (N F : Type) where
   cargs : List CArg
 
 mutual
-  def IExpr.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def IExpr.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} {τ : Ty N} : IExpr N F G σ Γ τ → List (CallSite N F)
     | .appVar _ a => a.calls
     | .scalarBitop _ _ a b => a.calls ++ b.calls
@@ -439,12 +439,12 @@ mutual
     | .break_ _ _ e => e.calls
     | _ => []
   termination_by structural e => e
-  def IExprs.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def IExprs.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} {tys : List (Ty N)} : IExprs N F G σ Γ tys → List (CallSite N F)
     | .nil => []
     | .cons e es => e.calls ++ es.calls
   termination_by structural es => es
-  def ICond.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def ICond.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} : ICond N F G σ Γ → List (CallSite N F)
     | .bool b => b.calls
     | .not c => c.calls
@@ -457,7 +457,7 @@ mutual
 end
 
 mutual
-  def Stmt.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def Stmt.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} {τ : Ty N} : Stmt N F G σ Γ τ → List (CallSite N F)
     | .pure e => e.calls
     | .ret e => e.calls
@@ -475,7 +475,7 @@ mutual
     | .loop _ init body => init.calls ++ body.calls
     | .borrow m targs cargs _ _ _ args _ k => ⟨.prim m.prim, targs, cargs⟩ :: args.calls ++ k.calls
   termination_by structural s => s
-  def SBranches.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def SBranches.calls {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N} :
       SBranches N F G σ Γ shape τ → List (CallSite N F)
     | .nil => []
@@ -503,7 +503,7 @@ def _root_.Aeneas.Deep.Pat.borrowMarks {N : Type} :
 
 mutual
   /-- Are the closures of the context (marked in `bs`, innermost first) only applied? -/
-  def IExpr.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def IExpr.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} {τ : Ty N} (bs : List Bool) : IExpr N F G σ Γ τ → Bool
     | .var v => !(bs.getD v.toNat false)
     | .appVar f a => bs.getD f.toNat false && a.borrowsOk bs
@@ -525,12 +525,12 @@ mutual
     | .break_ _ _ e => e.borrowsOk bs
     | _ => true
   termination_by structural e => e
-  def IExprs.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def IExprs.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} {tys : List (Ty N)} (bs : List Bool) : IExprs N F G σ Γ tys → Bool
     | .nil => true
     | .cons e es => e.borrowsOk bs && es.borrowsOk bs
   termination_by structural es => es
-  def ICond.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def ICond.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} (bs : List Bool) : ICond N F G σ Γ → Bool
     | .bool b => b.borrowsOk bs
     | .not c => c.borrowsOk bs
@@ -545,7 +545,7 @@ end
 mutual
   /-- Are the closures only the backward functions of the borrows, and only applied? The
   result of an `index_mut` primitive must be bound by a `borrow`. -/
-  def Stmt.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+  def Stmt.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
       {Γ : List (Ty N)} {τ : Ty N} (bs : List Bool) : Stmt N F G σ Γ τ → Bool
     | .pure e => e.borrowsOk bs
     | .ret e => e.borrowsOk bs
@@ -564,7 +564,7 @@ mutual
       init.borrowsOk bs && body.borrowsOk (List.replicate Δ.length false ++ bs)
     | .borrow _ _ _ _ _ _ args p k => args.borrowsOk bs && k.borrowsOk (p.borrowMarks ++ bs)
   termination_by structural s => s
-  def SBranches.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
+  def SBranches.borrowsOk {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N]
       {σ : TyEnv} {Γ : List (Ty N)} {shape : List (List (Ty N))} {τ : Ty N} (bs : List Bool) :
       SBranches N F G σ Γ shape τ → Bool
     | .nil => true

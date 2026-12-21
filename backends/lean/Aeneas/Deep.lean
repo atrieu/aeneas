@@ -35,6 +35,7 @@ public import Aeneas.Deep.CompileLDiv
 public import Aeneas.Deep.CompileLCrate
 public import Aeneas.Deep.CompileLRec
 public import Aeneas.Deep.CompileLAuto
+public import Aeneas.Deep.CompileLCheck
 public import Aeneas.Deep.LDriver
 public import Aeneas.Deep.L.Syntax
 public import Aeneas.Deep.L.Semantics

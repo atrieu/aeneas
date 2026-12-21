@@ -1026,7 +1026,7 @@ end
 end
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
 
 /-- The index of the variable an expression is, if it is one -/
 def _root_.Aeneas.Deep.IR.IExpr.var? {Γ : List (Ty N)} {τ : Ty N} : IExpr N F G σ Γ τ → Option Nat

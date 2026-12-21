@@ -43,7 +43,7 @@ inductive Unsupported where
   | closureVar
   deriving Repr, Inhabited
 
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
 
 /-! ## The pure fragment -/
 

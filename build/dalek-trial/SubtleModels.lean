@@ -723,6 +723,106 @@ theorem subtle.Models.array_u8_32_conditional_select_spec (h : subtle.Models)
 theorem subtle.Models.ctOption_new_contract (h : subtle.Models) : _root_.subtle.CtOption.new.Contract :=
   fun value is_some _ => by rw [h.ctOption_new]; exact subtle.CtOption.new.model_spec value is_some
 
+
+/-! ## The denotation theorems of the models, under the assumption
+
+The crate theorem in L (`#deep_l_theorem`) needs, for each function whose body is a model, that
+its deep term denotes the function of the table (the opaque constant): from `subtle.Models`
+(the function is its model) and the theorem of the model (`model_eq`). `CtOption::new` is
+called at `Scalar` only (`Scalar::from_canonical_bytes`): its instance there is given as a
+closed term (`deep_scalar`), the crate theorem taking the instances of generic functions as
+closed definitions. -/
+
+theorem subtle.Choice.unwrap_u8.deep_eq (h : subtle.Models) (c : subtle.Choice) :
+    _root_.subtle.Choice.unwrap_u8 c = subtle.Choice.unwrap_u8.deep.denote (c ::ₑ .nil) := by
+  rw [h.unwrap_u8]; exact subtle.Choice.unwrap_u8.model_eq c
+
+theorem Bool.Insts.CoreConvertFromChoice.from.deep_eq (h : subtle.Models) (c : subtle.Choice) :
+    _root_.Bool.Insts.CoreConvertFromChoice.from c = Bool.Insts.CoreConvertFromChoice.from.deep.denote (c ::ₑ .nil) := by
+  rw [h.bool_from_choice]; exact Bool.Insts.CoreConvertFromChoice.from.model_eq c
+
+theorem subtle.Choice.Insts.CoreOpsBitBitAndChoiceChoice.bitand.deep_eq (h : subtle.Models) (a : subtle.Choice) (b : subtle.Choice) :
+    _root_.subtle.Choice.Insts.CoreOpsBitBitAndChoiceChoice.bitand a b = subtle.Choice.Insts.CoreOpsBitBitAndChoiceChoice.bitand.deep.denote (a ::ₑ b ::ₑ .nil) := by
+  rw [h.choice_bitand]; exact subtle.Choice.Insts.CoreOpsBitBitAndChoiceChoice.bitand.model_eq a b
+
+theorem subtle.Choice.Insts.CoreOpsBitBitOrChoiceChoice.bitor.deep_eq (h : subtle.Models) (a : subtle.Choice) (b : subtle.Choice) :
+    _root_.subtle.Choice.Insts.CoreOpsBitBitOrChoiceChoice.bitor a b = subtle.Choice.Insts.CoreOpsBitBitOrChoiceChoice.bitor.deep.denote (a ::ₑ b ::ₑ .nil) := by
+  rw [h.choice_bitor]; exact subtle.Choice.Insts.CoreOpsBitBitOrChoiceChoice.bitor.model_eq a b
+
+theorem subtle.Choice.Insts.CoreOpsBitNotChoice.not.deep_eq (h : subtle.Models) (c : subtle.Choice) :
+    _root_.subtle.Choice.Insts.CoreOpsBitNotChoice.not c = subtle.Choice.Insts.CoreOpsBitNotChoice.not.deep.denote (c ::ₑ .nil) := by
+  rw [h.choice_not]; exact subtle.Choice.Insts.CoreOpsBitNotChoice.not.model_eq c
+
+theorem subtle.Choice.Insts.CoreConvertFromU8.from.deep_eq (h : subtle.Models) (x : Std.U8) :
+    _root_.subtle.Choice.Insts.CoreConvertFromU8.from x = subtle.Choice.Insts.CoreConvertFromU8.from.deep.denote (x ::ₑ .nil) := by
+  rw [h.choice_from_u8]; exact subtle.Choice.Insts.CoreConvertFromU8.from.model_eq x
+
+theorem U8.Insts.SubtleConstantTimeEq.ct_eq.deep_eq (h : subtle.Models) (a : Std.U8) (b : Std.U8) :
+    _root_.U8.Insts.SubtleConstantTimeEq.ct_eq a b = U8.Insts.SubtleConstantTimeEq.ct_eq.deep.denote (a ::ₑ b ::ₑ .nil) := by
+  rw [h.u8_ct_eq]; exact ctEqModel_eq .U8 a b
+
+theorem U16.Insts.SubtleConstantTimeEq.ct_eq.deep_eq (h : subtle.Models) (a : Std.U16) (b : Std.U16) :
+    _root_.U16.Insts.SubtleConstantTimeEq.ct_eq a b = U16.Insts.SubtleConstantTimeEq.ct_eq.deep.denote (a ::ₑ b ::ₑ .nil) := by
+  rw [h.u16_ct_eq]; exact ctEqModel_eq .U16 a b
+
+theorem U8.Insts.SubtleConditionallySelectable.conditional_select.deep_eq (h : subtle.Models) (a : Std.U8) (b : Std.U8) (c : subtle.Choice) :
+    _root_.U8.Insts.SubtleConditionallySelectable.conditional_select a b c = U8.Insts.SubtleConditionallySelectable.conditional_select.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u8_conditional_select]; exact selectModel_eq .U8 255 (by decide) a b c
+
+theorem U8.Insts.SubtleConditionallySelectable.conditional_assign.deep_eq (h : subtle.Models) (a : Std.U8) (b : Std.U8) (c : subtle.Choice) :
+    _root_.U8.Insts.SubtleConditionallySelectable.conditional_assign a b c = U8.Insts.SubtleConditionallySelectable.conditional_assign.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u8_conditional_assign]; exact selectModel_eq .U8 255 (by decide) a b c
+
+theorem U8.Insts.SubtleConditionallySelectable.conditional_swap.deep_eq (h : subtle.Models) (a : Std.U8) (b : Std.U8) (c : subtle.Choice) :
+    _root_.U8.Insts.SubtleConditionallySelectable.conditional_swap a b c = U8.Insts.SubtleConditionallySelectable.conditional_swap.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u8_conditional_swap]; exact swapModel_eq .U8 255 (by decide) a b c
+
+theorem U32.Insts.SubtleConditionallySelectable.conditional_select.deep_eq (h : subtle.Models) (a : Std.U32) (b : Std.U32) (c : subtle.Choice) :
+    _root_.U32.Insts.SubtleConditionallySelectable.conditional_select a b c = U32.Insts.SubtleConditionallySelectable.conditional_select.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u32_conditional_select]; exact selectModel_eq .U32 4294967295 (by decide) a b c
+
+theorem U32.Insts.SubtleConditionallySelectable.conditional_assign.deep_eq (h : subtle.Models) (a : Std.U32) (b : Std.U32) (c : subtle.Choice) :
+    _root_.U32.Insts.SubtleConditionallySelectable.conditional_assign a b c = U32.Insts.SubtleConditionallySelectable.conditional_assign.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u32_conditional_assign]; exact selectModel_eq .U32 4294967295 (by decide) a b c
+
+theorem U32.Insts.SubtleConditionallySelectable.conditional_swap.deep_eq (h : subtle.Models) (a : Std.U32) (b : Std.U32) (c : subtle.Choice) :
+    _root_.U32.Insts.SubtleConditionallySelectable.conditional_swap a b c = U32.Insts.SubtleConditionallySelectable.conditional_swap.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u32_conditional_swap]; exact swapModel_eq .U32 4294967295 (by decide) a b c
+
+theorem U64.Insts.SubtleConditionallySelectable.conditional_select.deep_eq (h : subtle.Models) (a : Std.U64) (b : Std.U64) (c : subtle.Choice) :
+    _root_.U64.Insts.SubtleConditionallySelectable.conditional_select a b c = U64.Insts.SubtleConditionallySelectable.conditional_select.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u64_conditional_select]; exact selectModel_eq .U64 18446744073709551615 (by decide) a b c
+
+theorem U64.Insts.SubtleConditionallySelectable.conditional_assign.deep_eq (h : subtle.Models) (a : Std.U64) (b : Std.U64) (c : subtle.Choice) :
+    _root_.U64.Insts.SubtleConditionallySelectable.conditional_assign a b c = U64.Insts.SubtleConditionallySelectable.conditional_assign.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u64_conditional_assign]; exact selectModel_eq .U64 18446744073709551615 (by decide) a b c
+
+theorem U64.Insts.SubtleConditionallySelectable.conditional_swap.deep_eq (h : subtle.Models) (a : Std.U64) (b : Std.U64) (c : subtle.Choice) :
+    _root_.U64.Insts.SubtleConditionallySelectable.conditional_swap a b c = U64.Insts.SubtleConditionallySelectable.conditional_swap.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.u64_conditional_swap]; exact swapModel_eq .U64 18446744073709551615 (by decide) a b c
+
+theorem Slice.Insts.SubtleConstantTimeEq.ct_eq__u8__U8_Insts_SubtleConstantTimeEq.deep_eq (h : subtle.Models) (a : Slice Std.U8) (b : Slice Std.U8) :
+    _root_.Slice.Insts.SubtleConstantTimeEq.ct_eq U8.Insts.SubtleConstantTimeEq a b = Slice.Insts.SubtleConstantTimeEq.ct_eq__u8__U8_Insts_SubtleConstantTimeEq.deep.denote (a ::ₑ b ::ₑ .nil) := by
+  rw [h.slice_u8_ct_eq]; exact Slice.Insts.SubtleConstantTimeEq.ct_eq__u8__U8_Insts_SubtleConstantTimeEq.model_eq a b
+
+theorem Array.Insts.SubtleConditionallySelectable.conditional_select__u8_32__U8_Insts_SubtleConditionallySelectable.deep_eq (h : subtle.Models) (a : Array Std.U8 32#usize) (b : Array Std.U8 32#usize) (c : subtle.Choice) :
+    _root_.Array.Insts.SubtleConditionallySelectable.conditional_select U8.Insts.SubtleConditionallySelectable a b c = Array.Insts.SubtleConditionallySelectable.conditional_select__u8_32__U8_Insts_SubtleConditionallySelectable.deep.denote (a ::ₑ b ::ₑ c ::ₑ .nil) := by
+  rw [h.array_u8_32_conditional_select]; exact Array.Insts.SubtleConditionallySelectable.conditional_select__u8_32__U8_Insts_SubtleConditionallySelectable.model_eq a b c
+
+local notation "ScalarT" => Ty.adt (TypeRef.crate TypeName.scalar_Scalar) [] []
+
+/-- `CtOption::new` at `Scalar` -/
+def subtle.CtOption.new.deep_scalar :
+    DeepExpr ⟨[], []⟩ [ScalarT, TypeName.subtle_Choice.ty]
+      (.result (.adt (.crate TypeName.subtle_CtOption) [ScalarT] [])) :=
+  .ok (.ctor (.crate TypeName.subtle_CtOption) 0 [ScalarT] [] [ScalarT, TypeName.subtle_Choice.ty] rfl
+    (.cons x0 (.cons x1 .nil)))
+
+theorem subtle.CtOption.new.deep_scalar_eq (h : subtle.Models) (value : scalar.Scalar) (is_some : subtle.Choice) :
+    _root_.subtle.CtOption.new value is_some =
+      subtle.CtOption.new.deep_scalar.denote (value ::ₑ is_some ::ₑ .nil) := by
+  rw [h.ctOption_new]; deep_rfl
+
 /-! ## The models have the signatures of the functions
 
 The deep term of a model is the body of the function of the closed world of the same name: its

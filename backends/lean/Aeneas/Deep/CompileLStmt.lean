@@ -23,7 +23,7 @@ open CPrint (ctorName funName)
 
 section
 -- on the signatures only, so that a term reads the same under other implementations
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N]
 
 mutual
   /-- The comparisons of a statement use the standard instances -/
@@ -217,7 +217,7 @@ def callImplR {σ : TyEnv} (f : FunRef F) (targs : List (Ty N)) (cargs : List CA
 
 /-- The model of a global in `Result` -/
 def globalImplR {σ : TyEnv} (g : G) (targs : List (Ty N)) (cargs : List CArg) (τ : Ty N)
-    (h : Ty.denote (Ty.argEnv σ targs cargs) (GlobalNames.ty (N := N) g) = Ty.denote σ (.result τ)) :
+    (h : Ty.denote (Ty.argEnv σ targs cargs) (GlobalSigs.ty (N := N) g) = Ty.denote σ (.result τ)) :
     Result (τ.denote σ) :=
   (h ▸ GlobalNames.impl (N := N) g (Ty.argEnv σ targs cargs) : Ty.denote σ (.result τ))
 
@@ -2130,7 +2130,7 @@ theorem copyStoreV_run {Γ : List (Ty N)} {st : St N} {ctx : Ctx} (hctx : CtxBel
 
 set_option maxHeartbeats 1000000 in
 include hplat hW hal in
-theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx}
+theorem prim_case (hdiv : DivOK prog) {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolveC = substCArg C) {ctx : Ctx}
     (hctxb : CtxBelow ctx st.next) {d : Dest} {l : Layout} (hd : DestOK ctx st l d) {Γ : List (Ty N)}
     (p : Prim) (hp : p ≠ .lift) (targs : List (Ty N)) (cargs : List CArg) (inputs : List (Ty N)) (τ : Ty N)
     (h₁ : _) (h₂ : _) (args : IExprs N F G (W₀.instW R C).env Γ inputs) (hlv : ∀ i ∈ args.fvs, lv i) (hstd : args.std)
@@ -2916,6 +2916,115 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
     exact Rep_vec_push (W₀.instW R C) s₁.mem l₃ (targs.getD 0 .unit) x₁ _ x₂ hrv offv (fun j hj => (hel j hj).1) off hoff
       ((congrArg (Rep (W₀.instW R C) s₁.mem l₃ (targs.getD 0 .unit) x₂) hidxw).mpr hrx.1)
       (fun j hj => hothers j hj (Nat.ne_of_lt hj))
+  case divCeil ty =>
+    split at hv
+    all_goals first | (cases hv; done) | contradiction | skip
+    rename_i a' b' heq hvals
+    cases heq
+    split at hv
+    · cases hv
+    rename_i hty
+    simp only [callTo] at hv
+    generalize hfr1 : fresh as.st 1 = q at hv
+    obtain ⟨ls, st₂⟩ := q
+    simp only [Pure.pure, Except.pure] at hv
+    cases hv
+    have hf' := fresh_spec as.st 1
+    rw [hfr1] at hf'; simp only at hf'
+    obtain ⟨hnd, hlsl, hrange, hn₂, hr₂, hrC₂⟩ := hf'
+    obtain ⟨q₁, rfl⟩ : ∃ q₁, ls = [q₁] := by
+      rcases ls with _ | ⟨q₁, _ | ⟨_, _⟩⟩ <;> simp at hlsl
+      exact ⟨q₁, rfl⟩
+    obtain ⟨hq₁a, hq₁b⟩ := hrange q₁ (by simp)
+    simp only [List.head!_cons]
+    -- the layouts: two words, one word
+    have hls₀' : layoutsAt (layoutF (maxDepth - 1))
+        (substs R C (substs targs cargs (FunRef.sig (N := N) (F := F) (.prim (.divCeil ty))).inputs)) =
+        .ok [.word, .word] := by
+      cases ty <;> first | exact absurd rfl hty | rfl
+    rw [hls₀'] at hls₀; cases hls₀
+    simp only [FunRef.sig, FunRef.def, Prim.def, subst, substs, List.map_nil, Ty.result.injEq] at hout
+    have hlout : layoutAt (layoutF (maxDepth - 1)) (Ty.scalar (N := N) (.u ty)) = .ok .word := by
+      cases ty <;> first | exact absurd rfl hty | rfl
+    have hlτ : l = .word := by
+      rw [layout_eq R C st hres, hout, hlout] at hl; injection hl with hl; exact hl.symm
+    subst hlτ
+    have hA0 := hA
+    obtain ⟨hsA, hpA, hrA, hrunA⟩ := hA0
+    rw [hvals] at hpA hrA
+    have hpa : pureE a' = true ∧ pureE b' = true := by simpa using hpA
+    have hra : readsIn ctx st.next as.st.next a' := hrA a' (by simp)
+    have hrb : readsIn ctx st.next as.st.next b' := hrA b' (by simp)
+    have hra' := readsIn_mono (Nat.le_refl _) (by omega : as.st.next ≤ as.st.next + 1) a' hra
+    have hrb' := readsIn_mono (Nat.le_refl _) (by omega : as.st.next ≤ as.st.next + 1) b' hrb
+    have hrq : readsIn ctx st.next (as.st.next + 1) (.var q₁) := Or.inr ⟨by have := hsA.1; omega, by omega⟩
+    refine StmtRes.ofRun W₀ R C prog hd _ _ (hsA.trans ⟨by omega, hr₂, hrC₂⟩)
+      (by simp [pureE, hpa.1, hpa.2]) (fun e he => ?_) hlen (fun env r hr => ?_)
+    · simp only [List.mem_singleton] at he
+      subst he
+      rw [hn₂]
+      exact readsIn_bin _ _ _ hrq (readsIn_cmpw _ _ _ hra' (readsIn_bin _ _ _ hrq hrb'))
+    rw [Stmt.execU_call] at hr
+    obtain ⟨ys, hys, hcall⟩ := hmodel env
+    obtain ⟨NA, hrunA⟩ := hrunA env
+    refine ⟨NA, fun fr s₀ hc hfree => ?_⟩
+    obtain ⟨s₁, hrun₁, hfr₁, hw₁⟩ := hrunA fr s₀ hc hfree
+    simp only [RelEnv] at hw₁
+    generalize hxe : xs' env = xe at hys hw₁
+    cases xe with | cons x₁ xe =>
+    cases xe with | cons x₂ xe =>
+    cases xe
+    obtain ⟨w₁, w₂, hr₁, ⟨w₃, w₄, hr₃, hr₄, rfl⟩, hws⟩ : ∃ w₁ w₂,
+        RepF (W₀.instW R C) fr s₁.mem .word (Ty.scalar (.u ty)) x₁ w₁ ∧
+        (∃ w₃ w₄, RepF (W₀.instW R C) fr s₁.mem .word (Ty.scalar (.u ty)) x₂ w₃ ∧ w₄ = [] ∧ w₂ = w₃ ++ w₄) ∧
+        as.vals.map (pval s₁.loc) = w₁ ++ w₂ := hw₁
+    subst hr₄
+    have hr₁' := Eq.mp (Rep_scalar (W₀.instW R C) s₁.mem w₁ (.u ty) x₁) hr₁.1
+    have hr₃' := Eq.mp (Rep_scalar (W₀.instW R C) s₁.mem w₃ (.u ty) x₂) hr₃.1
+    subst hr₁' hr₃'
+    rw [hvals] at hws
+    simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.append_nil, List.cons.injEq,
+      and_true] at hws
+    obtain ⟨hwa, hwb⟩ := hws
+    -- the model: the ceiling division
+    have happ := fnApply2 (rfl : UScalar ty = UScalar ty) rfl (T := Result (UScalar ty))
+      (FunRef.impl (N := N) (F := F) (.prim (.divCeil ty)) (Ty.argEnv (W₀.instW R C).env targs cargs)) ys x₁ x₂ hys
+    have hτT : τ.denote (W₀.instW R C).env = UScalar ty :=
+      denote_eq_of_subst W₀ R C (α' := Ty.scalar (.u ty)) hout
+    have hdc := ofResult_heq hτT _ _ (hcall.trans happ) r hr
+    obtain ⟨hne, hword⟩ := div_ceil_word hplat ty hty x₁ x₂ (cast hτT r) hdc
+    -- the call of the division routine
+    obtain ⟨n, hn⟩ := hdiv.1 (scalarWord (.u ty) x₁) (scalarWord (.u ty) x₂) s₁.mem hne
+    have hinv := invoke_of_run prog n "__udiv64" _ s₁ _ _ hn
+    have hargs : [a', b'].map (pval s₁.loc) = [scalarWord (.u ty) x₁, scalarWord (.u ty) x₂] := by
+      simp [hwa, hwb]
+    rw [← hargs] at hinv
+    have hexec := exec_call prog n [q₁] "__udiv64" [a', b'] (by simp [hpa.1, hpa.2]) s₁ _ _ hinv
+    obtain ⟨hm, hout₂, hmap⟩ := setLocs_spec [q₁] [scalarWord (.u ty) x₁ / scalarWord (.u ty) x₂]
+      { mem := s₁.mem, loc := s₁.loc } (by simp) rfl
+    have hfrs : ∀ e, readsIn ctx st.next as.st.next e →
+        pval (({ mem := s₁.mem, loc := s₁.loc } : L.St).setLocs [q₁]
+          [scalarWord (.u ty) x₁ / scalarWord (.u ty) x₂]).loc e = pval s₁.loc e := fun e he =>
+      pval_frame ctx st.next as.st.next s₁.loc _
+        (fun ls' hls' x hx => hout₂ x (fun hxl => by
+          have hx1 : x = q₁ := List.mem_singleton.mp hxl
+          have := hctxb ls' hls' x hx; have := hsA.1; omega))
+        (fun x _ hx2 => hout₂ x (fun hxl => by
+          have hx1 : x = q₁ := List.mem_singleton.mp hxl
+          omega)) e he
+    refine ⟨_, RunsTo.append hrun₁ (RunsTo.cons ⟨n + 1, hexec⟩ (RunsTo.nil _ _)),
+      ⟨by rw [hm]; exact hfr₁.1, by rw [hm]; exact hfr₁.2.1, fun x hx => ?_⟩, ?_⟩
+    · exact (hout₂ x (fun hxl => by
+        have hx1 : x = q₁ := List.mem_singleton.mp hxl
+        have := hsA.1; omega)).trans (hfr₁.2.2 x hx)
+    · simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at hmap
+      simp only [List.map_cons, List.map_nil, pval, L.BinOp.eval, hmap, hfrs a' hra, hfrs b' hrb, hwa, hwb]
+      rw [← hword]
+      refine RepF.of_rep_noBlock W₀ R C hres hl hfr₁.1.ok ?_ rfl
+      rw [hm]
+      refine (Rep_transport W₀ R C (α' := Ty.scalar (.u ty)) hpτ rfl hout r (cast hτT r) (cast_heq _ _).symm
+        s₁.mem .word _).mpr ?_
+      exact (Rep_scalar (W₀.instW R C) s₁.mem _ (.u ty) _).mpr rfl
   case rangeNext ty =>
     split at hv
     all_goals first | (cases hv; done) | contradiction | skip
@@ -4002,13 +4111,13 @@ theorem prim_case {st : St N} (hres : st.resolve = subst R C) (hresC : st.resolv
 the borrow `sl` run to words representing it in the fresh locals `ls`, the last ones the
 words of the arguments -/
 def BorrowVal (st : St N) (ctx : Ctx) (lv : Nat → Prop) {Γ : List (Ty N)} {α : Ty N} (as : Val N)
-    (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (lα : Layout)
+    (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (lα : Layout) (kp : Prop)
     (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env)) : Prop :=
   StOK st st₃ ∧ ls.Nodup ∧ (∀ x ∈ ls, st.next ≤ x ∧ x < st₃.next) ∧
   ∀ env xr, model env = some xr → ∃ NA, ∀ (fr : Nat → Prop) (s₀ : L.St),
     CtxRel (W₀.instW R C) st.resolve ctx lv fr env s₀ → NA ≤ free s₀.mem →
     ∃ s₂, RunsTo prog (as.stmts ++ sl) s₀ .normal s₂ ∧ Frame st.next NA s₀ s₂ ∧
-      (ls.drop (ls.length - as.vals.length)).map s₂.loc = as.vals.map (pval s₂.loc) ∧
+      (kp → (ls.drop (ls.length - as.vals.length)).map s₂.loc = as.vals.map (pval s₂.loc)) ∧
       RepF (W₀.instW R C) fr s₂.mem lα α xr (ls.map s₂.loc)
 
 /-- The pair a borrow binds, from the arguments and the statements reading the element and
@@ -4017,13 +4126,13 @@ theorem borrow_pack {st : St N} {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {Γ :
     {lα : Layout} {as : Val N} {P : WRel W₀ R C Γ} (hA : ExprRes W₀ R C prog st ctx lv as P)
     (sl : List L.Stmt) (ls : List Nat) (st₃ : St N) (hst₃ : StOK as.st st₃) (hnd : ls.Nodup)
     (hls : ∀ x ∈ ls, as.st.next ≤ x ∧ x < st₃.next)
-    (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env))
+    (kp : Prop) (model : Env N (W₀.instW R C).env Γ → Option (α.denote (W₀.instW R C).env))
     (hwords : ∀ env xr, model env = some xr → ∀ (fr : Nat → Prop) (s₁ : L.St), ArenaOK s₁.mem →
       P fr env s₁.mem (as.vals.map (pval s₁.loc)) →
       ∃ s₂, RunsTo prog sl s₁ .normal s₂ ∧ s₂.mem = s₁.mem ∧ (∀ y, y ∉ ls → s₂.loc y = s₁.loc y) ∧
-        (ls.drop (ls.length - as.vals.length)).map s₂.loc = as.vals.map (pval s₁.loc) ∧
+        (kp → (ls.drop (ls.length - as.vals.length)).map s₂.loc = as.vals.map (pval s₁.loc)) ∧
         RepF (W₀.instW R C) fr s₂.mem lα α xr (ls.map s₂.loc)) :
-    BorrowVal W₀ R C prog st ctx lv as sl ls st₃ lα model := by
+    BorrowVal W₀ R C prog st ctx lv as sl ls st₃ lα kp model := by
   obtain ⟨hsA, -, hrA, hrunA⟩ := hA
   refine ⟨hsA.trans hst₃, hnd, fun x hx => ⟨Nat.le_trans hsA.1 (hls x hx).1, (hls x hx).2⟩, fun env xr hxr => ?_⟩
   obtain ⟨NA, hrunA⟩ := hrunA env
@@ -4032,8 +4141,8 @@ theorem borrow_pack {st : St N} {ctx : Ctx} (hctxb : CtxBelow ctx st.next) {Γ :
   obtain ⟨s₂, hrun₂, hm₂, hout₂, hws₂, hrep₂⟩ := hwords env xr hxr fr s₁ hfr₁.1.ok hw₁
   have hfr₂ : Frame st.next NA s₀ s₂ := ⟨hm₂ ▸ hfr₁.1, hm₂ ▸ hfr₁.2.1, fun y hy =>
     (hout₂ y (fun hyl => by have := (hls y hyl).1; have := hsA.1; omega)).trans (hfr₁.2.2 y hy)⟩
-  refine ⟨s₂, RunsTo.append hrun₁ hrun₂, hfr₂, ?_, hrep₂⟩
-  rw [hws₂]
+  refine ⟨s₂, RunsTo.append hrun₁ hrun₂, hfr₂, fun hk => ?_, hrep₂⟩
+  rw [hws₂ hk]
   exact List.map_congr_left fun e he => (pval_frame ctx st.next as.st.next s₁.loc s₂.loc
     (fun ls' hls' x hx => hout₂ x (fun hxl => by
       have := hctxb ls' hls' x hx; have := (hls x hxl).1; have := hsA.1; omega))
@@ -4058,7 +4167,7 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
       α.plain ∧ layout st.resolve α = .ok lα ∧ (m = .array → as.vals.length = 2) ∧
       (∀ env, (Stmt.borrow m targs cargs inputs h₁ h₂ args p k).execU env =
         (model env).bind fun x => k.execU ((p.bindEnv x).append env)) ∧
-      BorrowVal W₀ R C prog st ctx lv as sl ls st₃ lα model := by
+      BorrowVal W₀ R C prog st ctx lv as sl ls st₃ lα (m = .array) model := by
   simp only [stmt, Bind.bind, Except.bind] at h
   split at h
   · cases h
@@ -4168,7 +4277,7 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
         rcases List.mem_append.mp hx with hx | hx
         · exact ⟨(hrange₁ x hx).1, by have := (hrange₁ x hx).2; omega⟩
         · exact ⟨by have := (hrange₂ x hx).1; omega, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
+      _ _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true ∧ pureE i' = true := by simpa using hpA
@@ -4237,7 +4346,8 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
       rw [hfr' s'.loc hloc' a' (hrA a' (by simp)), hfr' s'.loc hloc' i' (hrA i' (by simp)), hwa, hwi]
     refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_, ?_⟩
     · rw [hout₂ y (fun h => hy (List.mem_append_right _ h)), hloc' y (fun h => hy (List.mem_append_left _ h))]
-    · rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
+    · intro _
+      rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
       exact List.map_congr_left fun e he => hfr' s'.loc hloc' e (hrA e (by rw [← hvals]; exact he))
     rw [List.map_append, hmap₂, hvs₁, hm₂, hm']
     have hel₂ : (fresh as.st le₀.size).1.map s₂.loc = (fresh as.st le₀.size).1.map s'.loc :=
@@ -4320,7 +4430,7 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
         rcases List.mem_append.mp hx with hx | hx
         · exact ⟨(hrange₁ x hx).1, by have := (hrange₁ x hx).2; omega⟩
         · exact ⟨by have := (hrange₂ x hx).1; omega, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
+      _ _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true ∧ pureE len' = true ∧ pureE i' = true := by simpa using hpA
@@ -4389,7 +4499,8 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
       rfl
     refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_, ?_⟩
     · rw [hout₂ y (fun h => hy (List.mem_append_right _ h)), hloc' y (fun h => hy (List.mem_append_left _ h))]
-    · rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
+    · intro _
+      rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
       exact List.map_congr_left fun e he => hfr' s'.loc hloc' e (hrA e (by rw [← hvals]; exact he))
     rw [List.map_append, hmap₂, hvs₁, hm₂, hm']
     have hel₂ : (fresh as.st le₀.size).1.map s₂.loc = (fresh as.st le₀.size).1.map s'.loc :=
@@ -4479,7 +4590,7 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
         rcases List.mem_append.mp hx with hx | hx
         · exact ⟨(hrange₁ x hx).1, by have := (hrange₁ x hx).2; omega⟩
         · exact ⟨by have := (hrange₂ x hx).1; omega, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
+      _ _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true ∧ pureE len' = true ∧ pureE i' = true := by simpa using hpA
@@ -4548,7 +4659,8 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
       rfl
     refine ⟨s₂, RunsTo.append hrun' hrun₂, by rw [hm₂, hm'], fun y hy => ?_, ?_, ?_⟩
     · rw [hout₂ y (fun h => hy (List.mem_append_right _ h)), hloc' y (fun h => hy (List.mem_append_left _ h))]
-    · rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
+    · intro _
+      rw [List.length_append, hlenc, Nat.add_sub_cancel, List.drop_left, hmap₂]
       exact List.map_congr_left fun e he => hfr' s'.loc hloc' e (hrA e (by rw [← hvals]; exact he))
     rw [List.map_append, hmap₂, hvs₁, hm₂, hm']
     have hel₂ : (fresh as.st le₀.size).1.map s₂.loc = (fresh as.st le₀.size).1.map s'.loc :=
@@ -4576,15 +4688,11 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
     refine Eq.mpr (Rep_setter_vec (W₀.instW R C) s₁.mem _ _ _ _ _) ?_
     exact ⟨x₁, y₂, [UInt64.ofNat off, UInt64.ofNat (alloc.vec.Vec.val x₁).length], HEq.rfl, hi, hr₁c.1, rfl⟩
   case arraySubslice =>
-    -- the elements of a range of an array: not compiled to L (refused)
-    split at h
-    all_goals first | contradiction | (simp [throw, throwThe, MonadExceptOf.throw, Except.bind] at h; done)
-  case arraySlice =>
     split at h
     all_goals first | contradiction | (simp [throw, throwThe, MonadExceptOf.throw, Except.bind] at h; done) | skip
-    rename_i a' _ hvals
+    rename_i a' s' e' _ hvals
     dsimp only at h
-    generalize hmt : materialize as.st [a', word nn, a'] = mt at h
+    generalize hmt : materialize as.st [.bin .add a' (.bin .mul s' (word ke)), .bin .sub e' s', a', s', word 1] = mt at h
     obtain ⟨sc, cl, st₃⟩ := mt
     simp only [Pure.pure, Except.pure] at h
     split at h
@@ -4598,7 +4706,151 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
     rw [materialize_eq] at hmt
     simp only [Prod.mk.injEq] at hmt
     obtain ⟨rfl, rfl, rfl⟩ := hmt
-    have hfc := fresh_spec as.st [a', word nn, a'].length
+    have hfc := fresh_spec as.st [L.Expr.bin .add a' (.bin .mul s' (word ke)), .bin .sub e' s', a', s', word 1].length
+    obtain ⟨hndc, hlenc, hrange₂, hn₃, hr₃, hrC₃⟩ := hfc
+    -- the layouts
+    obtain ⟨⟨le₀, hle₀, rfl⟩, hn', hK'⟩ := primArgs_ok as.st R C (hA.1.res hres) (hA.1.resC hresC) targs cargs ke nn hkn
+    have hK : substCArg C (cargs.getD 0 (.lit 0 (Nat.zero_le _))) = .lit nn hn' := by
+      rw [← hK']; cases cargs <;> rfl
+    have hT : subst R C (targs.getD 0 .unit) = (substs R C targs).getD 0 .unit := (getD_substs R C targs 0).symm
+    have hle : layoutAt (layoutF (maxDepth - 1)) (subst R C (targs.getD 0 .unit)) = .ok le₀ := by rw [hT]; exact hle₀
+    have hsc : ∀ (cs : List CArg) (i : Nat), substCArg cs (.var i) = cs.getD i (.lit 0 (Nat.zero_le _)) :=
+      fun _ _ => rfl
+    simp only [FunRef.sig, FunRef.def, Prim.def, MutIndex.prim, substs, subst, hsc] at hls₀'
+    obtain ⟨l₁, ls₁, rfl, hl₁, hls₁⟩ := layoutsAt_cons _ _ _ _ hls₀'
+    obtain ⟨l₂, ls₂, rfl, hl₂, hls₂⟩ := layoutsAt_cons _ _ _ _ hls₁
+    obtain rfl := layoutsAt_nil _ _ hls₂
+    rw [hK] at hl₁
+    obtain ⟨_, _, le, hlit, hle', hfit, rfl⟩ := layoutAt_array _ _ _ _ hl₁
+    cases hlit
+    rw [hle] at hle'
+    have hlele : le₀ = le := by injection hle'
+    subst hlele
+    have hl₂' : l₂ = .adt false [[.word, .word]] := by
+      have e : layoutAt (layoutF (maxDepth - 1)) (Ty.adt (N := N) (.builtin .range) [.scalar (.u .Usize)] []) =
+        .ok (.adt false [[.word, .word]]) := rfl
+      simp only [List.map_nil] at hl₂
+      rw [e] at hl₂; injection hl₂ with hl₂; exact hl₂.symm
+    subst hl₂'
+    simp only [FunRef.sig, FunRef.def, Prim.def, MutIndex.prim, subst, substs, hsc, Ty.result.injEq] at hout'
+    have hpT : (targs.getD 0 .unit).plain := plains_getD targs 0 hpt
+    have hlα : layout st.resolve α = .ok (.tuple [.slice le₀, .back (.block le₀ nn)]) := by
+      rw [layout_eq R C st hres, hout', hK]
+      simp only [layoutAt, layoutsAt, Bind.bind, Except.bind, hle, hfit, Ty.beq_refl', Ty.beq_slice_self,
+        Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      rfl
+    refine ⟨as, _, _, _, vs, sk, _, _, rfl, has, hvs, hk, hpα, hlα, (fun h => by cases h), fun env => rfl,
+      borrow_pack W₀ R C prog hctxb hA _ _ _
+      ⟨by omega, hr₃, hrC₃⟩ hndc
+      (fun x hx => ⟨(hrange₂ x hx).1, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
+      _ _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
+    obtain ⟨hsA, hpA, hrA, -⟩ := hA
+    rw [hvals] at hpA hrA
+    have hpa : pureE a' = true ∧ pureE s' = true ∧ pureE e' = true := by simpa using hpA
+    have hys := hmodel env
+    generalize hxe : xs' env = xe at hw hys
+    cases xe with | cons x₁ xe =>
+    cases xe with | cons x₂ xe =>
+    cases xe
+    obtain ⟨w₁, w₂, hr₁, ⟨w₃, w₄, hr₃, hr₄, rfl⟩, hws⟩ : ∃ w₁ w₂,
+        RepF (W₀.instW R C) fr s₁.mem (.block le₀ nn)
+          (Ty.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))) x₁ w₁ ∧
+        (∃ w₃ w₄, RepF (W₀.instW R C) fr s₁.mem (.adt false [[.word, .word]])
+          (Ty.adt (.builtin .range) [.scalar (.u .Usize)] []) x₂ w₃ ∧ w₄ = [] ∧ w₂ = w₃ ++ w₄) ∧
+        as.vals.map (pval s₁.loc) = w₁ ++ w₂ := hw
+    subst hr₄
+    have hr₃' := (Rep_range_usize hplat (W₀.instW R C) s₁.mem x₂ w₃).mp hr₃.1
+    subst hr₃'
+    -- the model: the sub-slice and the backward function
+    generalize hyv : h₁ ▸ (args.denote env).toHList = ys at hxr hys
+    cases ys with | cons y₁ ys =>
+    cases ys with | cons y₂ ys =>
+    cases ys
+    obtain ⟨hy₁, hys₂⟩ := heq_hcons (denote_subst _ targs cargs (Ty.array (.var 0) (.var 0))).symm rfl hys
+    obtain ⟨hy₂, -⟩ := heq_hcons rfl rfl hys₂
+    have hy₂' := eq_of_heq hy₂
+    subst hy₂'
+    have hheq := heq_array_index_range_mut (tyAt_denote _ targs 0) (CArg.getD_map_denote _ cargs 0) y₁ x₁ hy₁ y₂
+    have hτα : α.denote (W₀.instW R C).env =
+        (Ty.tuple [.slice (targs.getD 0 .unit), .arrow (.slice (targs.getD 0 .unit))
+          (.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _))))]).denote (W₀.instW R C).env :=
+      denote_eq_of_subst W₀ R C hout'
+    have hbor := ofResult_heq hτα _ _ ((heq_eqRec_type h₂ _).trans hheq) xr hxr
+    obtain ⟨hab, hb, hval1, hval2⟩ := array_index_range_mut_back x₁ y₂ _ hbor
+    obtain ⟨off, rfl, hlen, htop, hsl⟩ := Rep_array_subslice (W₀.instW R C) s₁.mem le₀ nn (targs.getD 0 .unit)
+      (cargs.getD 0 (.lit 0 (Nat.zero_le _))) x₁ (cast hτα xr).1 _ _ hab hb hval1 _ hr₁.1
+    rw [hvals] at hws
+    simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, List.cons.injEq] at hws
+    obtain ⟨hwa, hws', hwe', -⟩ := hws
+    obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog
+      (fresh as.st [L.Expr.bin .add a' (.bin .mul s' (word le₀.size)), .bin .sub e' s', a', s', word 1].length).1
+      [.bin .add a' (.bin .mul s' (word le₀.size)), .bin .sub e' s', a', s', word 1] hlenc hndc
+      (by simp [pureE, pureE_word, hpa.1, hpa.2.1, hpa.2.2]) s₁ (fun loc hloc e he => by
+        have h1 : ∀ e, readsIn ctx st.next as.st.next e → pval loc e = pval s₁.loc e := fun e he' =>
+          pval_frame ctx st.next as.st.next s₁.loc loc
+            (fun ls' hls' x hx => hloc x (fun hxl => by
+              have := hctxb ls' hls' x hx; have := (hrange₂ x hxl).1; have := hsA.1; omega))
+            (fun x _ hx2 => hloc x (fun hxl => by have := (hrange₂ x hxl).1; omega)) e he'
+        have ha := h1 a' (hrA _ (by simp))
+        have hs := h1 s' (hrA _ (by simp))
+        have he' := h1 e' (hrA _ (by simp))
+        simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
+        rcases he with rfl | rfl | rfl | rfl | rfl
+        · simp only [pval, ha, hs, pval_word]
+        · simp only [pval, he', hs]
+        · exact ha
+        · exact hs
+        · rfl)
+    refine ⟨s₂, hrun₂, hm₂, hout₂, ?_, ?_⟩
+    · intro h; cases h
+    rw [hmap₂, hm₂]
+    have hok₁ := hok
+    have hbd : off + nn * le₀.size < 2 ^ 64 := Nat.lt_of_le_of_lt htop (Nat.lt_of_le_of_lt hok₁.1 hok₁.2)
+    have hn64 : nn < 2 ^ 64 := by have h32 : UScalar.cMax .Usize = 4294967295 := (by decide); omega
+    have hen : y₂.end.val ≤ nn := hlen ▸ hb
+    have hsk : y₂.start.val * le₀.size ≤ nn * le₀.size := Nat.mul_le_mul_right _ (by omega)
+    have e5 : [L.Expr.bin .add a' (.bin .mul s' (word le₀.size)), .bin .sub e' s', a', s', word 1].map (pval s₁.loc) =
+        [UInt64.ofNat (off + y₂.start.val * le₀.size), UInt64.ofNat (y₂.end.val - y₂.start.val),
+          UInt64.ofNat off, UInt64.ofNat y₂.start.val, boolWord true] := by
+      simp only [List.map_cons, List.map_nil, pval, L.BinOp.eval, pval_word, hwa, hws', hwe',
+        UInt64.ofNat_add, UInt64.ofNat_mul, UInt64.ofNat_sub hab]
+      rfl
+    rw [e5]
+    -- the sub-slice and the backward function read what the array reads
+    have hpC : (Ty.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _)))).plain := by
+      simpa [Ty.plain, Ty.plainB] using hpT
+    refine RepF.of_rep W₀ R C hres hlα hok ?_ fun _ a ha hf => (hr₁.2 hpC).2 a ha
+      (fpW_to_subslice _ _ _ _ _ _ hab hen hn64 hbd _ _ a hf)
+    refine (Rep_transport W₀ R C (α' := Ty.tuple [.slice (targs.getD 0 .unit), .arrow (.slice (targs.getD 0 .unit))
+      (.array (targs.getD 0 .unit) (cargs.getD 0 (.lit 0 (Nat.zero_le _))))]) hpα
+      (by simp [Ty.plain, Ty.plainB, Tys.plainB] at hpT ⊢; exact hpT) hout' xr _
+      (cast_heq hτα xr).symm s₁.mem _ _).mpr ?_
+    refine Eq.mpr (Rep_tuple (W₀.instW R C) s₁.mem _ [.slice le₀, .back (.block le₀ nn)] _ _) ?_
+    refine Eq.mpr (RepTuple_cons (W₀.instW R C) s₁.mem _ (.slice le₀) [.back (.block le₀ nn)] _ _ [] _) ?_
+    refine ⟨_, [UInt64.ofNat off, UInt64.ofNat y₂.start.val, boolWord true], hsl, ?_, rfl⟩
+    refine Eq.mpr (RepTuple_one (W₀.instW R C) s₁.mem _ _ _ _) ?_
+    refine Eq.mpr (Rep_back (W₀.instW R C) s₁.mem _ _ _ _ _ _) ?_
+    exact ⟨x₁, y₂.start.val, true, [UInt64.ofNat off], heq_of_eq hval2, Nat.le_trans hab hb, hr₁.1, rfl⟩
+  case arraySlice =>
+    split at h
+    all_goals first | contradiction | (simp [throw, throwThe, MonadExceptOf.throw, Except.bind] at h; done) | skip
+    rename_i a' _ hvals
+    dsimp only at h
+    generalize hmt : materialize as.st [a', word nn, a', word 0, word 0] = mt at h
+    obtain ⟨sc, cl, st₃⟩ := mt
+    simp only [Pure.pure, Except.pure] at h
+    split at h
+    · cases h
+    rename_i vs hvs
+    split at h
+    · cases h
+    rename_i r' hk
+    obtain ⟨sk, st'', _⟩ := r'
+    cases h
+    rw [materialize_eq] at hmt
+    simp only [Prod.mk.injEq] at hmt
+    obtain ⟨rfl, rfl, rfl⟩ := hmt
+    have hfc := fresh_spec as.st [a', word nn, a', word 0, word 0].length
     obtain ⟨hndc, hlenc, hrange₂, hn₃, hr₃, hrC₃⟩ := hfc
     -- the layouts
     obtain ⟨⟨le₀, hle₀, rfl⟩, hn', hK'⟩ := primArgs_ok as.st R C (hA.1.res hres) (hA.1.resC hresC) targs cargs ke nn hkn
@@ -4628,7 +4880,7 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
       borrow_pack W₀ R C prog hctxb hA _ _ _
       ⟨by omega, hr₃, hrC₃⟩ hndc
       (fun x hx => ⟨(hrange₂ x hx).1, by rw [hn₃]; exact (hrange₂ x hx).2⟩)
-      _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
+      _ _ (fun env xr hxr fr s₁ hok hw => ?_)⟩
     obtain ⟨hsA, hpA, hrA, -⟩ := hA
     rw [hvals] at hpA hrA
     have hpa : pureE a' = true := by simpa using hpA
@@ -4658,20 +4910,22 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
     have hbor := ofResult_heq hτα _ _ ((heq_eqRec_type h₂ _).trans
       (heq_to_slice_mut (tyAt_denote _ targs 0) (CArg.getD_map_denote _ cargs 0) y₁ x₁ hy₁)) xr hxr
     rw [Result.ok.injEq] at hbor
-    obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog (fresh as.st [a', word nn, a'].length).1
-      [a', word nn, a'] hlenc hndc (by simp [pureE_word, hpa]) s₁ (fun loc hloc e he => by
+    obtain ⟨s₂, hrun₂, hm₂, hout₂, hmap₂⟩ := RunsTo.sets prog (fresh as.st [a', word nn, a', word 0, word 0].length).1
+      [a', word nn, a', word 0, word 0] hlenc hndc (by simp [pureE_word, hpa]) s₁ (fun loc hloc e he => by
         have h1 : ∀ e, readsIn ctx st.next as.st.next e → pval loc e = pval s₁.loc e := fun e he' =>
           pval_frame ctx st.next as.st.next s₁.loc loc
             (fun ls' hls' x hx => hloc x (fun hxl => by
               have := hctxb ls' hls' x hx; have := (hrange₂ x hxl).1; have := hsA.1; omega))
             (fun x _ hx2 => hloc x (fun hxl => by have := (hrange₂ x hxl).1; omega)) e he'
         simp only [List.mem_cons, List.mem_nil_iff, or_false] at he
-        rcases he with rfl | rfl | rfl
+        rcases he with rfl | rfl | rfl | rfl | rfl
         · exact h1 _ (hrA _ (by simp))
         · rfl
-        · exact h1 _ (hrA _ (by simp)))
+        · exact h1 _ (hrA _ (by simp))
+        · rfl
+        · rfl)
     refine ⟨s₂, hrun₂, hm₂, hout₂, ?_, ?_⟩
-    · rw [hlenc, hvals, List.map_drop, hmap₂]; simp
+    · intro h; cases h
     rw [hmap₂, hm₂]
     simp only [List.map_cons, List.map_nil, pval_word, hws]
     -- the slice and the backward function read what the array reads
@@ -4684,10 +4938,10 @@ theorem borrow_val {st : St N} (hres : st.resolve = subst R C) (hresC : st.resol
       ((cast_heq hτα xr).symm.trans (heq_of_eq hbor.symm)) s₁.mem _ _).mpr ?_
     refine Eq.mpr (Rep_tuple (W₀.instW R C) s₁.mem _ [.slice le₀, .back (.block le₀ nn)] _ _) ?_
     refine Eq.mpr (RepTuple_cons (W₀.instW R C) s₁.mem _ (.slice le₀) [.back (.block le₀ nn)] _ _ [] _) ?_
-    refine ⟨_, [UInt64.ofNat off], hsl, ?_, rfl⟩
+    refine ⟨_, [UInt64.ofNat off, UInt64.ofNat 0, UInt64.ofNat 0], hsl, ?_, rfl⟩
     refine Eq.mpr (RepTuple_one (W₀.instW R C) s₁.mem _ _ _ _) ?_
     refine Eq.mpr (Rep_back (W₀.instW R C) s₁.mem _ _ _ _ _ _) ?_
-    exact ⟨x₁, HEq.rfl, hr₁.1⟩
+    exact ⟨x₁, 0, false, [UInt64.ofNat off], HEq.rfl, Nat.zero_le _, hr₁.1, rfl⟩
 
 end
 

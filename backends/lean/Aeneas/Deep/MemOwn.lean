@@ -326,7 +326,7 @@ def elemPos : Prim → Nat
 def Summary.any : Summary := ⟨fun _ => true, fun _ => true⟩
 
 section
-variable {N F G : Type} [TypeNames N] [TVars N] [FunSigs F N] [GlobalNames G N] [DecidableEq N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [TVars N] [FunSigs F N] [GlobalSigs G N] [DecidableEq N] {σ : TyEnv}
   (oracle : F → List Bool → Summary)
 
 /-- A call, from the roots `rss` of its arguments (already checked, their stores `S`): the

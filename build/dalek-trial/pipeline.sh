@@ -3,7 +3,8 @@
 # models of `subtle`, SubtleModels.lean, the other models, Models.lean, the replacements,
 # ReplacementsDalek.lean, the tables as data, TablesDalek.lean by GenTables.py, and the variants
 # of the deep terms, VariantsDalek.lean), the coverage report, the C (compiled by cc) and the L
-# program at the configuration 64bit-tables, the closure of the two outputs.
+# program at the configuration 64bit-tables, the closure of the two outputs, the crate theorem in L
+# (TheoremDalek.lean).
 # Usage: pipeline.sh TAG [--translate]
 # (logs in *-TAG.log; --translate regenerates the Lean first with translate.sh).
 tag=${1:?usage: pipeline.sh TAG [--translate]}
@@ -45,4 +46,7 @@ head -1 "$trial/deepl-$tag.log"; grep -c "^fn " "$trial/l/dalek.l"
 # the closure of the two outputs (from the graphs the generators wrote), by the stages of the plan
 lake env lean "$trial/ClosureDalek.lean" > "$trial/closure-$tag.log" 2>&1; echo "CLOSURE EXIT: $?"
 grep "closure:" "$trial/closure-$tag.log"
+# the crate theorem in L at 64bit-tables (#deep_l_theorem: the definitions, their check, l_correct)
+lake env lean "$trial/TheoremDalek.lean" > "$trial/theorem-$tag.log" 2>&1; echo "THEOREM EXIT: $?"
+grep -o "#deep_l_theorem: [0-9]* definitions" "$trial/theorem-$tag.log"
 echo "ALL DONE"

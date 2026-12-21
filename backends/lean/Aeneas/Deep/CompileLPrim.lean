@@ -109,6 +109,211 @@ theorem uscalar_lt_word (ty : UScalarTy) (hty : ty ≠ .U128) (x : UScalar ty) :
     cases ty <;> first | exact absurd rfl hty | simp [UScalarTy.numBits, hplat]
   exact Nat.lt_of_lt_of_le this (Nat.pow_le_pow_right (by decide) h)
 
+/-- The ceiling division: the quotient, plus one when there is a remainder -/
+theorem ceilDiv_eq_div_add (a b : Nat) (hb : 0 < b) :
+    a ⌈/⌉ b = a / b + (if a % b = 0 then 0 else 1) := by
+  rw [Nat.ceilDiv_eq_add_pred_div]
+  have h := Nat.div_add_mod a b
+  have hr := Nat.mod_lt a hb
+  conv_lhs => rw [← h]
+  rw [show b * (a / b) + a % b + b - 1 = (a % b + b - 1) + b * (a / b) by omega,
+    Nat.add_mul_div_left _ _ hb, Nat.add_comm]
+  congr 1
+  split
+  · rename_i h0; rw [h0, Nat.zero_add]; exact Nat.div_eq_of_lt (by omega)
+  · rename_i h0
+    exact Nat.div_eq_of_lt_le (by omega) (by omega)
+
+include hplat in
+/-- `div_ceil` on the words of the scalars: the quotient, plus one when it times the divisor is
+not the dividend; the divisor is not zero when the model returns -/
+theorem div_ceil_word (ty : UScalarTy) (hty : ty ≠ .U128)
+    (x y v : UScalar ty) (hv : UScalar.div_ceil x y = .ok v) :
+    scalarWord (.u ty) y ≠ 0 ∧
+    scalarWord (.u ty) v = scalarWord (.u ty) x / scalarWord (.u ty) y +
+      L.Cmp.evalW .ne (scalarWord (.u ty) x) (scalarWord (.u ty) x / scalarWord (.u ty) y * scalarWord (.u ty) y) := by
+  have hx := uscalar_lt_word hplat ty hty x
+  have hy := uscalar_lt_word hplat ty hty y
+  simp only [UScalar.div_ceil] at hv
+  split at hv
+  · simp at hv
+  rename_i hy0
+  rw [Result.ok.injEq] at hv
+  subst hv
+  have hb : 0 < y.val := Nat.pos_of_ne_zero hy0
+  simp only [scalarWord_u, evalW_eq_boolWord, boolWord]
+  refine ⟨fun h => hy0 (by
+    have := congrArg UInt64.toNat h
+    rwa [UInt64.toNat_ofNat_of_lt' hy, UInt64.toNat_zero] at this), ?_⟩
+  have hq : UInt64.ofNat x.val / UInt64.ofNat y.val = UInt64.ofNat (x.val / y.val) := by
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_div, UInt64.toNat_ofNat_of_lt' hx, UInt64.toNat_ofNat_of_lt' hy,
+      UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx)]
+  have hqb : x.val / y.val * y.val ≤ x.val := Nat.div_mul_le_self _ _
+  have hm : UInt64.ofNat (x.val / y.val) * UInt64.ofNat y.val = UInt64.ofNat (x.val / y.val * y.val) := by
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_mul, UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx),
+      UInt64.toNat_ofNat_of_lt' hy, UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt hqb hx),
+      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hqb hx)]
+  rw [hq, hm]
+  have hxr : x.val = x.val / y.val * y.val + x.val % y.val := by
+    rw [Nat.mul_comm]; exact (Nat.div_add_mod _ _).symm
+  have hne : (L.Cmp.ne.eval (UInt64.ofNat x.val) (UInt64.ofNat (x.val / y.val * y.val))) =
+      decide (x.val % y.val ≠ 0) := by
+    simp only [L.Cmp.eval]
+    by_cases h0 : x.val % y.val = 0
+    · have : x.val = x.val / y.val * y.val := by omega
+      rw [← this]; simp [h0]
+    · have : UInt64.ofNat x.val ≠ UInt64.ofNat (x.val / y.val * y.val) := fun h => by
+        have := congrArg UInt64.toNat h
+        rw [UInt64.toNat_ofNat_of_lt' hx, UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt hqb hx)] at this
+        omega
+      rw [show decide (x.val % y.val ≠ 0) = true from decide_eq_true h0]
+      exact bne_iff_ne.mpr this
+  rw [hne, UScalar.ofNatCore_val_eq, ceilDiv_eq_div_add _ _ hb]
+  by_cases h0 : x.val % y.val = 0
+  · simp [h0]
+  · have hy1 : y.val ≠ 1 := fun h => h0 (by rw [h, Nat.mod_one])
+    have hq1 : x.val / y.val + 1 < 2 ^ 64 := by
+      have : x.val / y.val ≤ x.val / 2 := Nat.div_le_div_left (by omega) (by decide)
+      omega
+    simp only [h0, ↓reduceIte, ne_eq, not_false_eq_true, decide_true]
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat_of_lt' hq1,
+      UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx)]
+    simp only [UInt64.toNat_one]
+    exact (Nat.mod_eq_of_lt hq1).symm
+
+/-- The byte `i` of the little-endian bytes of a bit vector, as a number -/
+theorem toLEBytes_toNat {w : Nat} (v : BitVec w) (i : Nat) (hi : i < v.toLEBytes.length) :
+    (v.toLEBytes[i]'hi).toNat = v.toNat / 2 ^ (8 * i) % 256 := by
+  apply Nat.eq_of_testBit_eq
+  intro j
+  rw [show (256 : Nat) = 2 ^ 8 from rfl, Nat.testBit_mod_two_pow, Nat.testBit_div_two_pow]
+  by_cases hj : j < 8
+  · by_cases hw : 8 * i + j < w
+    · have := BitVec.toLEBytes_getElem_testBit v i j hi ⟨hj, hw⟩
+      simp only [Byte.testBit] at this
+      rw [this, BitVec.getElem_eq_testBit_toNat]
+      simp [hj, Nat.add_comm]
+    · have := BitVec.toLEBytes_getElem_testBit_eq_false v i j hi (Or.inr (by omega))
+      simp only [Byte.testBit] at this
+      rw [this]
+      simp only [hj, decide_true, Bool.true_and]
+      rw [Nat.add_comm]
+      exact (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le v.isLt (Nat.pow_le_pow_right (by decide) (by omega)))).symm
+  · have := BitVec.toLEBytes_getElem_testBit_eq_false v i j hi (Or.inl (by omega))
+    simp only [Byte.testBit] at this
+    rw [this]; simp [hj]
+
+/-- The word of byte `i` of the bytes of a bit vector, read off the word of its value -/
+theorem toLEBytes_word {w : Nat} (v : BitVec w) (hw : v.toNat < 2 ^ 64) (n : Usize)
+    (h : (v.toLEBytes.map (@UScalar.mk UScalarTy.U8)).length = n.val) (i : Nat)
+    (hi : i < (Std.Array.from (v.toLEBytes.map (@UScalar.mk UScalarTy.U8)) h).val.length) (h8 : 8 * i < 64) :
+    scalarWord (.u .U8) ((Std.Array.from (v.toLEBytes.map (@UScalar.mk UScalarTy.U8)) h).val[i]) =
+      (UInt64.ofNat v.toNat >>> UInt64.ofNat (8 * i)) &&& 255 := by
+  have hi' : i < v.toLEBytes.length := by simpa [Std.Array.from_val] using hi
+  simp only [Std.Array.from_val, List.getElem_map, scalarWord_u]
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_and, UInt64.toNat_shiftRight, UInt64.toNat_ofNat_of_lt' hw,
+    UInt64.toNat_ofNat_of_lt' (by omega : 8 * i < 2 ^ 64), Nat.mod_eq_of_lt h8,
+    show (255 : UInt64).toNat = 2 ^ 8 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod, Nat.shiftRight_eq_div_pow]
+  have hb := toLEBytes_toNat v i hi'
+  rw [UInt64.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (UScalar.mk (ty := .U8) v.toLEBytes[i]).hBounds
+    (by simp [UScalarTy.numBits]; decide))]
+  simpa [UScalar.val] using hb
+
+include hplat in
+/-- The bytes of an unsigned scalar (other than `u128` and `usize`): as many as the bytes of its
+type, each read off the word of the scalar -/
+theorem to_le_bytes_ok (ty : UScalarTy) (hty : ty ≠ .U128)
+    (hty' : ty ≠ .Usize) (x : UScalar ty) :
+    (toLeBytesOf ty x).val.length = bytesOf ty ∧
+    ∀ i (hi : i < (toLeBytesOf ty x).val.length),
+      scalarWord (.u .U8) ((toLeBytesOf ty x).val[i]) = (UInt64.ofNat x.val >>> UInt64.ofNat (8 * i)) &&& 255 := by
+  have hx := uscalar_lt_word hplat ty hty x
+  refine ⟨by rw [Std.Array.length_eq]; cases ty <;> rfl, fun i hi => ?_⟩
+  have hb : i < bytesOf ty := by rw [Std.Array.length_eq] at hi; cases ty <;> exact hi
+  have hb8 : bytesOf ty ≤ 8 := by cases ty <;> first | exact absurd rfl hty | decide
+  have hv : x.bv.toNat < 2 ^ 64 := by rw [UScalar.bv_toNat]; exact hx
+  cases ty <;> first | exact absurd rfl hty | exact absurd rfl hty' |
+    exact (toLEBytes_word x.bv hv _ _ i hi (by omega)).trans (by rw [UScalar.bv_toNat])
+
+/-- A list of bytes read as a number, the least significant first -/
+def bytesNat : List Nat → Nat
+  | [] => 0
+  | b :: bs => b + 256 * bytesNat bs
+
+theorem bytesNat_lt : ∀ (bs : List Nat), (∀ b ∈ bs, b < 256) → bytesNat bs < 2 ^ (8 * bs.length)
+  | [], _ => by simp [bytesNat]
+  | b :: bs, h => by
+    have hb := h b (by simp)
+    have ih := bytesNat_lt bs (fun x hx => h x (by simp [hx]))
+    show b + 256 * bytesNat bs < 2 ^ (8 * (bs.length + 1))
+    rw [show 8 * (bs.length + 1) = 8 + 8 * bs.length by ring, Nat.pow_add,
+      show (2 : Nat) ^ 8 = 256 from rfl]
+    omega
+
+/-- The bit vector of little-endian bytes, as a number -/
+theorem fromLEBytes_toNat : ∀ (l : List Byte), (BitVec.fromLEBytes l).toNat = bytesNat (l.map BitVec.toNat)
+  | [] => by simp [BitVec.fromLEBytes, bytesNat]
+  | b :: l => by
+    have ih := fromLEBytes_toNat l
+    have hr := bytesNat_lt (l.map BitVec.toNat) (fun x hx => by
+      simp only [List.mem_map] at hx; obtain ⟨y, _, rfl⟩ := hx; exact y.isLt)
+    simp only [List.length_map] at hr
+    have hb := b.isLt
+    unfold BitVec.fromLEBytes
+    simp only [List.length_cons, BitVec.toNat_or, BitVec.toNat_setWidth, BitVec.toNat_shiftLeft, ih,
+      List.map_cons, bytesNat]
+    have hn : 8 * (l.length + 1) = 8 * l.length + 8 := by ring
+    rw [hn, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hb (Nat.pow_le_pow_right (by decide) (by omega))),
+      Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hr (Nat.pow_le_pow_right (by decide) (by omega))),
+      Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by rw [Nat.pow_add]; exact Nat.mul_lt_mul_of_pos_right hr (by decide)),
+      Nat.lor_comm, ← Nat.shiftLeft_eq, ← Nat.shiftLeft_add_eq_or_of_lt hb, Nat.shiftLeft_eq]
+    simp only [show (2 : Nat) ^ 8 = 256 from rfl]
+    ring
+
+/-- The scalar of little-endian bytes (other than `u128` and `usize`): the number of the bytes -/
+theorem from_le_bytes_ok (ty : UScalarTy) (hty : ty ≠ .U128) (hty' : ty ≠ .Usize)
+    (a : Std.Array U8 (Usize.ofNat (bytesOf ty) (bytesOf_le ty))) :
+    (fromLeBytesOf ty a).val = bytesNat (a.val.map (fun b => b.val)) := by
+  have key : ∀ (w : Nat) (b : BitVec w) (h : 8 * (a.val.map U8.bv).length = w)
+      (hb : b = (BitVec.fromLEBytes (a.val.map U8.bv)).cast h), b.toNat = bytesNat (a.val.map (fun b => b.val)) := by
+    intro w b h hb
+    subst hb
+    rw [BitVec.toNat_cast, fromLEBytes_toNat, List.map_map]
+    rfl
+  have hlen : (a.val.map U8.bv).length = bytesOf ty := by
+    rw [List.length_map, Std.Array.length_eq]; cases ty <;> rfl
+  cases ty <;> first | exact absurd rfl hty | exact absurd rfl hty' |
+    exact key _ _ (by rw [hlen]; rfl) rfl
+
+/-- The number of at most eight bytes, computed in a word -/
+theorem pval_bytesL (loc : L.Locals) : ∀ (es : List L.Expr), (∀ e ∈ es, (pval loc e).toNat < 256) →
+    es.length ≤ 8 → pval loc (bytesL es) = UInt64.ofNat (bytesNat (es.map (fun e => (pval loc e).toNat)))
+  | [], _, _ => rfl
+  | e :: es, h, hl => by
+    have he := h e (by simp)
+    have hes : ∀ x ∈ es, (pval loc x).toNat < 256 := fun x hx => h x (by simp [hx])
+    have ih := pval_bytesL loc es hes (by simp at hl; omega)
+    have hlt := bytesNat_lt (es.map (fun e => (pval loc e).toNat)) (fun x hx => by
+      simp only [List.mem_map] at hx; obtain ⟨y, hy, rfl⟩ := hx; exact hes y hy)
+    simp only [List.length_map] at hlt
+    have hlen : es.length ≤ 7 := by simp at hl; omega
+    have h56 : bytesNat (es.map (fun e => (pval loc e).toNat)) < 2 ^ 56 :=
+      Nat.lt_of_lt_of_le hlt (Nat.pow_le_pow_right (by decide) (by omega))
+    simp only [bytesL, pval, L.BinOp.eval, ih, List.map_cons, bytesNat]
+    have hsz : UInt64.size = 2 ^ 64 := rfl
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_add, UInt64.toNat_shiftLeft, UInt64.toNat_ofNat_of_lt' (by omega),
+      show (word 8 : L.Expr) = .const 8 from rfl]
+    simp only [pval]
+    rw [show (8 : UInt64).toNat % 64 = 8 from rfl, Nat.shiftLeft_eq,
+      Nat.mod_eq_of_lt (by omega : bytesNat (es.map (fun e => (pval loc e).toNat)) * 2 ^ 8 < 2 ^ 64),
+      UInt64.toNat_ofNat_of_lt' (by omega)]
+    omega
+
 theorem heq_to_slice {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (a : Std.Array X n)
     (a' : Std.Array X' n') (h : HEq a a') : HEq (Std.Array.to_slice a) (Std.Array.to_slice a') := by
   subst hX hn; cases h; rfl
@@ -256,6 +461,37 @@ theorem Rep_set_array (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N
   · simp only [hij, ↓reduceIte]
     rw [hothers j (by omega) (Ne.symm hij)]
     exact hel j hj'
+
+/-- The backward function of a sub-slice from `lo`, applied: the array with the slice written
+from the element `lo`, as many elements as the array holds from there -/
+theorem Rep_setSlice_array (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (v : (Ty.array T K).denote W.env) (sl : Slice (T.denote W.env)) (lo : Nat) (hlen : (Std.Array.val v).length = n)
+    (wA wS : Nat → List L.Word)
+    (hel : ∀ (j : Nat) (hj : j < (Std.Array.val v).length), Rep W m le T (Std.Array.val v)[j] (wA j))
+    (hs : ∀ (j : Nat) (hj : j < (Slice.val sl).length), Rep W m le T (Slice.val sl)[j] (wS j))
+    (off : Nat) (hoff : off + n * le.size ≤ top m)
+    (hwords : ∀ j, j < n → heapWords m (off + j * le.size) le.size =
+      if lo ≤ j ∧ j < lo + min (Slice.val sl).length (n - lo) then wS (j - lo) else wA j)
+    (h : (List.setSlice! (Std.Array.val v) lo (Slice.val sl)).length = (K.denote W.consts).val) :
+    Rep W m (.block le n) (.array T K) (Std.Array.from (List.setSlice! (Std.Array.val v) lo (Slice.val sl)) h)
+      [UInt64.ofNat off] := by
+  rw [Rep_block]
+  refine ⟨off, rfl, by simp [Std.Array.from_val, hlen], hoff, fun j hj => ?_⟩
+  have hj' : j < n := by simpa [Std.Array.from_val, hlen] using hj
+  simp only [Std.Array.from_val]
+  rw [hwords j hj']
+  by_cases hm : lo ≤ j ∧ j < lo + min (Slice.val sl).length (n - lo)
+  · simp only [hm, and_self, ↓reduceIte]
+    have h1 : j - lo < (Slice.val sl).length := by omega
+    rw [List.getElem_setSlice!_middle _ _ _ _ ⟨hm.1, h1, by omega⟩]
+    exact hs (j - lo) h1
+  · simp only [hm, ↓reduceIte]
+    have hjv : j < (Std.Array.val v).length := by omega
+    by_cases hlt : j < lo
+    · rw [List.getElem_setSlice!_prefix _ _ _ _ ⟨hlt, hjv⟩]
+      exact hel j hjv
+    · rw [List.getElem_setSlice!_suffix _ _ _ _ ⟨by omega, hjv⟩]
+      exact hel j hjv
 
 /-- The setter at an index of a slice, applied -/
 theorem Rep_set_slice (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (v : Slice (T.denote W.env)) (i : Usize)
@@ -1246,6 +1482,63 @@ theorem Rep_subslice (W : WEnv N) (m : L.Mem) (le : Layout) (T : Ty N) (s v : (T
     have hget : (Slice.val v)[i] = (Slice.val s)[a + i] := by
       simp only [hv]; exact List.getElem_slice a b i _ ⟨hb, by rw [hvl] at hi; omega⟩
     rw [hget]; exact he
+
+/-- `&mut a[i..j]` on an array in the model: the elements `i` to `j`, within the array, and the
+backward function writing the slice back from `i` (`backFn` of a sub-slice) -/
+theorem array_index_range_mut_back {α : Type} {n : Usize} (a : Std.Array α n) (r : core.ops.range.Range Usize)
+    (x : Slice α × (Slice α → Std.Array α n))
+    (h : core.array.Array.index_mut
+      (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeUsizeSlice α)) a r = .ok x) :
+    r.start.val ≤ r.end.val ∧ r.end.val ≤ (Std.Array.val a).length ∧
+      Slice.val x.1 = (Std.Array.val a).slice r.start.val r.end.val ∧ x.2 = backFn a r.start.val true := by
+  unfold core.array.Array.index_mut at h
+  simp only [core.ops.index.IndexMutSlice, core.slice.index.Slice.index_mut,
+    core.slice.index.SliceIndexRangeUsizeSlice, core.slice.index.SliceIndexRangeUsizeSlice.index_mut] at h
+  split at h
+  · rename_i hb
+    simp only [bind_tc_ok, Result.ok.injEq] at h
+    subst h
+    have hl : Slice.val (Std.Array.to_slice a) = Std.Array.val a := to_slice_val a
+    refine ⟨by scalar_tac, by simp [Slice.length, hl] at hb; scalar_tac, by simp [hl], ?_⟩
+    funext o
+    simp only [backFn, ↓reduceIte]
+    have hlen : (List.setSlice! (Slice.val (Std.Array.to_slice a)) r.start.val (Slice.val o)).length =
+        (Std.Array.val a).length := by rw [List.length_setSlice!, hl]
+    unfold Std.Array.from_slice
+    rw [dif_pos (by simp only [Slice.from_val]; rw [hlen, Std.Array.length_eq])]
+    simp only [Slice.from_val, hl]
+  · simp at h
+
+/-- The elements `a` to `b` of an array, as a slice: from the element `a` of the block -/
+theorem Rep_array_subslice (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)
+    (x : (Ty.array T K).denote W.env) (v : (Ty.slice T).denote W.env) (a b : Nat) (hab : a ≤ b)
+    (hb : b ≤ (Std.Array.val x).length) (hv : Slice.val v = (Std.Array.val x).slice a b) (ws : List L.Word)
+    (h : Rep W m (.block le n) (.array T K) x ws) :
+    ∃ off, ws = [UInt64.ofNat off] ∧ (Std.Array.val x).length = n ∧ off + n * le.size ≤ top m ∧
+      Rep W m (.slice le) (.slice T) v [UInt64.ofNat (off + a * le.size), UInt64.ofNat (b - a)] := by
+  rw [Rep_block] at h
+  obtain ⟨off, rfl, hlen, htop, hel⟩ := h
+  have hvl : (Slice.val v).length = b - a := by rw [hv, List.slice_length]; omega
+  refine ⟨off, rfl, hlen, htop, ?_⟩
+  rw [Rep_slice]
+  refine ⟨off + a * le.size, by rw [hvl], ?_, fun i hi => ?_⟩
+  · have hk : a * le.size + (b - a) * le.size ≤ n * le.size := by
+      rw [← Nat.add_mul]; exact Nat.mul_le_mul_right _ (by omega)
+    rw [hvl]; omega
+  · have hi' : a + i < (Std.Array.val x).length := by rw [hvl] at hi; omega
+    have he := hel (a + i) hi'
+    rw [Nat.add_mul, ← Nat.add_assoc] at he
+    have hget : (Slice.val v)[i] = (Std.Array.val x)[a + i] := by
+      simp only [hv]; exact List.getElem_slice a b i _ ⟨hb, by rw [hvl] at hi; omega⟩
+    rw [hget]; exact he
+
+/-- The mutable indexing of an array by a range, at two equal types, the same run -/
+theorem heq_array_index_range_mut {X X' : Type} {n n' : Usize} (hX : X = X') (hn : n = n') (v : Std.Array X n)
+    (v' : Std.Array X' n') (hv : HEq v v') (r : core.ops.range.Range Usize) :
+    HEq (core.array.Array.index_mut (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeUsizeSlice X))
+      v r) (core.array.Array.index_mut (core.ops.index.IndexMutSlice (core.slice.index.SliceIndexRangeUsizeSlice X'))
+      v' r) := by
+  subst hX hn; cases hv; rfl
 
 /-- A slice with the elements of an array: the offset of the array's block, and its length -/
 theorem Rep_array_as_slice (W : WEnv N) (m : L.Mem) (le : Layout) (n : Nat) (T : Ty N) (K : CArg)

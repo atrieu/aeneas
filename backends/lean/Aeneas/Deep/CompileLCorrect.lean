@@ -205,6 +205,14 @@ theorem sizeOf_getD_le : ∀ (vs : List (List Layout)) (v : Nat), sizeOf (vs[v]?
     simp only [List.getElem?_cons_succ, List.cons.sizeOf_spec]
     omega
 
+/-- The backward function of the borrow of an array as a slice (`Array.from_slice`), or, when
+`sub`, of the borrow of its sub-slice from `lo`: the slice written back from `lo`
+(`List.setSlice!`, as many elements as the array holds from there) -/
+def backFn {α : Type} {n : Usize} (a : Std.Array α n) (lo : Nat) (sub : Bool) : Slice α → Std.Array α n :=
+  if sub then fun s => Std.Array.from (List.setSlice! (Std.Array.val a) lo (Slice.val s))
+    (by rw [List.length_setSlice!, Std.Array.length_eq])
+  else Std.Array.from_slice a
+
 mutual
   /-- A value `x` of the type `τ`, at the layout `l`, is represented in the memory `m` by
   the words `ws`. A scalar, a boolean, a unit, a character is its word; a tuple the
@@ -218,7 +226,8 @@ mutual
   at an index, within the container: the borrow read it; `HEq` as the descriptor of its
   argument may differ from the element's, the compiler checks that they agree when it lays
   the closure out) the words of the container then the index, and that of the borrow of an
-  array as a slice (`Array.from_slice`) the words of the array; a slice iterator the words
+  array as a slice or of a sub-slice of it (`backFn`) the words of the array, the start of the
+  sub-slice and whether it is one; a slice iterator the words
   of its slice then its index, within the slice; a scalar wider than a word its limbs. -/
   def Rep (W : WEnv N) (m : L.Mem) : (l : Layout) → (τ : Ty N) → τ.denote W.env → List L.Word → Prop
     | l, .var i, x, ws => W.rep i l m x ws
@@ -266,8 +275,9 @@ mutual
         HEq f (alloc.vec.Vec.set v i) ∧ i.val < (alloc.vec.Vec.val v).length ∧
         Rep W m lc (.adt (.builtin .vec) [τ] []) v wv ∧ ws = wv ++ [UInt64.ofNat i.val]
     | .back lb, .arrow _ (.array τ k), f, ws =>
-      ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)),
-        HEq f (Std.Array.from_slice a) ∧ Rep W m lb (.array τ k) a ws
+      ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)) (lo : Nat) (sub : Bool) (wa : List L.Word),
+        HEq f (backFn a lo sub) ∧ lo ≤ (Std.Array.val a).length ∧ Rep W m lb (.array τ k) a wa ∧
+        ws = wa ++ [UInt64.ofNat lo, boolWord sub]
     | .limbs n, .scalar ty, x, ws => ws = limbsOf n (scalarNat ty x)
     | .iter le, .adt (.builtin .sliceIter) [τ] [], it, ws =>
       ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice it)).length,
@@ -386,8 +396,9 @@ theorem Rep_setter_vec (lc : Layout) (α τ : Ty N) (f : (Ty.arrow α (.adt (.bu
         Rep W m lc (.adt (.builtin .vec) [τ] []) v wv ∧ ws = wv ++ [UInt64.ofNat i.val] := by rw [Rep]
 theorem Rep_back (lb : Layout) (α τ : Ty N) (k : CArg) (f : (Ty.arrow α (.array τ k)).denote W.env) :
     Rep W m (.back lb) (.arrow α (.array τ k)) f ws =
-      ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)),
-        HEq f (Std.Array.from_slice a) ∧ Rep W m lb (.array τ k) a ws := by rw [Rep]
+      ∃ (a : Std.Array (τ.denote W.env) (k.denote W.consts)) (lo : Nat) (sub : Bool) (wa : List L.Word),
+        HEq f (backFn a lo sub) ∧ lo ≤ (Std.Array.val a).length ∧ Rep W m lb (.array τ k) a wa ∧
+        ws = wa ++ [UInt64.ofNat lo, boolWord sub] := by rw [Rep]
 theorem Rep_iter (le : Layout) (τ : Ty N) (it : (Ty.adt (.builtin .sliceIter) [τ] []).denote W.env) :
     Rep W m (.iter le) (.adt (.builtin .sliceIter) [τ] []) it ws =
       ∃ off : Nat, ws = [UInt64.ofNat off, UInt64.ofNat (Slice.val (core.slice.iter.Iter.slice it)).length,
@@ -712,9 +723,9 @@ theorem mono_aux : ∀ (n : Nat),
         cases β <;> (try rep_absurd hr)
         rename_i τ k
         rw [Rep_back] at hr ⊢
-        obtain ⟨a, hf, ha⟩ := hr
-        refine ⟨a, hf, ?_⟩
-        exact ihR W hW lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a ws m m' hm ha
+        obtain ⟨a, lo, sub, wa, hf, hlo, ha, rfl⟩ := hr
+        refine ⟨a, lo, sub, wa, hf, hlo, ?_, rfl⟩
+        exact ihR W hW lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a wa m m' hm ha
       -- a slice iterator
       · rename_i le T targs cargs
         cases T with
@@ -1000,8 +1011,9 @@ theorem agree_aux : ∀ (n : Nat),
         cases β <;> (try (simp only [Rep]; done))
         rename_i τ k
         rw [Rep_back, Rep_back]
-        exact exists_congr fun a => and_congr_right fun _ =>
-          ihR T C r₁ r₂ hr lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a ws m
+        exact exists_congr fun a => exists_congr fun lo => exists_congr fun sub => exists_congr fun wa =>
+          and_congr_right fun _ => and_congr_right fun _ => and_congr_left fun _ =>
+          ihR T C r₁ r₂ hr lb (by have := Layout.back.sizeOf_spec lb; omega) (.array τ k) a wa m
       · rename_i le T' targs cargs
         cases T' with
         | crate _ => simp only [Rep]
@@ -1110,6 +1122,14 @@ theorem heq_vec_set {A A' : Type} (hA : A = A') {v : alloc.vec.Vec A} {v' : allo
 
 theorem heq_from_slice {A A' : Type} (hA : A = A') {n n' : Usize} (hn : n = n') {a : Std.Array A n}
     {a' : Std.Array A' n'} (h : HEq a a') : HEq (Std.Array.from_slice a) (Std.Array.from_slice a') := by
+  subst hA; subst hn; cases h; rfl
+
+theorem heq_backFn {A A' : Type} (hA : A = A') {n n' : Usize} (hn : n = n') {a : Std.Array A n}
+    {a' : Std.Array A' n'} (h : HEq a a') (lo : Nat) (sub : Bool) : HEq (backFn a lo sub) (backFn a' lo sub) := by
+  subst hA; subst hn; cases h; rfl
+
+theorem heq_array_length {A A' : Type} (hA : A = A') {n n' : Usize} (hn : n = n') {a : Std.Array A n}
+    {a' : Std.Array A' n'} (h : HEq a a') : (Std.Array.val a).length = (Std.Array.val a').length := by
   subst hA; subst hn; cases h; rfl
 
 /-- Two bounded quantifications over the elements of two lists, pointwise equivalent -/
@@ -1299,14 +1319,16 @@ theorem back_subst (lb : Layout) (α τ : Ty N) (k : CArg) (hτ : τ.plain) (hf 
   have hn : CArg.denote (W.inst targs cargs f).consts k = CArg.denote W.consts (substCArg cargs k) := by
     show CArg.denote _ k = CArg.denote _ (substCArg cargs k); rw [CArg.denote_substCArg]
   constructor
-  · rintro ⟨a, hfa, ha⟩
-    refine ⟨cast (by rw [hA, hn]) a, ?_, ?_⟩
-    · exact (hx.symm.trans hfa).trans (heq_from_slice hA hn (cast_heq _ _).symm)
-    · exact (ih hτ _ rfl a _ (cast_heq _ _).symm hf m ws).mp ha
-  · rintro ⟨a', hfa, ha⟩
-    refine ⟨cast (by rw [hA, hn]) a', ?_, ?_⟩
-    · exact (hx.trans hfa).trans (heq_from_slice hA.symm hn.symm (cast_heq _ _).symm)
-    · exact (ih hτ _ rfl _ a' (cast_heq _ _) hf m ws).mpr ha
+  · rintro ⟨a, lo, sub, wa, hfa, hlo, ha, rfl⟩
+    refine ⟨cast (by rw [hA, hn]) a, lo, sub, wa, ?_, ?_, ?_, rfl⟩
+    · exact (hx.symm.trans hfa).trans (heq_backFn hA hn (cast_heq _ _).symm lo sub)
+    · rw [← heq_array_length hA hn (cast_heq _ _).symm]; exact hlo
+    · exact (ih hτ _ rfl a _ (cast_heq _ _).symm hf m wa).mp ha
+  · rintro ⟨a', lo, sub, wa, hfa, hlo, ha, rfl⟩
+    refine ⟨cast (by rw [hA, hn]) a', lo, sub, wa, ?_, ?_, ?_, rfl⟩
+    · exact (hx.trans hfa).trans (heq_backFn hA.symm hn.symm (cast_heq _ _).symm lo sub)
+    · rw [← heq_array_length hA.symm hn.symm (cast_heq _ _).symm]; exact hlo
+    · exact (ih hτ _ rfl _ a' (cast_heq _ _) hf m wa).mpr ha
 
 /-- Close a goal whose hypothesis `h` is a representation at a descriptor of the wrong
 shape (possibly with the substitution of the instance applied) -/
@@ -2054,9 +2076,10 @@ theorem length_aux : ∀ (n : Nat),
               (layoutAt_array_ok _ τ n' hn le hle hfit) hv
             simp only [List.length_append, List.length_singleton, this, Layout.size]
           · rw [Rep_back] at hr
-            obtain ⟨a', -, ha⟩ := hr
-            exact ihw W (.block le n') (by have := Layout.back.sizeOf_spec (Layout.block le n'); omega) _ a' ws m (k + 1)
+            obtain ⟨a', lo, sub, wa, -, -, ha, rfl⟩ := hr
+            have := ihw W (.block le n') (by have := Layout.back.sizeOf_spec (Layout.block le n'); omega) _ a' wa m (k + 1)
               (layoutAt_array_ok _ τ n' hn le hle hfit) ha
+            simp only [List.length_append, List.length_cons, List.length_nil, this, Layout.size]
           · rw [Rep_setter_slice] at hr
             obtain ⟨v, i, wv, -, -, hv, rfl⟩ := hr
             have := ihw W (.slice le) (by have := Layout.setter.sizeOf_spec (Layout.slice le); omega) _ v wv m (k + 1)
@@ -2499,7 +2522,7 @@ theorem checkSig_ok (st : St N) (f : FunRef F) (targs : List (Ty N)) (cargs : Li
 end
 
 section
-variable {F G : Type} [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
+variable {F G : Type} [FunSigs F N] [GlobalSigs G N] [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-! ## Towards the expression theorem
 

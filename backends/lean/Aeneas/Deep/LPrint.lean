@@ -38,7 +38,7 @@ def roundTrip (p : L.Prog) : Bool :=
   | .error _ => false
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] [Repr N] [Repr F] [Repr G]
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] [Repr N] [Repr F] [Repr G]
   [DecidableEq N]
 
 /-- The graph of the program, for the measure of its closure (`Closure.lean`): every instance

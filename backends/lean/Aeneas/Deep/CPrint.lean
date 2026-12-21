@@ -453,7 +453,7 @@ end
 /-! ## Expressions and statements -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
   [Repr N] [Repr F] [Repr G]
 
 /-- The prototype of a function instance (registered for the translation unit): the
@@ -1159,7 +1159,7 @@ def printFunction [DecidableEq N] {Γ : List (Ty N)} {τ : Ty N} (summ : F → L
 /-- A deep term of the crate, packaged for `program`: its C base name, the numbers of its
 type and const-generic parameters (the term is given at some interpretation of them,
 which the printer ignores), and the term -/
-structure AnyDeep (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalNames G N] where
+structure AnyDeep (N F G : Type) [TypeNames N] [FunSigs F N] [GlobalSigs G N] where
   name : String
   nTypes : Nat
   nConsts : Nat
@@ -1408,16 +1408,16 @@ def sigFunSigs (F N : Type) [TypeNames N] (sig : F → Sig N) : FunSigs F N :=
   ⟨sig⟩
 
 set_option warn.classDefReducibility false in
-/-- A global table with the given types and no values -/
-unsafe def sigGlobalNames (G N : Type) [TypeNames N] (ty : G → Ty N) : GlobalNames G N :=
-  ⟨fun g => ⟨ty g, fun _ => unsafeCast ()⟩⟩
+/-- The types of a global table, given (the terms need nothing else) -/
+def sigGlobalSigs (G N : Type) [TypeNames N] (ty : G → Ty N) : GlobalSigs G N :=
+  ⟨ty⟩
 
 set_option warn.classDefReducibility false in
 def dummyFunSigs (F N : Type) [TypeNames N] : FunSigs F N :=
   ⟨fun _ => ⟨[], .unit⟩⟩
 
 set_option warn.classDefReducibility false in
-def dummyGlobalNames (G N : Type) [TypeNames N] : GlobalNames G N :=
-  ⟨fun _ => ⟨.unit, fun _ => ()⟩⟩
+def dummyGlobalSigs (G N : Type) [TypeNames N] : GlobalSigs G N :=
+  ⟨fun _ => .unit⟩
 
 end Aeneas.Deep.CPrint

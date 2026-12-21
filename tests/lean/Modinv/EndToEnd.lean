@@ -236,7 +236,8 @@ crate (which arrays each stores into in place, §7), which the driver infers, ca
 the namespace of the crate: `lDefs`, its definitions, callees first; `lSumm`, their summaries;
 `lProg`, their L program (each function is `compile` then `compileFn` of its deep term), with
 the three routines the compiler emits (two divisions and the allocator); and the theorem
-`l_correct` (§6). -/
+`l_correct` (§6). The three definitions with order comparisons bring the proof of their
+instances (the others need none). -/
 
 /--
 info: #deep_l_theorem: 24 definitions, callees first: P, carry_pass_loop_body, carry_pass_loop,
@@ -244,6 +245,7 @@ carry_pass, carry_loop_body, carry_loop, carry, to_limbs_loop_body, to_limbs_loo
 mul_limbs_loop0_loop0_body, mul_limbs_loop0_loop0, mul_limbs_loop0_body, mul_limbs_loop0,
 mul_limbs, pow_limbs_loop_body, pow_limbs_loop, pow_limbs, of_limbs_loop_body, of_limbs_loop,
 of_limbs, pow_mod, inv_mod, mul_mod
+with the proof of their comparisons: carry_loop_body, mul_limbs_loop0_loop0_body, pow_limbs_loop_body
 -/
 #guard_msgs in
 #deep_l_theorem modinv
@@ -339,7 +341,8 @@ each L function of `lProg` meets its contract (`CalleeOKV`) for the denotation o
 term. No hypothesis but the platform (`usize` is 64 bits). -/
 
 example (hplat : System.Platform.numBits = 64) : ∀ i (hi : i < lDefs.length),
-    CalleeOKV WEnv.closed lDefs[i].R lDefs[i].C lProg lDefs[i].name (lSumm lDefs[i].name) lDefs[i].model :=
+    CalleeOKV WEnv.closed lDefs[i].R lDefs[i].C lProg lDefs[i].name (lSumm lDefs[i].name)
+      (fun xs => lDefs[i].e.denote xs) :=
   l_correct hplat
 
 /-! It is the composition of the steps above, for each definition, callees first
@@ -382,8 +385,8 @@ theorem scalarWord_u64 (x : U64) : scalarWord (.u .U64) x = UInt64.ofBitVec x.bv
   simp [scalarWord]
 
 -- the definitions, callees first: `inv_mod` is the 23rd, `mul_limbs` the 15th
-#guard (lDefs.map DefInst.name)[22]? == some "inv_mod"
-#guard (lDefs.map DefInst.name)[14]? == some "mul_limbs"
+#guard (lDefs.map SDef.name)[22]? == some "inv_mod"
+#guard (lDefs.map SDef.name)[14]? == some "mul_limbs"
 
 /-- **End to end, on words.** Whenever the Rust function `inv_mod` (its model) returns `v` on
 `a`, in any well-formed arena with enough free words, some fuel runs the L function `inv_mod`
@@ -643,9 +646,9 @@ def fns : List (AnyDeep TypeName FunName GlobalName) := [
 #guard lDefs.all fun d => ((compileCrate fns).prog.lookup d.name).map reprStr == (lProg.lookup d.name).map reprStr
 
 /-! **What it all rests on.** The Lean kernel; `propext`, `Classical.choice`, `Quot.sound` and
-the axioms of `bv_decide` for the compilers' theorems; three evaluations by the compiled code
-for `l_correct` (`native_decide`: each definition compiles, the names are distinct, the
-constant consumes nothing); the translation of Rust to the model (Charon and Aeneas), which
+the axioms of `bv_decide` for the compilers' theorems; one evaluation by the compiled code
+for `l_correct` (`native_decide`: the check of all the definitions, `l_check`: their IR, their
+call sites, their compilation to L, their names); the translation of Rust to the model (Charon and Aeneas), which
 every proof about the model trusts; and, from L down, con-agua's theorem and its trust base. -/
 
 end modinv

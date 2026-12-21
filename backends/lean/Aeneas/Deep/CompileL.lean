@@ -76,8 +76,9 @@ inductive Layout where
   /-- The backward function of a mutable borrow of an element (`IR.MutIndex`): the setter
   at an index, represented by the words of the container it captured, then the index -/
   | setter (container : Layout)
-  /-- The backward function of the borrow of an array as a slice (`Array.from_slice`):
-  the words of the array it captured -/
+  /-- The backward function of the borrow of an array as a slice (`Array.from_slice`), or of a
+  sub-slice of it (the slice written back from its start): the words of the array it captured,
+  the start of the sub-slice, and `1` for a sub-slice (`0` for the whole array) -/
   | back (array : Layout)
   /-- A slice iterator (`slice::Iter<T>`): three words, the slice (the offset and the
   length) then the index of the next element -/
@@ -97,7 +98,7 @@ mutual
     | .block _ _ => 1
     | .slice _ => 2
     | .setter c => c.size + 1
-    | .back b => b.size
+    | .back b => b.size + 2
     | .iter _ => 3
     | .limbs n => n
   def Layout.sizes : List Layout → Nat
@@ -510,10 +511,18 @@ def storeWords (base i : L.Expr) (k : Nat) (vs : List L.Expr) : List L.Stmt :=
 /-- The copy of `n` words from the block at `src` to the block at `dst` -/
 def copyBlock (dst src n : L.Expr) : L.Stmt := .copy64 (.plain HEAP) dst (.plain HEAP) src n
 
+/-- The number of the bytes `ws` (one per word), the least significant first -/
+def bytesL : List L.Expr → L.Expr
+  | [] => word 0
+  | w :: ws => .bin .add w (.bin .shl (bytesL ws) (word 8))
+
+/-- The bytes of the word `x`, the least significant first -/
+def byteL (x : L.Expr) (i : Nat) : L.Expr := .bin .and (.bin .shr x (word (8 * i))) (word 255)
+
 /-! ## The compiler -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
   [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The naming context: the locals of every variable of `Γ`, innermost first -/
@@ -806,6 +815,26 @@ def prim (as : Val N) (p : Prim) (targs : List (Ty N)) (cargs : List CArg) : E (
   | .cmp ty, [a, b] =>
     if ty = .I128 then throw "Ord::cmp on i128" else
     pure { as with vals := [.bin .add (.cmpw .sle b a) (.cmpw .slt b a)] }
+  -- `to_le_bytes`: a fresh block of the bytes, the least significant first (`u128` and `usize`
+  -- are not generated)
+  | .toLeBytes ty, [x] =>
+    if ty = .U128 ∨ ty = .Usize then throw "to_le_bytes on u128 or usize" else
+    let bs := (List.range (bytesOf ty)).map (byteL x)
+    let (sa, o, st) := allocTo st (word (bytesOf ty * 1))
+    pure { stmts := as.stmts ++ sa ++ (List.range (bytesOf ty)).flatMap
+             (fun i => storeWords (.var o) (word i) 1 ((bs.drop i).take 1)), vals := [.var o], st }
+  -- `from_le_bytes`: the bytes loaded, then their number
+  | .fromLeBytes ty, [a] =>
+    if ty = .U128 ∨ ty = .Usize then throw "from_le_bytes on u128 or usize" else
+    let (sl, ls, st) := loadWords st a (word 0) (bytesOf ty)
+    pure { stmts := as.stmts ++ sl, vals := [bytesL (vars ls)], st }
+  -- `div_ceil`: the quotient (`__udiv64`), plus one when it times the divisor is not the
+  -- dividend (the model fails on a zero divisor)
+  | .divCeil ty, [a, b] =>
+    if ty = .U128 then throw "div_ceil on u128" else
+    let (sc, ls, st) := callTo st "__udiv64" 1 [a, b]
+    pure { stmts := as.stmts ++ sc,
+           vals := [.bin .add (.var ls.head!) (.cmpw .ne a (.bin .mul (.var ls.head!) b))], st }
   | _, _ => throw s!"the primitive {reprStr p} is not supported"
 
 /-- A call on the values `as` of its arguments: the crate functions and the primitives of
@@ -835,12 +864,20 @@ mutual
       let va ← expr st ctx a
       let st := va.st
       match lfun with
-      | .back (.block _ n) =>
-        -- `Array.from_slice`: the slice when it has the length, the captured array otherwise
-        let [a] := lf | throw "closure"
+      | .back (.block le n) =>
+        -- `Array.from_slice` (the whole array borrowed): the slice when it has the length, the
+        -- captured array otherwise; a sub-slice from `lo`: a copy of the array, the slice
+        -- written from the element `lo`, as many elements as the array holds from there
+        let [a, lo, sub] := lf | throw "closure"
         let [so, slen] := va.vals | throw "closure"
-        let (o, st) := fresh1 st
-        pure { stmts := va.stmts ++ [.set o (.var a), .ite (.cmp .eq slen (word n)) (.set o so) .skip],
+        let (c, st) := fresh1 st
+        let (sa, o, st) := allocTo st (word (n * le.size))
+        pure { stmts := va.stmts ++ [.ite (.cmp .eq (.var sub) (word 0))
+                 (seqOf [.set o (.var a), .ite (.cmp .eq slen (word n)) (.set o so) .skip])
+                 (seqOf (sa ++ [copyBlock (.var o) (.var a) (word (n * le.size)),
+                   .set c (.bin .sub (word n) (.var lo)), .ite (.cmp .ult slen (.var c)) (.set c slen) .skip,
+                   copyBlock (.bin .add (.var o) (.bin .mul (.var lo) (word le.size))) so
+                     (.bin .mul (.var c) (word le.size))]))],
                vals := [.var o], st }
       | .setter (.block le n) =>
         let [a, i] := lf | throw "closure"
@@ -961,7 +998,7 @@ mutual
     | .global g targs cargs τ _ => do
       let n ← slots st.resolve τ
       let (targs', cargs') := resolveArgs st targs cargs
-      checkTy st τ (subst targs' cargs' (GlobalNames.ty (N := N) g))
+      checkTy st τ (subst targs' cargs' (GlobalSigs.ty (N := N) g))
       let (name, st) := crateInst st (ctorName g) targs cargs
       let (ss, ls, st) := callTo st name n []
       pure { stmts := ss, vals := vars ls, st }
@@ -1507,7 +1544,7 @@ mutual
     | .global g targs cargs τ _ => do
       let n ← slots st.resolve τ
       let (targs', cargs') := resolveArgs st targs cargs
-      checkTy st (.result τ) (subst targs' cargs' (GlobalNames.ty (N := N) g))
+      checkTy st (.result τ) (subst targs' cargs' (GlobalSigs.ty (N := N) g))
       let (name, st) := crateInst st (ctorName g) targs cargs
       let (ss, ls, st) := callTo st name n []
       pure (ss ++ yield d (vars ls), st, (summ name).owned)
@@ -1590,7 +1627,14 @@ mutual
           let (sc, cl, st) := materialize st as.vals
           pure (sl ++ sc, el ++ cl, st)
         | .arraySlice, [a] =>
-          let (sc, cl, st) := materialize as.st [a, word n, a]
+          -- the slice (the array, its length), the backward function (the array, the start
+          -- `0`, the whole array)
+          let (sc, cl, st) := materialize as.st [a, word n, a, word 0, word 0]
+          pure (sc, cl, st)
+        | .arraySubslice, [a, s, e] =>
+          -- the sub-slice (from the element `s`, of the length of the range), the backward
+          -- function (the array, the start `s`, a sub-slice; the model fails out of the bounds)
+          let (sc, cl, st) := materialize as.st [.bin .add a (.bin .mul s (word ke)), .bin .sub e s, a, s, word 1]
           pure (sc, cl, st)
         | _, _ => throw "borrow"
       let vs ← bindPat st.resolve p ls
@@ -1665,7 +1709,7 @@ def urem : L.FunDecl := {
 /-! ## The crate -/
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N]
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N]
   [Repr N] [Repr F] [Repr G] [DecidableEq N]
 
 /-- The outcome of compiling a crate: the program, the functions not compiled (with the

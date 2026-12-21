@@ -37,7 +37,7 @@ mutual
     | .iter le, ws, a => blockAt (ws.headD 0).toNat ((ws.getD 1 0).toNat * le.size) a ∨
         ∃ i, i < (ws.getD 1 0).toNat ∧ fpW m le (heapWords m ((ws.headD 0).toNat + i * le.size) le.size) a
     | .setter lc, ws, a => fpW m lc ws.dropLast a
-    | .back lb, ws, a => fpW m lb ws a
+    | .back lb, ws, a => fpW m lb ws.dropLast.dropLast a
   termination_by l _ _ => sizeOf l
   decreasing_by all_goals first
     | decreasing_tactic
@@ -74,7 +74,7 @@ theorem fpW_iter (le : Layout) : fpW m (.iter le) ws a =
       ∃ i, i < (ws.getD 1 0).toNat ∧ fpW m le (heapWords m ((ws.headD 0).toNat + i * le.size) le.size) a) := by
   rw [fpW]
 theorem fpW_setter (lc : Layout) : fpW m (.setter lc) ws a = fpW m lc ws.dropLast a := by rw [fpW]
-theorem fpW_back (lb : Layout) : fpW m (.back lb) ws a = fpW m lb ws a := by rw [fpW]
+theorem fpW_back (lb : Layout) : fpW m (.back lb) ws a = fpW m lb ws.dropLast.dropLast a := by rw [fpW]
 theorem fpWs_nil : fpWs m [] ws a = False := by rw [fpWs]
 theorem fpWs_cons (l : Layout) (ls : List Layout) :
     fpWs m (l :: ls) ws a = (fpW m l (ws.take l.size) a ∨ fpWs m ls (ws.drop l.size) a) := by rw [fpWs]
@@ -351,9 +351,10 @@ theorem fpW_borrow (m : L.Mem) (le lc : Layout) (we wc : List L.Word) (wi : L.Wo
 
 /-- The slice of an array and its backward function: the array -/
 theorem fpW_to_slice (m : L.Mem) (le : Layout) (n : Nat) (w : L.Word) (a : Nat) :
-    fpW m (.tuple [.slice le, .back (.block le n)]) [w, UInt64.ofNat n, w] a → fpW m (.block le n) [w] a := by
+    fpW m (.tuple [.slice le, .back (.block le n)]) [w, UInt64.ofNat n, w, 0, 0] a → fpW m (.block le n) [w] a := by
   rw [fpW_tuple, fpWs_cons, fpWs_cons, fpWs_nil, fpW_back]
-  simp only [Layout.size, List.take_succ_cons, List.take_zero, List.drop_succ_cons, List.drop_zero, or_false]
+  simp only [Layout.size, List.take_succ_cons, List.take_zero, List.drop_succ_cons, List.drop_zero, or_false,
+    List.dropLast_cons₂, List.dropLast_singleton]
   rintro (h | h)
   · rw [fpW_slice] at h
     rw [fpW_block]
@@ -362,6 +363,21 @@ theorem fpW_to_slice (m : L.Mem) (le : Layout) (n : Nat) (w : L.Word) (a : Nat) 
     rcases h with ⟨h1, h2⟩ | ⟨i, hi, hf⟩
     · exact Or.inl ⟨h1, Nat.lt_of_lt_of_le h2 (Nat.add_le_add_left (Nat.mul_le_mul_right _ hn) _)⟩
     · exact Or.inr ⟨i, Nat.lt_of_lt_of_le hi hn, hf⟩
+  · exact h
+
+/-- The sub-slice of an array and its backward function: the array -/
+theorem fpW_to_subslice (m : L.Mem) (le : Layout) (n : Nat) (off a b : Nat) (hab : a ≤ b) (hb : b ≤ n)
+    (hn : n < 2 ^ 64) (hoff : off + n * le.size < 2 ^ 64) (wlo wsub : L.Word) (x : Nat) :
+    fpW m (.tuple [.slice le, .back (.block le n)])
+      [UInt64.ofNat (off + a * le.size), UInt64.ofNat (b - a), UInt64.ofNat off, wlo, wsub] x →
+      fpW m (.block le n) [UInt64.ofNat off] x := by
+  rw [fpW_tuple, fpWs_cons, fpWs_cons, fpWs_nil, fpW_back]
+  simp only [Layout.size, List.take_succ_cons, List.take_zero, List.drop_succ_cons, List.drop_zero, or_false,
+    List.dropLast_cons₂, List.dropLast_singleton]
+  rintro (h | h)
+  · have := fpW_subslice hab hb hn hoff x h
+    rw [fpW_slice_two _ _ _ _ hn] at this
+    rw [fpW_block_one]; exact this
   · exact h
 
 /-- The words of an ADT of variant `v` with the fields `wf`: the footprint of the fields -/
@@ -654,11 +670,13 @@ theorem fp_aux : ∀ (n : Nat),
               (fun m' y => by rw [fpW_setter, List.dropLast_concat])
               (fun m' hr' => by rw [Rep_setter_array]; exact ⟨v, i, wv, hfv, hb, hr', rfl⟩)
           · rw [Rep_back] at hr
-            obtain ⟨a', hfa, ha⟩ := hr
-            exact (ihw W (.block le n') (by have := Layout.back.sizeOf_spec (Layout.block le n'); omega) _ a' ws m
+            obtain ⟨a', lo, sub, wa, hfa, hlo, ha, rfl⟩ := hr
+            exact (ihw W (.block le n') (by have := Layout.back.sizeOf_spec (Layout.block le n'); omega) _ a' wa m
               (k + 1) (layoutAt_array_ok _ τ n' hn le hle hfit) hok ha).of_inner
-              (fun m' y => by rw [fpW_back])
-              (fun m' hr' => by rw [Rep_back]; exact ⟨a', hfa, hr'⟩)
+              (fun m' y => by
+                rw [fpW_back, show wa ++ [UInt64.ofNat lo, boolWord sub] = (wa ++ [UInt64.ofNat lo]) ++ [boolWord sub]
+                  by simp, List.dropLast_concat, List.dropLast_concat])
+              (fun m' hr' => by rw [Rep_back]; exact ⟨a', lo, sub, wa, hfa, hlo, hr', rfl⟩)
           · rw [Rep_setter_slice] at hr
             obtain ⟨v, i, wv, hfv, hb, hv, rfl⟩ := hr
             exact (ihw W (.slice le) (by have := Layout.setter.sizeOf_spec (Layout.slice le); omega) _ v wv m
@@ -1038,7 +1056,7 @@ mutual
     | .slice le, ws, _, a => fpW m (.slice le) ws a
     | .iter le, ws, _, a => fpW m (.iter le) ws a
     | .setter lc, ws, P, a => fpWO m lc ws.dropLast P a
-    | .back lb, ws, P, a => fpWO m lb ws P a
+    | .back lb, ws, P, a => fpWO m lb ws.dropLast.dropLast P a
   termination_by l _ _ _ => sizeOf l
   decreasing_by all_goals first
     | decreasing_tactic
@@ -1066,7 +1084,7 @@ mutual
     | .slice _, _, _, _ => False
     | .iter _, _, _, _ => False
     | .setter lc, ws, P, a => ownW lc ws.dropLast P a
-    | .back lb, ws, P, a => ownW lb ws P a
+    | .back lb, ws, P, a => ownW lb ws.dropLast.dropLast P a
   termination_by l _ _ _ => sizeOf l
   decreasing_by all_goals first
     | decreasing_tactic
@@ -1095,7 +1113,7 @@ mutual
     | .slice _, _, _, _ => False
     | .iter _, _, _, _ => False
     | .setter lc, ws, j, e => ownAt lc ws.dropLast j e
-    | .back lb, ws, j, e => ownAt lb ws j e
+    | .back lb, ws, j, e => ownAt lb ws.dropLast.dropLast j e
   termination_by l _ _ _ => sizeOf l
   decreasing_by all_goals first
     | decreasing_tactic
@@ -1127,7 +1145,7 @@ theorem fpWO_block (le : Layout) (n : Nat) : fpWO m (.block le n) ws P a =
 theorem fpWO_slice (le : Layout) : fpWO m (.slice le) ws P a = fpW m (.slice le) ws a := by rw [fpWO]
 theorem fpWO_iter (le : Layout) : fpWO m (.iter le) ws P a = fpW m (.iter le) ws a := by rw [fpWO]
 theorem fpWO_setter (lc : Layout) : fpWO m (.setter lc) ws P a = fpWO m lc ws.dropLast P a := by rw [fpWO]
-theorem fpWO_back (lb : Layout) : fpWO m (.back lb) ws P a = fpWO m lb ws P a := by rw [fpWO]
+theorem fpWO_back (lb : Layout) : fpWO m (.back lb) ws P a = fpWO m lb ws.dropLast.dropLast P a := by rw [fpWO]
 theorem fpWOs_nil : fpWOs m [] ws P a = False := by rw [fpWOs]
 theorem fpWOs_cons (l : Layout) (ls : List Layout) : fpWOs m (l :: ls) ws P a =
     (fpWO m l (ws.take l.size) P a ∨ fpWOs m ls (ws.drop l.size) (fun j => P (l.size + j)) a) := by rw [fpWOs]
@@ -1147,7 +1165,7 @@ theorem ownW_block (le : Layout) (n : Nat) : ownW (.block le n) ws P a =
 theorem ownW_slice (le : Layout) : ownW (.slice le) ws P a = False := by rw [ownW]
 theorem ownW_iter (le : Layout) : ownW (.iter le) ws P a = False := by rw [ownW]
 theorem ownW_setter (lc : Layout) : ownW (.setter lc) ws P a = ownW lc ws.dropLast P a := by rw [ownW]
-theorem ownW_back (lb : Layout) : ownW (.back lb) ws P a = ownW lb ws P a := by rw [ownW]
+theorem ownW_back (lb : Layout) : ownW (.back lb) ws P a = ownW lb ws.dropLast.dropLast P a := by rw [ownW]
 theorem ownWs_nil : ownWs [] ws P a = False := by rw [ownWs]
 theorem ownWs_cons (l : Layout) (ls : List Layout) : ownWs (l :: ls) ws P a =
     (ownW l (ws.take l.size) P a ∨ ownWs ls (ws.drop l.size) (fun j => P (l.size + j)) a) := by rw [ownWs]
@@ -1171,7 +1189,7 @@ theorem ownAt_block (le : Layout) (n : Nat) : ownAt (.block le n) ws j e = (j = 
 theorem ownAt_slice (le : Layout) : ownAt (.slice le) ws j e = False := by rw [ownAt]
 theorem ownAt_iter (le : Layout) : ownAt (.iter le) ws j e = False := by rw [ownAt]
 theorem ownAt_setter (lc : Layout) : ownAt (.setter lc) ws j e = ownAt lc ws.dropLast j e := by rw [ownAt]
-theorem ownAt_back (lb : Layout) : ownAt (.back lb) ws j e = ownAt lb ws j e := by rw [ownAt]
+theorem ownAt_back (lb : Layout) : ownAt (.back lb) ws j e = ownAt lb ws.dropLast.dropLast j e := by rw [ownAt]
 theorem ownAts_nil : ownAts [] ws j e = False := by rw [ownAts]
 theorem ownAts_cons (l : Layout) (ls : List Layout) : ownAts (l :: ls) ws j e =
     (ownAt l (ws.take l.size) j e ∨ ∃ i, j = l.size + i ∧ ownAts ls (ws.drop l.size) i e) := by rw [ownAts]
@@ -1459,7 +1477,7 @@ mutual
     | .iter _, _, _, _, h => by rw [ownAt_iter] at h; exact h.elim
     | .setter lc, ws, j, e, h => by
       rw [ownAt_setter] at h; have := ownAt_lt lc _ j e h; simp only [Layout.size]; omega
-    | .back lb, ws, j, e, h => by rw [ownAt_back] at h; have := ownAt_lt lb _ j e h; simpa [Layout.size] using this
+    | .back lb, ws, j, e, h => by rw [ownAt_back] at h; have := ownAt_lt lb _ j e h; simp only [Layout.size]; omega
   termination_by l => sizeOf l
   decreasing_by all_goals first
     | decreasing_tactic
@@ -1536,7 +1554,17 @@ mutual
         have := ownAt_lt lc _ j e ha
         exact ⟨j, e, hp, ha, by rw [getD_dropLast_lt (by omega)]; exact hb⟩
     | .back lb, ws, P, a, hlen => by
-      rw [ownW_back, ownW_iff lb ws P a (by simpa [Layout.size] using hlen)]; simp only [ownAt_back]
+      simp only [Layout.size] at hlen
+      rw [ownW_back, ownW_iff lb _ P a (by simp; omega)]
+      simp only [ownAt_back]
+      constructor
+      · rintro ⟨j, e, hp, ha, hb⟩
+        have := ownAt_lt lb _ j e ha
+        exact ⟨j, e, hp, ha, by
+          rw [getD_dropLast_lt (by simp; omega), getD_dropLast_lt (by omega)] at hb; exact hb⟩
+      · rintro ⟨j, e, hp, ha, hb⟩
+        have := ownAt_lt lb _ j e ha
+        exact ⟨j, e, hp, ha, by rw [getD_dropLast_lt (by simp; omega), getD_dropLast_lt (by omega)]; exact hb⟩
   termination_by l => sizeOf l
   decreasing_by all_goals first
     | decreasing_tactic
@@ -1892,7 +1920,7 @@ mutual
     | .adt false (_ :: _ :: _), _, _, h => by simp [staticBlocks] at h
     | .setter lc, j, e, h => by
       rw [staticBlocks] at h; have := staticBlocks_lt lc j e h; simp only [Layout.size]; omega
-    | .back lb, j, e, h => by rw [staticBlocks] at h; simpa [Layout.size] using staticBlocks_lt lb j e h
+    | .back lb, j, e, h => by rw [staticBlocks] at h; have := staticBlocks_lt lb j e h; simp only [Layout.size]; omega
     | .word, _, _, h => by simp [staticBlocks] at h
     | .limbs _, _, _, h => by simp [staticBlocks] at h
     | .cf _ _, _, _, h => by simp [staticBlocks] at h

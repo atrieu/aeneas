@@ -134,16 +134,13 @@ def fnsA : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "slice_iter_next" slice_iter_next.deep,
   compileTo "sub_slice" sub_slice.deep,
   compileTo "arr_copy_mid" arr_copy_mid.deep,
-  compileTo "arr_full_get" arr_full_get.deep]
+  compileTo "arr_full_get" arr_full_get.deep,
+  compileTo "arr_sub_set" arr_sub_set.deep,
+  compileTo "le_bytes_u32" le_bytes_u32.deep,
+  compileTo "from_le_u64" from_le_u64.deep]
 
 #guard fnsA.all (·.isSome)
 
--- the mutable sub-slice of an array is not compiled to L
-#guard (compileTo "arr_sub_set" arr_sub_set.deep).isNone
--- nor are `div_ceil` (a division is a call of a routine) and the conversions to and from bytes
-#guard (compileTo "div_ceil_usize" div_ceil_usize.deep).isNone
-#guard (compileTo "le_bytes_u32" le_bytes_u32.deep).isNone
-#guard (compileTo "from_le_u64" from_le_u64.deep).isNone
 
 def progA : _root_.L.Prog := fnsA.filterMap id ++ [("__alloc", allocFn)]
 
@@ -170,6 +167,9 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 -- `a.as_mut_slice()[0] = x`: the slice update copies, the backward function of the
 -- borrow of the array as a slice returns the slice's block (it has the length)
 #guard runA "arr_slice_set" [0, 9] [1, 2, 3, 4] == some ([4], [1, 2, 3, 4, 9, 2, 3, 4])
+-- `(&mut a[1..3])[0] = x`: the sub-slice from the element 1, updated (a copy of its two
+-- elements), then written back into a copy of the array from the element 1
+#guard runA "arr_sub_set" [0, 9] [1, 2, 3, 4] == some ([6], [1, 2, 3, 4, 9, 3, 1, 9, 3, 4])
 -- `v[i] = x` on a vector of three elements
 #guard runA "vec_set" [0, 3, 1, 42] [5, 6, 7] == some ([3, 3], [5, 6, 7, 5, 42, 7])
 -- the exhausted arena aborts
@@ -207,6 +207,12 @@ def runA (f : String) (args : List _root_.L.Word) (init : List _root_.L.Word) :
 #guard runA "array_into_iter" [1] [] == some ([1, 2, 0], [])
 -- `next`: the option (tag, payload) and the iterator; the element is read from the arena
 #guard runA "slice_iter_next" [1, 3, 0] [9, 10, 20, 30] == some ([1, 10, 1, 3, 1], [9, 10, 20, 30])
+-- the bytes of a scalar: a fresh block, the least significant first
+#guard runA "le_bytes_u32" [0x04030201] [] == some ([0], [1, 2, 3, 4])
+#guard runA "le_bytes_u32" [0xffffffff] [7] == some ([1], [7, 255, 255, 255, 255])
+-- the scalar of the bytes of a block
+#guard runA "from_le_u64" [0] [1, 2, 3, 4, 5, 6, 7, 0x80] == some ([0x8007060504030201], [1, 2, 3, 4, 5, 6, 7, 0x80])
+#guard runA "from_le_u64" [1] [9, 255, 0, 0, 0, 0, 0, 0, 0] == some ([255], [9, 255, 0, 0, 0, 0, 0, 0, 0])
 #guard runA "slice_iter_next" [1, 3, 2] [9, 10, 20, 30] == some ([1, 30, 1, 3, 3], [9, 10, 20, 30])
 #guard runA "slice_iter_next" [1, 3, 3] [9, 10, 20, 30] == some ([0, 0, 1, 3, 3], [9, 10, 20, 30])
 -- a sub-slice: the offset of its first element, the length of the range
@@ -767,7 +773,8 @@ def sdiv64.deep : Deep [I64W, I64W] (.result I64W) := .scalarBinop .div (.i .I64
 def fnsDiv : List (Option (String × _root_.L.FunDecl)) := [
   compileTo "udiv32" udiv32.deep, compileTo "urem32" urem32.deep,
   compileTo "sdiv32" sdiv32.deep, compileTo "srem32" srem32.deep,
-  compileTo "sdiv8" sdiv8.deep, compileTo "srem8" srem8.deep, compileTo "sdiv64" sdiv64.deep]
+  compileTo "sdiv8" sdiv8.deep, compileTo "srem8" srem8.deep, compileTo "sdiv64" sdiv64.deep,
+  compileTo "div_ceil_usize" div_ceil_usize.deep]
 
 #guard fnsDiv.all (·.isSome)
 
@@ -793,6 +800,12 @@ def sw (z : Int) : _root_.L.Word := UInt64.ofInt z
 #guard runDiv "srem8" (sw (-128)) 3 == some [sw (-2)]
 #guard runDiv "sdiv8" (sw (-128)) 1 == some [sw (-128)]
 #guard runDiv "sdiv64" (sw (-(2 ^ 63))) 2 == some [sw (-(2 ^ 62))]
+-- `div_ceil`: the quotient, plus one when there is a remainder; the largest dividend
+#guard runDiv "div_ceil_usize" 256 5 == some [52]
+#guard runDiv "div_ceil_usize" 256 8 == some [32]
+#guard runDiv "div_ceil_usize" 0 3 == some [0]
+#guard runDiv "div_ceil_usize" (2 ^ 64 - 1) 1 == some [2 ^ 64 - 1]
+#guard runDiv "div_ceil_usize" (2 ^ 64 - 1) 2 == some [2 ^ 63]
 
 /-! ## The signature tables of the driver
 
@@ -820,7 +833,7 @@ run_meta do
     checks := checks.push (← mkAppM ``Tys.beq #[← mkAppM ``Sig.inputs #[s₁], ← mkAppM ``Sig.inputs #[s₂]])
     checks := checks.push (← mkAppM ``Ty.beq #[← mkAppM ``Sig.output #[s₁], ← mkAppM ``Sig.output #[s₂]])
   for c in gi.ctors do
-    let t₁ ← mkAppOptM ``GlobalNames.ty #[G, N, instN, dG, mkConst c]
+    let t₁ ← mkAppOptM ``GlobalSigs.ty #[G, N, instN, dG, mkConst c]
     let t₂ ← mkAppOptM ``GlobalNames.ty #[G, N, instN, instG, mkConst c]
     checks := checks.push (← mkAppM ``Ty.beq #[t₁, t₂])
   let all ← checks.foldlM (fun acc b => mkAppM ``and #[acc, b]) (mkConst ``true)

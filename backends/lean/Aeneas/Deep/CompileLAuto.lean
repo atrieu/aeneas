@@ -12,7 +12,12 @@ the success of its compilation to L (`DefInst.fd?`, a boolean check the kernel e
 `decide +kernel`) and the layout of its value (`DefOK.of_check`); the lookups of the program
 are comparisons of names (`defsProg_lookup`); the callees of each definition are those of the
 earlier ones, whose models are the call sites' by the denotation theorems (`CalleeOKV.congr`,
-`CalleeOKV.toR`, `CalleeOKV.pure`). -/
+`CalleeOKV.toR`, `CalleeOKV.pure`).
+
+The tactics below discharge these hypotheses definition by definition, call site by call site
+(the IR computed by the elaborator): enough for a crate of a few definitions stated by hand.
+`#deep_l_theorem` goes through `CompileLCheck` instead (one evaluated check for all the
+definitions, one theorem per definition), which scales to a crate of a thousand. -/
 
 namespace Aeneas.Deep.CompileLCorrect
 

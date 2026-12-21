@@ -143,7 +143,7 @@ partial def hasArray (resolve : Ty N → Ty N) (fuel : Nat) (t : Ty N) : Bool :=
 end
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
   (oracle : F → Nat → Bool) (resolve : Ty N → Ty N)
 
 /-- The roots of a variable of type `τ` bound to a value with roots `r`: the views it

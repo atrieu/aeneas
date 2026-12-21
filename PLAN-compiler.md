@@ -4918,3 +4918,132 @@ regenerates the other crates as described.
     on `Option`; the clone of the basepoint table; the batch inversions refused by the
     discipline (`aliasedArgs`); the closures as values;
   - `Rev`/`RangeInclusive` (`vartime_triple_base_mul_128_128_256`).
+
+### Dalek coverage in L: the sub-slices, `div_ceil`, the bytes (2026-12-21)
+
+The compiler to L takes the three constructs it refused (a verified change; run S8L). **All 19
+entry points are closed in L too.**
+- **`div_ceil`** (`divCeil ty`) is a call of the division routine `__udiv64` and a correction:
+  the quotient `q`, plus one when `q * b` is not `a` (`.cmpw .ne`). The routine's contract is
+  the `DivOK` of the program, which `prim_case` now takes, as the division does. The model is
+  Mathlib's ceiling division (`ceilDiv_eq_div_add`, `div_ceil_word`). Refused at 128 bits.
+- **`to_le_bytes`** (`toLeBytes ty`) is a fresh block (`allocTo`) of the bytes of the word, one
+  per word of the block, each the masked shift `(x >>> 8i) &&& 255` (`byteL`); **`from_le_bytes`**
+  (`fromLeBytes ty`) loads the bytes (`loadWords`) and computes `b₀ + (b₁ + (…) <<< 8) <<< 8`
+  (`bytesL`). The proofs go through `BitVec.toLEBytes` and `BitVec.fromLEBytes`
+  (`toLEBytes_word`, `fromLEBytes_toNat`, `to_le_bytes_ok`, `from_le_bytes_ok`). Refused at
+  128 bits and at `usize` (whose models go through `u64`).
+- **The mutable sub-slices** (`MutIndex.arraySubslice`). The backward function of the borrow of
+  an array as a slice (`arraySlice`) and that of a sub-slice have the same type, so they share
+  a layout: `Layout.size (.back b) = b.size + 2`, the words of the array, the start of the
+  sub-slice, and a flag which tells whether it is one. Its representation is `backFn a lo sub`
+  (`CompileLCorrect`): `Array.from_slice a` without the flag, the array with the slice written
+  from `lo` with it (`List.setSlice!`). The borrows materialize `[a, n, a, 0, 0]` (the whole
+  array) and `[a + s·k, e − s, a, s, 1]` (the sub-slice, `fpW_to_subslice`). The application
+  tests the flag: without it, the array, or the slice when it has the length of the array (as
+  before); with it, a fresh block, a copy of the array (`copy64`), then of
+  `min (n − lo) len` elements of the slice at `lo` (`exec_backSub`,
+  `array_index_range_mut_back`, `Rep_setSlice_array`). The footprints of a `.back` drop the two
+  new words (`ws.dropLast.dropLast`). `BorrowVal` gains a proposition `kp` guarding the
+  property of the words a drop leaves, which only the borrows of arrays have (the closure of a
+  sub-slice holds a start and a flag).
+- Tests (`Tests/L.lean`): `div_ceil` with the division routines (2^64 − 1 among the inputs),
+  `le_bytes_u32`, `from_le_u64` and `arr_sub_set` (a sub-slice set and written back) run on
+  con-agua's semantics.
+
+| run | C, `64bit-tables` | C, the entry points | L, `64bit-tables` | L, the entry points | L, every instance | terms |
+|---|---|---|---|---|---|---|
+| `read_le_u64_into`, tables (S8) | 607 of 679 | 241 of 241 | 576 of 679 | 226 of 241 | 1,481 of 1,710 | 1,672 of 2,013 |
+| the L support (S8L) | 607 of 679 (89%) | 241 of 241 | 613 of 679 (90%) | 241 of 241 (100%) | 1,551 of 1,710 (90%) | 1,672 of 2,013 |
+
+L: 1,615 of 1,700 functions (S8: 1,608). The C is unchanged (its bodies byte-identical,
+clang-clean, 32,089 lines). In L, against run S3c (the last L output kept), 14 new bodies (the six tables, `as_radix_2w`,
+`non_adjacent_form`, `to_radix_2w_size_hint`, `read_le_u64_into` and its loop, `From<u16>`,
+`From<u32>`, `From<u64>` for `Scalar`), and 4 changed: the `from_uniform_bytes` of Ristretto
+(the four configurations), whose borrow `as_mut_slice` now materializes the start and the flag.
+The others are byte-identical. No `sorry`; the axioms of the L crate are those of before.
+
+**Left**: at the target, 66 instances in L and 72 in C, by the measure: the zeroize of the
+arrays (schemas), `split_at_128` (`RangeTo`/`RangeFrom`), `Vec::is_empty`, the residue
+(`EIGHT_TORSION`, `decompress_rfc8032`, the clone of the basepoint table, the batch inversions,
+the closures as values), `Rev`/`RangeInclusive`; in L, `From<u128> for Scalar`
+(`to_le_bytes` on `u128`).
+
+### The crate theorem of dalek in L (2026-12-21)
+
+The crate theorem (`#deep_l_theorem`, phase L.6) now holds of dalek at the configuration
+`64bit-tables`: 1,551 definitions, callees first, are correct in their L program
+(`Curve25519Dalek.l_correct`), under the hypotheses `subtle.Models` and
+`target = "64bit-tables"`. They are exactly the instances the measure finds closed in L (1,551 of
+1,710), the 19 entry points among them.
+
+**Why the former driver did not scale.** It proved the crate in one tactic block (the IR of
+each definition computed by the elaborator, a case per definition and per call site), and its
+two checks (`l_compiled`, `l_names`, `native_decide`) need the tables of the crate to be
+computable: dalek's `FunNames` and `GlobalNames` are not (the dispatchers call `get_target`,
+some globals are noncomputable).
+
+**The types of the globals** (a refactor). The terms depend on the types of the globals only,
+`GlobalSigs G N` (as on the signatures of the functions, `FunSigs`, since L.5), derived from
+`GlobalNames` by `GlobalNames.toGlobalSigs`; `Expr`, the IR and the compilers take it. The
+stand-in of the drivers is now a safe `GlobalSigs` table (`CPrint.sigGlobalSigs`, was an
+`unsafeCast`). Nothing else changed: the library and the tests build as they were.
+
+**The check** (`CompileLCheck.lean`). A definition is an `SDef`: a `DefInst` on the signatures,
+with its key (`DefKey`: a function or a global, at type and const arguments) and whether it
+brings the proof of its comparisons. `checkAll` is one Boolean over all the definitions: for
+each, its IR (`compile`), its call sites (`Stmt.sitesOK` with `siteOK`: an earlier definition of
+the same key, instance, input types, type and name; a pure call consumes nothing), its
+compilation to L, the layout of its value, its comparisons (`Stmt.stdB`: only equalities on
+words, whose instances need no proof), and the names distinct, none a routine's.
+`crate_correct_checked` derives `crate_correct_rec`'s hypotheses from `checkAll` and one
+proposition per definition, `SDef.OK`: its model (`ModelOK`: the implementation of its
+function or global in the tables at the call sites is the denotation of its term) and, when
+it brings it, the proof of its comparisons. The lemmas: `Stmt.callees_of_sitesOK` (structural,
+from the obligation of each site, `SiteSpec`), `siteSpec_of_siteOK` (from the correctness of
+the earlier definitions and the models), `Stmt.std_of_stdB`, `checkAll_congr` (the check reads
+the tables through their signatures: equal signatures, the same check).
+
+**The driver** (`LDriver.lean`, rewritten). `#deep_l_theorem crate target := "t" instances :=
+[(f, targs, cargs, term), …]`:
+- the definitions: the closed terms compiled by `compileCrate` and not recursive, with a
+  denotation theorem (`foo.deep_eq`, `deep_replace_eq`, `deep_inline_eq`,
+  `f.deep_target_eq.«t»`), and the instances of generic functions given as closed terms;
+  callees first;
+- `lSigs`, `lTys`: computable copies of the tables (read off by reduction), and `l_sigs_eq`,
+  `l_tys_eq` (a case per constructor, checked by the kernel only);
+- the check evaluated by the driver first (`checkWhy`): the definitions which do not pass are
+  left out with their callers, those with order comparisons bring their proof;
+- `lDef.«name»` and `lDef.«name»_ok` per definition: the model from its denotation theorem (the
+  arguments taken apart, `exact`), and the comparisons (the IR by the elaborator, `simp`);
+- `l_check` (`native_decide` on the copies, through `checkAll_congr`), `l_ok` (the facts of all,
+  a proof term the kernel checks), `l_correct`;
+- `lHyps`: the hypotheses of the denotation theorems, gathered.
+
+**On dalek** (`TheoremDalek.lean`; the denotation theorems of the 19 models of `subtle` under
+`subtle.Models`, and `CtOption::new` at `Scalar` as a closed term, in `SubtleModels.lean`).
+- `#deep_l_theorem Curve25519Dalek target := "64bit-tables" instances := [(FunName.subtle_CtOption_new,
+  [Scalar], [], subtle.CtOption.new.deep_scalar)]`: 1,551 definitions; 64 left out by the check,
+  all calling a function which does not compile to L (the zeroize of the arrays, `is_empty`,
+  `EIGHT_TORSION` and `coset4`, `Rev`/`RangeInclusive`, `Option::filter` in
+  `decompress_nist_full`, the clone of the basepoint table, the batch inversions, a loop of
+  Pippenger's); 57 bring the proof of their order comparisons. The whole file takes 5 min 20 s
+  (the driver's evaluation of the check and `compileCrate`, the definitions and their theorems,
+  the `native_decide`).
+- Axioms of `l_correct`: `propext`, `Classical.choice`, `Quot.sound`, the `bv_decide` lemmas of the
+  compiler (as before), `l_check`'s `native_decide`, and `RustAx.zeroize` (the repository's
+  contract of `zeroize`, through the model of `zeroize` on `bool`).
+- `mul_clamped_l`: X25519 (`MontgomeryPoint::mul_clamped`), the L function meets its contract
+  for the denotation of its term, from `l_correct`.
+- `pipeline.sh` runs it last (`theorem-TAG.log`). Run L6D (the whole pipeline after the
+  refactor): the C and L outputs byte-identical to S8L, the C clang-clean, the closure unchanged,
+  the theorem in 5 min 20 s.
+
+The test crate (`Tests/LCrate.lean`) and modinv (`Modinv/EndToEnd.lean`, 24 definitions,
+`inv_mod_l` and `mul_limbs_l` unchanged) go through the new driver; the tactics of
+`CompileLAuto` remain for crates stated by hand.
+
+**Left**: the definitions which call a function not compiled to L (they follow the coverage);
+the recursive definitions (`#deep_l_theorem` leaves them out; their theorems are by hand,
+`Tests/LRec.lean`); the instances of generic functions are given by hand as closed terms (one on
+dalek); the x86-64 runs of the L program.

@@ -51,7 +51,7 @@ def Unsupported.cause : Unsupported → String
   | .fallibleInExpr => "fallibleInExpr"
   | .closureVar => "closureVar"
 
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
 
 /-- Is this term the call of an `index_mut` primitive, which `compileStmt` binds with a
 `borrow`? -/

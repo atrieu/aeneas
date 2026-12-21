@@ -17,7 +17,9 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   `conditional_select` on `[u8; 32]` (the instances of the two generic functions the crate
   calls, functions `f__types__instances` of the closed world) and `CtOption::new`. Each with
   its deep term, which the drivers take as the body of the function, and the proof that it
-  meets the repository's contract. `pipeline.sh` copies it to `Curve25519Dalek/SubtleModels.lean` in the clone; the
+  meets the repository's contract; the denotation theorems of the deep terms under
+  `subtle.Models` (the crate theorem's), and `CtOption::new` at `Scalar` as a closed term
+  (`deep_scalar`). `pipeline.sh` copies it to `Curve25519Dalek/SubtleModels.lean` in the clone; the
   generator files import it.
 - `Models.lean`: the models of the other external functions the crate calls at closed
   instances, `core::array::from_fn` at the two closures of the field arithmetic
@@ -52,7 +54,7 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   it and run at the configuration `64bit-tables` (`target := "64bit-tables"`): the output holds
   the code of every configuration, the dispatchers resolved at `64bit-tables`.
 - `pipeline.sh TAG [--translate]`: build the deep terms and the models, `#deep_report`,
-  `#deep_c` (compiled by `cc`), `#deep_l`; logs in `*-TAG.log`, the outputs in `c/dalek.c` and
+  `#deep_c` (compiled by `cc`), `#deep_l`, the closure, the crate theorem; logs in `*-TAG.log`, the outputs in `c/dalek.c` and
   `l/dalek.l`. `l/dalek-U1.l` and `c/dalek-U1.c` are the outputs of the first run on the main
   repository, `l/dalek-S3.l` and `c/dalek-S3.c` those with the Lean models of the scalar
   operations of `subtle`, `l/dalek-S6.l` and `c/dalek-S6.c` those with all its models,
@@ -62,7 +64,10 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   `VartimePrecomputedStraus`), `c/dalek-S7.c` and `l/dalek-S7.l` those of run S7 (the dalek
   coverage plan, stage 7), `c/dalek-S4i.c` and `l/dalek-S4i.l` those of run S4i (stage 4),
   `c/dalek-S9.c` and `l/dalek-S9.l` those of run S9 (stage 9), `c/dalek-S3b.c` and
-  `l/dalek-S3b.l` those of run S3b (the rest of stage 3), kept to compare later runs with.
+  `l/dalek-S3b.l` those of run S3b (the rest of stage 3), `c/dalek-S67.c` and `l/dalek-S67.l`
+  those of run S67 (the mutable sub-slices), `c/dalek-S3c.c` and `l/dalek-S3c.l` those of run
+  S3c (`div_ceil`, the bytes), `c/dalek-S8L.c` and `l/dalek-S8L.l` those of run S8L (the 19
+  entry points closed in both), kept to compare later runs with.
 - `ClosureDalek.lean` (`#deep_closure`): the closure of the two outputs, from the graphs the
   generators write next to them (`c/dalek.c.closure`, `l/dalek.l.closure`): the instances
   whose whole call tree is in the output, the entry points which are closed and what keeps
@@ -74,6 +79,13 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   compares the compiler with the list of the blockers on every term: `#deep_report check`).
   It reads the graphs and compiles nothing: `lake env lean ../../../ClosureDalek.lean` from
   the Lean project of the clone; `pipeline.sh` runs it last (`closure-TAG.log`).
+- `TheoremDalek.lean` (`#deep_l_theorem`): the crate theorem in L at `64bit-tables`, the
+  closed definitions compiled to L (1,551: those the measure finds closed, the 19 entry points
+  among them) correct in their program (`Curve25519Dalek.l_correct`), under `subtle.Models` and
+  `target = "64bit-tables"`; `CtOption::new` at `Scalar`, the one instance of a generic
+  function, as a closed term (`SubtleModels.lean`, with the denotation theorems of the models of
+  `subtle` under `subtle.Models`); `mul_clamped_l`, X25519 from it. About 5 minutes;
+  `pipeline.sh` runs it last (`theorem-TAG.log`).
 - `MemOwnDalek.lean` (`#mem_own`): the proved ownership discipline of the memory semantics
   (`Mem.ownFn`, which the C printer runs since phase M.4) against the former one of the
   printer (`Own.check`, phase M.0) on the generic bodies, with the summaries of the functions
@@ -108,3 +120,5 @@ which end a stage).
 | S67 (2026-12-18, the mutable sub-slices: `non_adjacent_form` in C) | 1,447 / 1,710 | 564 / 679 | 223 / 241 | 1,471 / 1,710 | 571 / 679 | 223 / 241 | 1,658 / 2,013 |
 | S3c (2026-12-18, `div_ceil`, `to_le_bytes`/`from_le_bytes`, the match on a `usize`) | 1,452 / 1,710 | 569 / 679 | 223 / 241 | 1,471 / 1,710 | 571 / 679 | 223 / 241 | 1,664 / 2,013 |
 | S8 (2026-12-18, `read_le_u64_into` replaced, the tables as data: the 19 entry points closed in C) | 1,528 / 1,710 | 607 / 679 | 241 / 241 | 1,481 / 1,710 | 576 / 679 | 226 / 241 | 1,672 / 2,013 |
+| S8L (2026-12-21, the mutable sub-slices, `div_ceil` and the bytes in L: the 19 entry points closed in L) | 1,528 / 1,710 | 607 / 679 | 241 / 241 | 1,551 / 1,710 | 613 / 679 | 241 / 241 | 1,672 / 2,013 |
+| L6D (2026-12-21, the crate theorem in L: `l_correct` on the 1,551 closed definitions) | 1,528 / 1,710 | 607 / 679 | 241 / 241 | 1,551 / 1,710 | 613 / 679 | 241 / 241 | 1,672 / 2,013 |

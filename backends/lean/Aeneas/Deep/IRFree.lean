@@ -36,7 +36,7 @@ theorem liveExt_of_down {n : Nat} {xs : List Nat} {lv : Nat → Prop} (h : ∀ i
   fun i hi hle => h _ (mem_down.mpr (by rwa [Nat.sub_add_cancel hle]))
 
 section
-variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalNames G N] {σ : TyEnv}
+variable {N F G : Type} [TypeNames N] [FunSigs F N] [GlobalSigs G N] {σ : TyEnv}
 
 mutual
   /-- The variables an expression reads -/
