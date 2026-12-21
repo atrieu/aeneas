@@ -49,4 +49,7 @@ grep "closure:" "$trial/closure-$tag.log"
 # the crate theorem in L at 64bit-tables (#deep_l_theorem: the definitions, their check, l_correct)
 lake env lean "$trial/TheoremDalek.lean" > "$trial/theorem-$tag.log" 2>&1; echo "THEOREM EXIT: $?"
 grep -o "#deep_l_theorem: [0-9]* definitions" "$trial/theorem-$tag.log"
+grep -o "the program: [^,]*, [^(]*([^)]*)" "$trial/theorem-$tag.log"
+# the program of the theorem (l/dalek-lprog.l): every function is, as text, one of the printed program
+echo "functions of the theorem's program not in l/dalek.l: $(comm -23 <(grep '^fn ' "$trial/l/dalek-lprog.l" | sort) <(grep '^fn ' "$trial/l/dalek.l" | sort) | wc -l | tr -d ' ')"
 echo "ALL DONE"

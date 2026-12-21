@@ -346,6 +346,26 @@ def defCheckWhy (ds : List (SDef W₀ (F := F) (G := G))) (summ : Summs) (i : Na
 def checkWhy (ds : List (SDef W₀ (F := F) (G := G))) (summ : Summs) : List String :=
   (List.range ds.length).map (defCheckWhy W₀ ds summ)
 
+/-- The function compiled from a definition (`DefInst.fd?`, on the signatures) -/
+def SDef.fd? (summ : Summs) (d : SDef W₀ (F := F) (G := G)) : Option L.FunDecl :=
+  match compile d.e with
+  | .ok s => (compileFn summ d.name (subst d.R d.C) (substCArg d.C) s).toOption.map (·.1)
+  | .error _ => none
+
+/-- The program of the definitions (`defsProg`, on the signatures): their compiled functions,
+then the routines. It computes on the copies of the tables of a crate whose tables do not. -/
+def sdefsProg (summ : Summs) (ds : List (SDef W₀ (F := F) (G := G))) : L.Prog :=
+  ds.map (fun d => (d.name, (d.fd? W₀ summ).getD default)) ++ routines
+
+omit [FunSigs F N] [GlobalSigs G N] [DecidableEq F] [DecidableEq G] in
+/-- The program reads the tables of the crate through the signatures only: equal signatures,
+the same program -/
+theorem sdefsProg_congr {fs fs' : FunSigs F N} {gs gs' : GlobalSigs G N} (hf : fs = fs') (hg : gs = gs')
+    (ds : List (@SDef N F G _ fs gs W₀)) (summ : Summs) :
+    @sdefsProg N F G _ fs gs _ _ _ _ W₀ summ ds =
+      @sdefsProg N F G _ fs' gs' _ _ _ _ W₀ summ (hg ▸ hf ▸ ds) := by
+  subst hf; subst hg; rfl
+
 omit [FunSigs F N] [GlobalSigs G N] in
 /-- The check reads the tables of the crate through the signatures only: equal signatures, the
 same check (the definitions cast along the equalities) -/
@@ -575,6 +595,20 @@ theorem siteSpec_of_siteOK (prog : L.Prog) (summ : Summs) (ds : List (SDef W₀ 
       exact (hmd h).symm
 
 variable (W₀)
+
+omit [DecidableEq F] [DecidableEq G] in
+/-- The program of the definitions is the program of their `DefInst`s -/
+theorem sdefsProg_eq_defsProg (summ : Summs) (ds : List (SDef W₀ (F := F) (G := G))) :
+    sdefsProg W₀ summ ds = defsProg W₀ summ (ds.map (SDef.toDef W₀)) := by
+  unfold sdefsProg defsProg
+  rw [List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro d _
+  simp only [Function.comp_apply]
+  unfold SDef.fd? DefInst.fd? SDef.toDef
+  cases compile d.e <;> simp only
+
 variable (hW : W₀.mono) (hplat : System.Platform.numBits = 64)
 
 include hW hplat in
@@ -584,8 +618,9 @@ it) -/
 theorem crate_correct_checked (summ : Summs) (ds : List (SDef W₀ (F := F) (G := G)))
     (hchk : checkAll W₀ ds summ = true)
     (hok : ∀ d ∈ ds, SDef.OK W₀ d) :
-    ∀ i (hi : i < ds.length), CalleeOKV W₀ ds[i].R ds[i].C (defsProg W₀ summ (ds.map (SDef.toDef W₀)))
+    ∀ i (hi : i < ds.length), CalleeOKV W₀ ds[i].R ds[i].C (sdefsProg W₀ summ ds)
       ds[i].name (summ ds[i].name) (fun xs => ds[i].e.denote xs) := by
+  rw [sdefsProg_eq_defsProg]
   simp only [checkAll, Bool.and_eq_true, List.all_eq_true, List.mem_range, decide_eq_true_eq,
     bne_iff_ne, ne_eq] at hchk
   obtain ⟨⟨hdefs, hnd⟩, hrout⟩ := hchk

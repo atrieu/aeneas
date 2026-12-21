@@ -84,8 +84,12 @@ curve25519-dalek (`PLAN-compiler.md`, `README.DEEP.md`).
   among them) correct in their program (`Curve25519Dalek.l_correct`), under `subtle.Models` and
   `target = "64bit-tables"`; `CtOption::new` at `Scalar`, the one instance of a generic
   function, as a closed term (`SubtleModels.lean`, with the denotation theorems of the models of
-  `subtle` under `subtle.Models`); `mul_clamped_l`, X25519 from it. About 5 minutes;
-  `pipeline.sh` runs it last (`theorem-TAG.log`).
+  `subtle` under `subtle.Models`); `mul_clamped_l`, X25519 from it. The program of the theorem
+  is written to `l/dalek-lprog.l` (con-agua's text, the format of `l/dalek.l`): the driver checks
+  that its functions are those of the printed program at their names (the 64 others of
+  `l/dalek.l` are the definitions left out), and `pipeline.sh` that every `fn` line of
+  `l/dalek-lprog.l` is a line of `l/dalek.l`. About 5 minutes; `pipeline.sh` runs it last
+  (`theorem-TAG.log`).
 - `MemOwnDalek.lean` (`#mem_own`): the proved ownership discipline of the memory semantics
   (`Mem.ownFn`, which the C printer runs since phase M.4) against the former one of the
   printer (`Own.check`, phase M.0) on the generic bodies, with the summaries of the functions

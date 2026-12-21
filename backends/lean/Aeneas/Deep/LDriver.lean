@@ -3,6 +3,7 @@ public import Lean
 public import Aeneas.Deep.CDriver
 public import Aeneas.Deep.CompileLCheck
 public meta import Aeneas.Deep.CDriver
+public meta import Aeneas.Deep.LPrint
 public meta import Aeneas.Deep.CompileLCheck
 public section
 
@@ -29,8 +30,9 @@ the namespace of the crate:
   globals of the crate (its tables may be noncomputable), read off its tables by reduction,
   and `l_sigs_eq`, `l_tys_eq`: they are the tables' (a case per constructor, by the kernel);
 - `lSummTable`, `lSumm`: the summaries `compileCrate` infers;
-- `lDef.«name»`: each definition (`SDef`), `lDefs` the list, and `lProg` their program
-  (`defsProg`);
+- `lDef.«name»`: each definition (`SDef`), `lDefs` the list; `lDefsC`, the list at the copies
+  of the tables, and `lProg` their program (`sdefsProg`), which computes: `l_prog_eq`, it is the
+  program of the definitions at the tables (`sdefsProg_congr`);
 - `lHyps`: the hypotheses of the denotation theorems (`target = t`, the assumptions of models),
   when there are some;
 - `lDef.«name»_ok`: what each definition brings (`SDef.OK`: its model, from its denotation
@@ -38,7 +40,13 @@ the namespace of the crate:
 - `l_check`: the check of the definitions, evaluated by the compiled code on the copies of the
   tables (`native_decide`, `checkAll_congr`);
 - `l_ok`: what all the definitions bring;
-- `l_correct`: the definitions are correct in `lProg` (`crate_correct_checked`). -/
+- `l_correct`: the definitions are correct in `lProg` (`crate_correct_checked`).
+
+With `output := "file"`, the program of the theorem is written as con-agua's text
+(`LPrint.serProg`, the format `#deep_l` writes). The driver compares it with the program
+`compileCrate` produces (the one `#deep_l` prints): at every name of the theorem's program the
+two functions are the same text, and the functions of the printed program which are not in the
+theorem are counted (the log). -/
 
 namespace Aeneas.Deep
 
@@ -55,6 +63,22 @@ def outcomeText {N : Type} (o : CompileL.Outcome N) : String :=
 
 /-- The reasons of the check, encoded for the driver: one line per definition -/
 def whyText (l : List String) : String := "\n".intercalate l
+
+/-- What the driver reads off the outcome of the compiler: the summaries and the functions
+compiled and recursive (encoded), and the program -/
+abbrev OutcomeData := String × String × L.Prog
+
+def outcomeData {N : Type} (o : CompileL.Outcome N) : OutcomeData :=
+  (summsText o.summaries, outcomeText o, o.prog)
+
+/-- The program of the theorem against the printed one (`compileCrate`): the names at which
+their functions differ (or which the printed program lacks), and the names of the printed
+program which are not in the theorem's -/
+meta def progDiff (thm printed : L.Prog) : List String × List String :=
+  (thm.filterMap fun (n, fd) => match printed.lookup n with
+    | some fd' => if LPrint.serProg [(n, fd)] == LPrint.serProg [(n, fd')] then none else some n
+    | none => some n,
+   (printed.filter fun (n, _) => (thm.lookup n).isNone).map (·.1))
 
 open Lean Meta Elab Command CPrint
 
@@ -146,11 +170,12 @@ meta def addKernelThm (name : Name) (type value : Lean.Expr) : CoreM Unit :=
   addDecl (.thmDecl { name, levelParams := [], type, value })
 
 syntax (name := deepLTheorem) "#deep_l_theorem" ident (&" target" " := " str)?
-  (&" instances" " := " "[" term,* "]")? : command
+  (&" instances" " := " "[" term,* "]")? (&" output" " := " str)? : command
 
 /-- State and prove the crate theorem of the closed definitions of a crate -/
 elab_rules : command
-  | `(#deep_l_theorem $crate:ident $[target := $tgt:str]? $[instances := [$insts,*]]?) => do
+  | `(#deep_l_theorem $crate:ident $[target := $tgt:str]? $[instances := [$insts,*]]?
+      $[output := $outp:str]?) => do
     let cr := crate.getId
     let target := tgt.map (·.getString)
     let terms ← liftTermElabM (crateDeepTerms (some cr) target)
@@ -172,18 +197,16 @@ elab_rules : command
       unless hasDec do elabCommand (← `(deriving instance DecidableEq for $Ti:ident))
     -- the outcome of the compiler: the summaries it infers, the functions it compiles, the
     -- recursive ones
-    let (summs, compiled, recursive) ← liftTermElabM do
+    let (summs, compiled, recursive, printed) ← liftTermElabM do
       let pk ← packageDeepTerms terms
       let out ← mkAppOptM ``Aeneas.Deep.CompileL.compileCrate
         #[pk.N, pk.F, pk.G, pk.instN, pk.dF, pk.dG, pk.reprN, pk.reprF, pk.reprG, pk.decEqN, pk.fns]
-      let t ← unsafe evalExpr' String ``String
-        (← mkAppM ``Aeneas.Deep.summsText #[← mkAppOptM ``Aeneas.Deep.CompileL.Outcome.summaries #[pk.N, out]])
-        (safety := .unsafe)
-      let o ← unsafe evalExpr' String ``String (← mkAppM ``Aeneas.Deep.outcomeText #[out]) (safety := .unsafe)
+      let (t, o, printed) ← unsafe evalExpr OutcomeData (Lean.mkConst ``Aeneas.Deep.OutcomeData)
+        (← mkAppM ``Aeneas.Deep.outcomeData #[out]) (safety := .unsafe)
       let (cs, rs) := match o.splitOn "\n" with
         | [a, b] => ((a.splitOn ",").filter (· ≠ ""), (b.splitOn ",").filter (· ≠ ""))
         | _ => ([], [])
-      pure (parseSumms t, cs, rs)
+      pure (parseSumms t, cs, rs, printed)
     let env ← getEnv
     -- the instances given
     let mut instDefs : Array LDef := #[]
@@ -361,25 +384,23 @@ elab_rules : command
       let ty ← inferType consts[0]!
       let list ← mkListLit ty consts.toList
       addDef (full `lDefs) (← inferType list) list
-    -- the program (noncomputable when the tables of the crate are)
-    let computable ← liftTermElabM do
-      let instN ← synthInstance (← mkAppM ``TypeNames #[N])
-      let iF ← synthInstance (← mkAppOptM ``FunNames #[F, N, instN])
-      let iG ← synthInstance (← mkAppOptM ``GlobalNames #[G, N, instN])
-      let env ← getEnv
-      pure ([iF, iG].all fun i => match i.getAppFn.constName? with
-        | some c => !isNoncomputable env c
-        | none => false)
-    if computable then
-      elabCommand (← `(
-        def $(id `lProg) : L.Prog :=
-          Aeneas.Deep.CompileLCorrect.defsProg Aeneas.Deep.CompileLCorrect.WEnv.closed $(id `lSumm)
-            (($(id `lDefs)).map (Aeneas.Deep.CompileLCorrect.SDef.toDef Aeneas.Deep.CompileLCorrect.WEnv.closed))))
-    else
-      elabCommand (← `(
-        noncomputable def $(id `lProg) : L.Prog :=
-          Aeneas.Deep.CompileLCorrect.defsProg Aeneas.Deep.CompileLCorrect.WEnv.closed $(id `lSumm)
-            (($(id `lDefs)).map (Aeneas.Deep.CompileLCorrect.SDef.toDef Aeneas.Deep.CompileLCorrect.WEnv.closed))))
+    -- the definitions at the copies of the tables, and their program, which computes
+    elabCommand (← `(
+      def $(id `lDefsC) : List (@Aeneas.Deep.CompileLCorrect.SDef $Ni $Fi $Gi _
+          (CPrint.sigFunSigs $Fi $Ni $(id `lSigs)) (CPrint.sigGlobalSigs $Gi $Ni $(id `lTys))
+          Aeneas.Deep.CompileLCorrect.WEnv.closed) :=
+        $(id `l_tys_eq).symm ▸ $(id `l_sigs_eq).symm ▸ $(id `lDefs)))
+    elabCommand (← `(
+      def $(id `lProg) : L.Prog :=
+        @Aeneas.Deep.CompileLCorrect.sdefsProg $Ni $Fi $Gi _ (CPrint.sigFunSigs $Fi $Ni $(id `lSigs))
+          (CPrint.sigGlobalSigs $Gi $Ni $(id `lTys)) _ _ _ _ Aeneas.Deep.CompileLCorrect.WEnv.closed
+          $(id `lSumm) $(id `lDefsC)))
+    elabCommand (← `(
+      theorem $(id `l_prog_eq) :
+          Aeneas.Deep.CompileLCorrect.sdefsProg Aeneas.Deep.CompileLCorrect.WEnv.closed $(id `lSumm) $(id `lDefs) =
+            $(id `lProg) :=
+        Aeneas.Deep.CompileLCorrect.sdefsProg_congr Aeneas.Deep.CompileLCorrect.WEnv.closed
+          $(id `l_sigs_eq).symm $(id `l_tys_eq).symm $(id `lDefs) $(id `lSumm)))
     -- the hypotheses of the denotation theorems
     let (hyps, hypsOf) ← liftTermElabM do
       let mut hyps : Array Lean.Expr := #[]
@@ -483,18 +504,33 @@ elab_rules : command
           (fun xs => (($(id `lDefs))[i].e).denote xs))
     if m == 0 then
       elabCommand (← `(
-        theorem $(id `l_correct) (hplat : System.Platform.numBits = 64) : $concl :=
-          Aeneas.Deep.CompileLCorrect.crate_correct_checked Aeneas.Deep.CompileLCorrect.WEnv.closed
+        theorem $(id `l_correct) (hplat : System.Platform.numBits = 64) : $concl := by
+          rw [← $(id `l_prog_eq)]
+          exact Aeneas.Deep.CompileLCorrect.crate_correct_checked Aeneas.Deep.CompileLCorrect.WEnv.closed
             Aeneas.Deep.CompileLCorrect.closed_mono hplat $(id `lSumm) $(id `lDefs) $(id `l_check) $(id `l_ok)))
     else
       elabCommand (← `(
-        theorem $(id `l_correct) (hplat : System.Platform.numBits = 64) (h : $(id `lHyps)) : $concl :=
-          Aeneas.Deep.CompileLCorrect.crate_correct_checked Aeneas.Deep.CompileLCorrect.WEnv.closed
+        theorem $(id `l_correct) (hplat : System.Platform.numBits = 64) (h : $(id `lHyps)) : $concl := by
+          rw [← $(id `l_prog_eq)]
+          exact Aeneas.Deep.CompileLCorrect.crate_correct_checked Aeneas.Deep.CompileLCorrect.WEnv.closed
             Aeneas.Deep.CompileLCorrect.closed_mono hplat $(id `lSumm) $(id `lDefs) $(id `l_check) ($(id `l_ok) h)))
+    -- the program, evaluated: written as con-agua's text when asked, and compared with the
+    -- program `compileCrate` produces (the one `#deep_l` prints)
+    let thmProg ← liftTermElabM do
+      unsafe evalExpr L.Prog (Lean.mkConst ``L.Prog) (Lean.mkConst (full `lProg)) (safety := .unsafe)
+    let (diff, extra) := progDiff thmProg printed
+    let rt := LPrint.roundTrip thmProg
+    if let some f := outp then IO.FS.writeFile f.getString (LPrint.serProg thmProg ++ "\n")
+    let progMsg := s!"\nthe program: {thmProg.length} functions" ++
+      (if rt then "" else ", whose text does not parse back") ++
+      (if diff.isEmpty then
+        s!", each the function of the printed program at its name ({extra.length} of the printed program are not in the theorem)"
+      else s!", differing from the printed program at {diff.length} names: {", ".intercalate diff}") ++
+      (match outp with | some f => s!", written to {f.getString}" | none => "")
     let leftMsg := if left.isEmpty then "" else
       s!"\nleft out: {", ".intercalate (left.toList.map fun (n, w) => s!"{n} ({w})")}"
     let ownMsg := if all.all (!·.ownStd) then "" else
       s!"\nwith the proof of their comparisons: {", ".intercalate ((all.filter (·.ownStd)).toList.map (·.cname))}"
-    logInfo m!"#deep_l_theorem: {all.size} definitions, callees first: {", ".intercalate (all.toList.map (·.cname))}{ownMsg}{leftMsg}"
+    logInfo m!"#deep_l_theorem: {all.size} definitions, callees first: {", ".intercalate (all.toList.map (·.cname))}{progMsg}{ownMsg}{leftMsg}"
 
 end Aeneas.Deep

@@ -5043,7 +5043,33 @@ The test crate (`Tests/LCrate.lean`) and modinv (`Modinv/EndToEnd.lean`, 24 defi
 `inv_mod_l` and `mul_limbs_l` unchanged) go through the new driver; the tactics of
 `CompileLAuto` remain for crates stated by hand.
 
+**The program of the theorem is the printed one** (2026-12-21). `l_correct` is about `lProg`,
+the program the compiler gives for `lDefs`; the file con-agua compiles was the one `#deep_l`
+prints (`compileCrate` on the packaged terms, serialized), and on dalek `lProg` could not even
+be evaluated (its tables are noncomputable). Now:
+- `sdefsProg` (`CompileLCheck.lean`) is `defsProg` on the signatures (`SDef.fd?`), with
+  `sdefsProg_eq_defsProg` and `sdefsProg_congr` (equal signatures, the same program), as
+  `checkAll_congr`; `crate_correct_checked` concludes on `sdefsProg`.
+- The driver defines `lDefsC`, the definitions at the copies of the tables (the list cast along
+  `l_sigs_eq`, `l_tys_eq`), and `lProg := sdefsProg … lDefsC`, which computes; `l_prog_eq` says
+  it is the program of the definitions at the tables, and `l_correct` is stated on it. So
+  `lProg` evaluates on dalek too (`#eval`, `#guard`, the runs of the semantics).
+- `#deep_l_theorem … output := "file"` writes `lProg` as con-agua's text (`LPrint.serProg`, the
+  format of `#deep_l`), after the round trip through the parser; and the driver compares
+  `lProg` with the program `compileCrate` produces (what `#deep_l` prints): at every name of the
+  theorem's program the function is the same text, and it counts the functions of the printed
+  program which are not in the theorem (the log).
+- On dalek (`TheoremDalek.lean`, `l/dalek-lprog.l`): the 1,551 functions and the 3 routines are
+  the functions of `l/dalek.l` at their names; the 64 functions of `l/dalek.l` which are not in
+  the theorem are the definitions left out (they call a function which does not compile).
+  `pipeline.sh` also checks it at the level of the text: every `fn` line of `l/dalek-lprog.l`
+  is a line of `l/dalek.l`. The file the theorem is about can be fed to con-agua as it is.
+  Run L6E (the whole pipeline): the C and L outputs byte-identical to S8L, the closure
+  unchanged, the theorem and the comparison as above; `tests/lean` builds (modinv's program has
+  the 27 functions of the printed one).
+
 **Left**: the definitions which call a function not compiled to L (they follow the coverage);
 the recursive definitions (`#deep_l_theorem` leaves them out; their theorems are by hand,
 `Tests/LRec.lean`); the instances of generic functions are given by hand as closed terms (one on
-dalek); the x86-64 runs of the L program.
+dalek); the x86-64 runs of the L program (`l/dalek-lprog.l`); the serialization and con-agua's
+parser are trusted (the round trip is checked, not proved).

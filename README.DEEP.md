@@ -424,10 +424,14 @@ theorem.
   compilation to L, their names: `checkAll`, evaluated by the compiled code on computable copies
   of the tables of the crate, proved equal to them) and one theorem per definition (its model,
   from its denotation theorem: `crate_correct_checked`, `CompileLCheck.lean`); the hypotheses
-  are those of the denotation theorems (the configuration, the assumptions of models). Dalek:
-  1,551 definitions at `64bit-tables` (all those the measure finds closed in L, the 19 entry
-  points among them), under `target = "64bit-tables"` and `subtle.Models`, in about 5 minutes
-  (`build/dalek-trial/TheoremDalek.lean`). `Modinv/EndToEnd.lean` does it for the
+  are those of the denotation theorems (the configuration, the assumptions of models). The
+  program of the theorem, `lProg`, computes (on copies of the tables of the crate, proved equal
+  to them) and is written as con-agua's text (`output := "file"`): the file the theorem is about
+  is the one con-agua compiles, and the driver checks it is, function by function, the program
+  `#deep_l` prints. Dalek: 1,551 definitions at `64bit-tables` (all those the measure finds
+  closed in L, the 19 entry points among them), under `target = "64bit-tables"` and
+  `subtle.Models`, in about 5 minutes (`build/dalek-trial/TheoremDalek.lean`,
+  `l/dalek-lprog.l`). `Modinv/EndToEnd.lean` does it for the
   24 definitions of modinv (`inv_mod_l`: the L function `inv_mod` returns the word of the
   result; `mul_limbs_l`: the L function `mul_limbs`, on the offsets of two blocks of limbs,
   returns the offset of a new block holding the limbs of the product); `Modinv/L/run.sh` runs the samples on con-agua's interpreter and compiles them to

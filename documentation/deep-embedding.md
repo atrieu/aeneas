@@ -1112,10 +1112,16 @@ on words bring their proof (the IR computed by the elaborator, `simp`). Each def
 constant `lDef.«name»`, with its theorem `lDef.«name»_ok` (its model from its denotation
 theorem: the arguments taken apart, `exact`); `l_ok` gathers them (a proof term the kernel
 checks), `lHyps` the hypotheses of the denotation theorems (`target = t` for the dispatchers,
-the assumptions of models), and `l_correct` is the theorem in `lProg` (the program `#deep_l`
-prints): the axioms of the compiler's theorems and one `native_decide`. On dalek
-(`build/dalek-trial/TheoremDalek.lean`): 1,551 definitions at `64bit-tables`, the 19 entry
-points among them, under `subtle.Models` and `target = "64bit-tables"`, in about 5 minutes.
+the assumptions of models), and `l_correct` is the theorem in `lProg`: the axioms of the
+compiler's theorems and one `native_decide`. `lProg` is the program of the definitions at the
+copies of the tables (`lDefsC`, `sdefsProg`; `l_prog_eq`: the program at the tables), so it
+computes even when the tables do not; `output := "file"` writes it as con-agua's text
+(`LPrint.serProg`), and the driver checks it is, at each of its names, the function `#deep_l`
+prints (`compileCrate`), counting the functions of the printed program which are not in the
+theorem. On dalek (`build/dalek-trial/TheoremDalek.lean`, `l/dalek-lprog.l`): 1,551
+definitions at `64bit-tables`, the 19 entry points among them, under `subtle.Models` and
+`target = "64bit-tables"`, in about 5 minutes; the 64 functions of `l/dalek.l` not in the
+theorem are the definitions left out.
 
 ## The closure of an output
 

@@ -22,5 +22,8 @@ open Aeneas.Deep.CompileLCorrect
 -- the definitions, callees first
 #guard Aeneas.Deep.Tests.lDefs.map SDef.name == ["mul2_add1", "sum_loop_body", "sum_loop"]
 #guard Aeneas.Deep.Tests.lDefs.map SDef.ownStd == [false, true, false]
+-- the program computes: the three functions and the three routines, in con-agua's text
+#guard Aeneas.Deep.Tests.lProg.length == 6
+#guard Aeneas.Deep.LPrint.roundTrip Aeneas.Deep.Tests.lProg
 
 end Aeneas.Deep.Tests.LCrate

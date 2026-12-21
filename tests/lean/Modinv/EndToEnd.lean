@@ -240,11 +240,8 @@ the three routines the compiler emits (two divisions and the allocator); and the
 instances (the others need none). -/
 
 /--
-info: #deep_l_theorem: 24 definitions, callees first: P, carry_pass_loop_body, carry_pass_loop,
-carry_pass, carry_loop_body, carry_loop, carry, to_limbs_loop_body, to_limbs_loop, to_limbs,
-mul_limbs_loop0_loop0_body, mul_limbs_loop0_loop0, mul_limbs_loop0_body, mul_limbs_loop0,
-mul_limbs, pow_limbs_loop_body, pow_limbs_loop, pow_limbs, of_limbs_loop_body, of_limbs_loop,
-of_limbs, pow_mod, inv_mod, mul_mod
+info: #deep_l_theorem: 24 definitions, callees first: P, carry_pass_loop_body, carry_pass_loop, carry_pass, carry_loop_body, carry_loop, carry, to_limbs_loop_body, to_limbs_loop, to_limbs, mul_limbs_loop0_loop0_body, mul_limbs_loop0_loop0, mul_limbs_loop0_body, mul_limbs_loop0, mul_limbs, pow_limbs_loop_body, pow_limbs_loop, pow_limbs, of_limbs_loop_body, of_limbs_loop, of_limbs, pow_mod, inv_mod, mul_mod
+the program: 27 functions, each the function of the printed program at its name (0 of the printed program are not in the theorem)
 with the proof of their comparisons: carry_loop_body, mul_limbs_loop0_loop0_body, pow_limbs_loop_body
 -/
 #guard_msgs in

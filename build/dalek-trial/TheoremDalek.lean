@@ -9,8 +9,10 @@ compiled to L (with the models of `subtle`, the replacements and the variants of
 the hypotheses of their denotation theorems: the configuration (`target = "64bit-tables"`, for
 the dispatchers) and `subtle.Models` (the operations of `subtle` are their models). The one
 instance of a generic function the closed definitions call, `CtOption::new` at `Scalar`, is given
-as a closed term (`SubtleModels.lean`). Run from the Lean project of the clone:
-`lake env lean ../../../TheoremDalek.lean` (`pipeline.sh` runs it, `theorem-TAG.log`). -/
+as a closed term (`SubtleModels.lean`). The program of the theorem (`lProg`) is written to
+`l/dalek-lprog.l` in con-agua's text, and compared with the program `#deep_l` prints
+(`l/dalek.l`): the same functions at the names of the theorem. Run from the Lean project of the
+clone: `lake env lean ../../../TheoremDalek.lean` (`pipeline.sh` runs it, `theorem-TAG.log`). -/
 
 open Aeneas.Deep Curve25519Dalek
 
@@ -20,6 +22,7 @@ set_option maxHeartbeats 0
 #deep_l_theorem Curve25519Dalek target := "64bit-tables"
   instances := [(FunName.subtle_CtOption_new, [.adt (.crate TypeName.scalar_Scalar) [] []], [],
     subtle.CtOption.new.deep_scalar)]
+  output := "/Users/alix/Documents/work/synthesis/aeneas/build/dalek-trial/l/dalek-lprog.l"
 
 namespace Curve25519Dalek
 
