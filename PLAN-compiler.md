@@ -5240,3 +5240,49 @@ no other dependency. `ClightPilot/Spike.lean`, `ClightPilot/PrintC.lean`.
   `set_option maxRecDepth 2048` Aeneas prints at the top of each file (`-max-recdepth`, which
   overrides any lakefile value), so the translation passes `-max-recdepth 1000000`. Upstream
   dalek will need the same (or a larger default in Aeneas) when it moves to 4.38.
+
+### Phase K, stage 1: the generator (2026-12-23)
+
+The generator `compileClight` of the plan, as `build/clight-pilot/ClightPilot/Gen.lean`, with its
+driver and the differential tests through both routes; the estimate was 3–4 weeks.
+
+- **The workspace.** The pilot requires `backends/lean` and the dalek trial project
+  (`build/dalek-trial/curve25519-dalek/…/lean`) by path, with its own `.lake/packages` (the deep
+  terms of modinv as a fixture, `ClightPilot/Fixtures/Modinv.lean`).
+- **The generator** mirrors `CPrint` node for node, rendering `Stmt.execM` on a body which passes
+  `Mem.ownFn` and `Mem.lifeFn`, in the semantics2 form: the scalars are temporaries (the
+  operations at C's promoted type, cast back for the narrow types; CompCert's arithmetic wraps);
+  **every composite value is a pointer to a block allocated with `EF_malloc` and never freed**
+  (an array `struct { T data[n]; }`, a slice `{ T *ptr; u64 len; }`, a vector with `cap`, a tuple
+  of fields, an enumeration `{ u32 tag; struct v0; struct v1; … }` with the payloads inline, a
+  `ControlFlow` `{ tag; cont; done; }`), the composite members by pointer; a cell of the memory
+  semantics is a block written through the views only, every other block is never written after
+  its construction, so that binding shares it and arrays are copied on binding and on reading a
+  variable, as `Mem.bindVar`/`evalM` do; the operands are evaluated into temporaries in order,
+  every load is a `Sset`; `arrayToSlice`/`into_iter` on an array variable view its cell in place
+  (`primM`'s `ent`); the globals are nullary functions; `fail` calls `abort`; the 15 runtime
+  helpers, `malloc` and `abort` are declared; a callee without a body is declared `EF_external`
+  (the pipeline's `Unusedglob` drops it; the C text stubs it with `abort()`).
+- **The driver** `#deep_clight "path" crate [target := …] [entries := …] [checks := …]
+  [closure := …]` (`Driver.lean`, as `#deep_c`): generates the instances reachable from the
+  closed functions (`Gen.genProgram`), adds a `main` running the checks (`Gen.withMain`: values
+  built and compared from the Clight types and the composites, `TVal`: scalars, arrays, tuples
+  and structures by fields, the result of an earlier check at a path of members), runs
+  `ClightOk.programOk` and `ClightTy.programTy` and `transf_clight2_program` (`Pipeline.lean`),
+  writes `path.c` (`PrintC`, now with the composites), `path.asm.json` and `path.names.json`.
+  `run-c.sh NAME` compiles and runs the C text here; `bridge/run.sh NAME` prints, links and runs
+  the Asm in the container. `main` returns the number of failed checks.
+- **Modinv**: 24 / 24 functions, the 12 checks of `Modinv/C/harness.c` pass on both routes.
+- **Dalek at `32bit-tables`** (`ClightPilot/Dalek.lean`): 1,568 / 1,700 instances generated
+  (the rest: closures as values, the 128-bit scalars of the 64-bit backend), the 19 entry points
+  of the trial all closed (239 of 239 instances of their call trees; `closure :=` and
+  `#deep_closure` at the 32-bit roots); the checks pass on both routes: X25519 on the four
+  computations of RFC 7748 §6.1 (`mul_clamped`, and `mul_base_clamped`), and
+  `decompress`/`compress` of the Ed25519 base point. The whole run (generation, the checks, the
+  pipeline to 117 Asm definitions after `Unusedglob`) takes 87 s in the interpreter; the Asm
+  prints to 37k lines, the C to 126k.
+- Not done: vectors are rendered but untested (dalek's entry points use none); the dalek checks
+  are the vectors of the RFC, not values computed by the Lean model (the model's externals are
+  axiomatized, so `#eval` of it is not available); the generated C is not meant to be read.
+- Lean 4.38 gotcha met: a comma followed by a newline inside a structure instance is a parse
+  error (fields on one line, or separated by newlines without commas).

@@ -19,3 +19,15 @@ Build: `lake build` (the dependency takes about five minutes the first time). Ru
 revision and compcert4lean's OCaml bridge. `bridge/run.sh` prints `out/spike.asm.json` as assembly
 through it (`print_named`, with the names of `out/spike.names.json`), links the result with
 CompCert's runtime and runs it in the container (`spike-x86`, exit 0).
+
+## Stage 1: the generator (2026-12-23)
+
+- `ClightPilot/Gen.lean`: the generator from the IR to Clight (`genProgram`), and the harness
+  (`withMain`, `TVal`, `Check`); `ClightPilot/Pipeline.lean`: the pipeline to Asm and its JSON;
+  `ClightPilot/Driver.lean`: `#deep_clight`; `ClightPilot/PrintC.lean`: the trusted Clight-to-C
+  text printer (for `clang` and for reading).
+- `ClightPilot/Modinv.lean` (the fixture `Fixtures/Modinv.lean`) and `ClightPilot/Dalek.lean`
+  (the dalek trial at `32bit-tables`): `lake build ClightPilot.Modinv`, `lake build
+  ClightPilot.Dalek` write `out/NAME.{c,asm.json,names.json}`; then `./run-c.sh NAME` (the C
+  text with the system compiler) and `bash bridge/run.sh NAME` (the Asm in the container): both
+  exit `0` when every check of the `main` passes.

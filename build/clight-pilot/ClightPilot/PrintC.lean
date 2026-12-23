@@ -167,11 +167,27 @@ def extDecl (ns : Names) (name : ident) (args : List type) (res : type) : String
   let ps := if args.isEmpty then "void" else ", ".intercalate (args.map cty)
   s!"{cty res} {gname ns name}({ps});"
 
-/-- An external the headers declare: the builtins of the C library and CompCert's runtime
-helpers -/
+/-- The stub of a callee without a body: `abort()` -/
+def extStub (ns : Names) (name : ident) (args : List type) (res : type) : String :=
+  let ps := if args.isEmpty then "void" else
+    ", ".intercalate (args.mapIdx fun i t => s!"{cty t} p{i}")
+  s!"{cty res} {gname ns name}({ps}) \{ abort(); }"
+
+/-- An external the headers declare: the builtins of the C library, `abort`, and CompCert's
+runtime helpers -/
 def fromHeaders : external_function → Bool
   | .EF_malloc | .EF_free | .EF_memcpy _ _ | .EF_runtime _ _ => true
+  | .EF_external n _ => rocqStr n == "abort"
   | _ => false
+
+/-- The definition of a composite: `struct s<id> { members };` (a union likewise) -/
+def compText : composite_definition → String
+  | .Composite id su ms _ =>
+    let kw := match su with | .Struct => "struct" | .Union => "union"
+    let m : member → String
+      | .Member_plain f t => decl t s!"f{pos f}" ++ ";"
+      | .Member_bitfield f _ _ _ _ _ => s!"/* bitfield f{pos f} */"
+    s!"{kw} {if kw == "struct" then "s" else "u"}{pos id} \{ {" ".intercalate (ms.map m)} };"
 
 /-- The translation unit: the headers, the prototypes, the globals, the functions -/
 def progText (ns : Names) (p : Clight.program) : String :=
@@ -184,8 +200,13 @@ def progText (ns : Names) (p : Clight.program) : String :=
   let fns := p.prog_defs.filterMap fun (i, d) =>
     match d with
     | .Gfun (.Internal f) => some (fnText ns i f)
-    | _ => none
+    -- a callee without a body (the generator declares it): never called on the runs the
+    -- checks are about, a stub for the linker
+    | .Gfun (.External ef args res _) =>
+      if fromHeaders ef then none
+      else some (extStub ns i args res)
+    | .Gvar _ => none
   "\n".intercalate (["#include <stdint.h>", "#include <stdlib.h>", "#include <string.h>", ""] ++
-    protos ++ [""] ++ fns) ++ "\n"
+    p.prog_types.map compText ++ [""] ++ protos ++ [""] ++ fns) ++ "\n"
 
 end ClightPilot.PrintC
