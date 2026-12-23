@@ -5194,11 +5194,16 @@ no other dependency. `ClightPilot/Spike.lean`, `ClightPilot/PrintC.lean`.
 - **The C text** (`PrintC`, trusted: types, expressions, statements, `Sloop body Sskip` as
   `while (1)`, the library builtins and the helpers from the headers) compiles with `clang` here
   and the executable returns `0`.
-- **Not done here.** The bridge (Asm JSON to assembly text, Linux x86-64 with an opam switch and
-  CompCert's checkout) has no machine: no Docker daemon on this one. The toolchains were not
-  aligned at the time (`backends/lean` on `v4.36.0-rc2`); on 2026-12-23 the branch was rebased on
-  main and moved to Lean/Mathlib `v4.38.0-rc2` (with Charon at main's pin `bea3fcc2`), the
-  toolchain of the pin of compcert4lean: stage 1 can add `backends/lean` to the pilot.
+- **The bridge (2026-12-23).** Docker Desktop is installed here after all (with Rosetta), so
+  the Linux x86-64 route runs in a container: `build/clight-pilot/bridge/Dockerfile` builds
+  CompCert 3.17 at compcert4lean's pinned revision on the Coq 8.20.1 / OCaml 4.14.2 base image
+  (2.5 minutes for the proofs under Rosetta) and compcert4lean's OCaml bridge against it, as its
+  `scripts/prototype.py` does (`COMPCERT_CONFIG` must point at `compcert.ini`). `bridge/run.sh`
+  wraps the spike's Asm JSON in the interchange header (`compcert4lean-prototype-v3`,
+  `x86_64-linux-sysv-O0`), asks the bridge's `print_named` operation for the assembly (every
+  symbol needs a name: `out/spike.names.json`, the runtime helpers and `malloc` by their own
+  names), links it with `runtime/libcompcert.a` and runs it: `spike-x86` exits 0. Stage 0 is
+  complete. The toolchains are aligned since the bump of the same day (above): stage 1.
 - Lessons: Lean's core `Int64.repr` and `Int.repr` shadow compcert4lean's (qualify them);
   `fundef` is ambiguous between `Ctypes.fundef` and `Clight.fundef` (use the latter); Z is the
   inductive `Numbers.BinNums.Z` everywhere (`zOfInt`, `intOfZ`); a Coq string is `String.string`
