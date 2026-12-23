@@ -18,6 +18,8 @@ open Aeneas.Deep Curve25519Dalek
 
 set_option maxRecDepth 1000000
 set_option maxHeartbeats 0
+-- `#deep_l_theorem` checks the program by evaluation (`native_decide`): Lean 4.38 requires opting in
+set_option trustEvalAsAxioms true
 
 #deep_l_theorem Curve25519Dalek target := "64bit-tables"
   instances := [(FunName.subtle_CtOption_new, [.adt (.crate TypeName.scalar_Scalar) [] []], [],

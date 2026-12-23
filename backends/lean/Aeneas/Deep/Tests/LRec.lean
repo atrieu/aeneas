@@ -68,8 +68,9 @@ theorem i32_id_correct (prog : L.Prog) (hal : AllocOK prog) (hdiv : DivIn prog)
   · -- fixpoint induction: each step is the term read under the approximant
     intro Q hstep xs v hv
     rcases xs with _ | ⟨x, _ | _⟩
+    -- (the `_` of the steps: the approximation hypotheses `rel f' f` of Lean 4.38, unused)
     refine i32_id.fixpoint_induct (fun f => ∀ x v, f x = .ok v → Q (x ::ₑ .nil) v) (admissible_post _)
-      (fun f hf x v hv => ?_) x v ((ofResult_eq_some _ _).mp hv)
+      (fun f _ hf x v hv => ?_) x v ((ofResult_eq_some _ _).mp hv)
     refine hstep (fun _ => f) (fun xs v hv => ?_) (x ::ₑ .nil) v ((ofResult_eq_some _ _).mpr ?_)
     · rcases xs with _ | ⟨x, _ | _⟩
       exact hf x v ((ofResult_eq_some _ _).mp hv)
@@ -195,9 +196,11 @@ theorem parity_correct (prog : L.Prog) (hal : AllocOK prog) (hdiv : DivIn prog)
           exact hnone _ _ v hv
       · deep_rfl
     have hE := is_even.fixpoint_induct (fun f => ∀ x v, f x = .ok v → Q parity[0] (x ::ₑ .nil) v)
-      (fun f => ∀ x v, f x = .ok v → Q parity[1] (x ::ₑ .nil) v) (admissible_post _) (admissible_post _) stepE stepO
+      (fun f => ∀ x v, f x = .ok v → Q parity[1] (x ::ₑ .nil) v) (admissible_post _) (admissible_post _)
+      (fun fo _ => stepE fo) (fun fe _ => stepO fe)
     have hO := is_odd.fixpoint_induct (fun f => ∀ x v, f x = .ok v → Q parity[0] (x ::ₑ .nil) v)
-      (fun f => ∀ x v, f x = .ok v → Q parity[1] (x ::ₑ .nil) v) (admissible_post _) (admissible_post _) stepE stepO
+      (fun f => ∀ x v, f x = .ok v → Q parity[1] (x ::ₑ .nil) v) (admissible_post _) (admissible_post _)
+      (fun fo _ => stepE fo) (fun fe _ => stepO fe)
     intro m hm xs v hv
     rcases (hmem m).mp hm with rfl | rfl
     · rcases xs with _ | ⟨x, _ | _⟩

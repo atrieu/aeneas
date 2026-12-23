@@ -3,7 +3,9 @@ open Lake DSL
 
 require aeneas from "../../backends/lean"
 
-package «tests» {}
+package «tests» where
+  -- `native_decide` in the deep compilers' theorems (`#deep_l_theorem`): Lean 4.38 requires opting in
+  leanOptions := #[⟨`trustEvalAsAxioms, true⟩]
 
 /- File created by `tests/lean/script.sh`. -/
 

@@ -192,7 +192,8 @@ theorem loopU_of_loop {α β : Type} (b₁ : α → Result (ControlFlow α β))
       (fun x => ?_)
     refine admissible_pi _ (fun v => ?_)
     exact fun c hc hall hcsup => hall _ (Result.csup_ok_mem hc hcsup) rfl
-  · intro f ih x v hx
+  · -- the approximant is below the fixpoint (a hypothesis of `fixpoint_induct` since Lean 4.38)
+    intro f _ ih x v hx
     obtain ⟨r, hr, hk⟩ := bind_ok_inv hx
     rw [loopU.eq_def, h x r hr]
     cases r with

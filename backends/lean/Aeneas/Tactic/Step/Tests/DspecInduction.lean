@@ -155,8 +155,9 @@ partial_fixpoint
 info: Aeneas.DspecInduction.Test.first_arg_const.fixpoint_induct (x : ℕ) (motive : (ℕ → Result ℕ) → Prop)
   (adm : Lean.Order.admissible motive)
   (h :
-    ∀ (first_arg_const : ℕ → Result ℕ),
-      motive first_arg_const → motive fun y => if x = 0 then ok 0 else first_arg_const (y + 1)) :
+    ∀ (first_arg_const' : ℕ → Result ℕ),
+      Lean.Order.PartialOrder.rel first_arg_const' (first_arg_const x) →
+        motive first_arg_const' → motive fun y => if x = 0 then ok 0 else first_arg_const' (y + 1)) :
   motive (first_arg_const x)
 -/
 #guard_msgs in
@@ -166,8 +167,9 @@ info: Aeneas.DspecInduction.Test.first_arg_const.fixpoint_induct (x : ℕ) (moti
 info: Aeneas.DspecInduction.Test.second_arg_const.fixpoint_induct (y : ℕ) (motive : (ℕ → Result ℕ) → Prop)
   (adm : Lean.Order.admissible motive)
   (h :
-    ∀ (second_arg_const : ℕ → Result ℕ),
-      motive second_arg_const → motive fun x => if y = 0 then ok 0 else second_arg_const (x + 1)) :
+    ∀ (second_arg_const' : ℕ → Result ℕ),
+      (Lean.Order.PartialOrder.rel second_arg_const' fun x => second_arg_const x y) →
+        motive second_arg_const' → motive fun x => if y = 0 then ok 0 else second_arg_const' (x + 1)) :
   motive fun x => second_arg_const x y
 -/
 #guard_msgs in

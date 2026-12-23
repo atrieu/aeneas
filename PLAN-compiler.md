@@ -5073,3 +5073,165 @@ the recursive definitions (`#deep_l_theorem` leaves them out; their theorems are
 `Tests/LRec.lean`); the instances of generic functions are given by hand as closed terms (one on
 dalek); the x86-64 runs of the L program (`l/dalek-lprog.l`); the serialization and con-agua's
 parser are trusted (the round trip is checked, not proved).
+
+### Phase K: a verified Clight backend on compcert4lean, the plan (2026-12-22, approved)
+
+A third backend of the IR, after the trusted C printer (phases M) and the verified compiler to
+L (phases L): the IR compiled to **Clight**, the first intermediate language of CompCert, as
+ported to Lean 4 by [compcert4lean](https://github.com/fanlong/compcert4lean), with a
+simulation proof against compcert4lean's Clight semantics. Composed with compcert4lean's own
+theorem on the pipeline from Clight to x86-64 Asm, the chain from the Lean model of the Rust to
+the assembly AST is one Lean development. Con-agua, Kraken and L leave the chain; CompCert's
+optimizations and a standard C toolchain enter it. Decided with the user on 2026-12-22 (the
+recommendations below were accepted as they stand).
+
+**compcert4lean, as read on 2026-12-22** (`main` at `0dff26a`, 2026-12-22). A port of
+CompCert 3.17 from typed Csyntax to x86-64 Asm: 473k lines of Lean; the frontend passes
+(SimplExpr, SimplLocals, Cshmgen, Cminorgen), the whole backend with a Lean register allocator
+and its validator; no `sorry`, no `axiom` declaration (to confirm with `#print axioms`). The
+entry for us is `Driver.ClightCompiler.transf_clight2_program_correct`: for a Clight program
+`p` in the *semantics2* form (the scalars as temporaries, only `fn_vars` get stack blocks) and
+`transf_clight2_program … p = .OK tp`, a `backward_simulation (Clight.semantics2 xi p)
+(Asm.semantics cfg xi tp)`; Clight's determinacy and receptiveness are proved. `ClightOk.programOk`
+and `ClightTy.programTy` are executable checks under which Cshmgen succeeds and its output is
+well typed. Clight is CompCert's (`Tint I8/I16/I32/IBool`, `Tlong`, pointers, arrays, composites
+with a `composite_env`, `Sloop`/`Sbreak`/`Scontinue`, `Scall`, the builtins `EF_malloc`,
+`EF_free`, `EF_memcpy` with fixed semantics); the memory is block-based, the values are
+`Vint`/`Vlong`/`Vptr b ofs`, the integers Z-based (`Word bits`). **No 128-bit integers.** The
+prototype `leanCompiler` takes Csyntax as JSON from CompCert's OCaml frontend and returns Asm as
+JSON to an OCaml bridge which prints it with CompCert's printer (Linux x86-64 only; an opam
+switch and a pinned CompCert checkout); the Asm codecs serve a Lean-produced `Asm.program` too.
+No Clight pretty-printer in Lean. Toolchain `v4.38.0-rc2` (ours `v4.36.0-rc2`; `v4.36.0` at
+`da556c8`, 2026-12-11); 335 commits since September.
+
+**Design.**
+- *The source semantics is `execM`* (phases M.1–M.5c), not the functional one: its heap cells,
+  views and in-place stores are explicit, `execM_of_execU` relates it to the model under the
+  discipline `ownFn` (4.5k lines, done), and the Clight backend mirrors the C printer node for
+  node, where `functionText` renders the IR. Two gaps of the M phases close on the way: the
+  crate-level `CallOK` (by the fuel induction of `crate_correct_rec`) and the lifetimes
+  (sidestepped, below).
+- *One CompCert block per heap cell*: cell `ℓ` ↔ block `β ℓ`; `MVal.view ℓ off len` ↔
+  `(Vptr (β ℓ) (off · size), Vlong len)`; vectors ↔ `(ptr, len, cap)`; scalars `Vlong`/`Vint`;
+  structures and enumerations ↔ composites (`struct {tag; union}`), arrays by value inside them;
+  cells allocated with `EF_malloc` (fresh blocks, disjoint for free) and never freed in v1, the
+  variables of array type included, so that `lifeFn` need not be proved (Clight frees `fn_vars`
+  at return). Later: `fn_vars` for the arrays which do not escape, with the lifetime proof.
+- *Code*: IR functions → Clight functions with temporaries for the scalars, pointer and length
+  for a view, the results of composite type and the tuples through an out-pointer; a `Result`
+  failure → a call of a declared `abort` (never taken on the runs the theorem is about); the
+  loops → `Sloop` with the state in temporaries; `switch` → `Sswitch` on the tag; the crate's
+  globals → `gvar` initializers (dalek's tables); `Archi.ptr64`, `size_t` as `Tlong`.
+- *Theorems*: per definition, at Clight, if the model returns `v` on the arguments then from
+  the `Callstate` of the compiled function on values representing the arguments, `star step2`
+  reaches a `Returnstate` whose value and memory represent `v` (`RepC`, the analogue of `Rep`),
+  for the whole crate by induction on fuel (callees first), with a driver `#deep_clight_theorem`
+  built as `#deep_l_theorem` (one native check: the compilation succeeds, `programOk`,
+  `programTy`; one model theorem per definition). End to end, for a program with a `main`
+  calling an entry point on constants and returning a verdict: `program_behaves
+  (Clight.semantics2 xi p) (Terminates E0 r)`, then through `transf_clight2_program_correct` and
+  `backward_simulation_same_safe_behavior` the Asm program behaves the same.
+- *Coverage*: the C printer's fragment (its discipline accepts 1,378 of 1,433 dalek bodies)
+  minus `u128`: the first dalek target is the **32-bit configuration** (`FieldElement2625`,
+  `Scalar29`: `u64` products of `u32` limbs); the 64-bit backend waits for a lowering of `u128`
+  to pairs with proof (as `CompileLLimbs` for L), stage 4.
+- *Toolchain*: compcert4lean pinned at its `main` of 2026-12-22 (`0dff26a`, Lean
+  `v4.38.0-rc2`) in a pilot workspace `build/clight-pilot`. The pin at `da556c8` (`v4.36.0`,
+  the closest to ours) first chosen does not do: the Clight-level driver theorem
+  (`Driver/ClightCompiler.lean`), Clight's determinacy and the checks `ClightOk`/`ClightTy`
+  were merged on 2026-12-14/15, on `v4.37.0-rc2`, and the pipeline before them took Flocq
+  certificates as instance arguments. The spike needs no Aeneas; `backends/lean`
+  (`v4.36.0-rc2`) joins the workspace at stage 1, when the two toolchains are aligned.
+- *First milestone*: the Clight-level theorem and a trusted Clight-to-C text printer (runs with
+  `clang` here); the Asm-level composition and the bridge (Linux x86-64, in a container) as a
+  spike in stage 0 and the artifact of stage 3.
+
+**Stages.**
+
+| | Deliverable | Estimate |
+|---|---|---|
+| 0 | Spike: the pilot workspace; the dependency built (time, memory); hand-written Clight for modinv's `mul_mod`/`inv_mod` through `transf_clight2_program` in Lean (`#eval` to Asm), `programOk`/`programTy` on it; a small Lean Clight→C text printer, run with `clang`; the Asm printed via the bridge in a linux/amd64 container and run; `#print axioms` of the driver theorem | 1–2 weeks |
+| 1 | The generator `compileClight` (IR → `Clight.program`, ~2k lines, mirroring `CPrint`), `main` wrappers, differential tests (modinv samples; dalek 32-bit: X25519 vectors, compress/decompress round trips) against Lean values, through both routes | 3–4 weeks |
+| 2 | The proof: the integer bridge (`UScalar`/`BitVec` ↔ `Word`), `RepC` and the block map, the expression lemmas (`eval_expr`), one simulation lemma per `execM` node, the calls and the crate induction (closing `CallOK`), the function and crate theorems, the driver, the behavior composition with `transf_clight2_program_correct` | 2–3 months |
+| 3 | Dalek 32-bit end to end: the pipeline run, the Asm artifact, the corollaries per entry point | 1–2 weeks |
+| 4 | `u128` as pairs with proof (the 64-bit backend); `EF_free` for the growth of vectors; `fn_vars` with lifetimes; the trusted C printer retired or kept as a debugging view | 1–2 months |
+
+**Trust after this**: Aeneas/Charon and Lean's kernel as before; compcert4lean's faithfulness to
+CompCert's semantics (the Asm semantics is the specification at the bottom); CompCert's OCaml
+Asm printer, the assembler and the linker; the C harness; one `native_decide` for the check.
+
+**Risks**: tracking compcert4lean's toolchain (bumped three times in December) or pinning a
+commit of a fast-moving repository; the first build of the dependency (the driver theorem
+imports the whole backend); the relational small-step semantics (every statement lemma a `star`
+construction: a lemma library once per shape we emit, as con-agua's `Step.lean`); Z-based
+integers against our `BitVec`s (a bridge library, as `CompileLScalars`); the dalek 64-bit backend
+waits for stage 4; x86-64 only (ARM would be the C-text route through stock `ccomp`, trusting
+its parser).
+
+### Phase K, stage 0: the spike (2026-12-22)
+
+`build/clight-pilot`, a Lake workspace on compcert4lean's `main` (`0dff26a`, Lean `v4.38.0-rc2`),
+no other dependency. `ClightPilot/Spike.lean`, `ClightPilot/PrintC.lean`.
+
+- **The dependency builds in 4 min 38 s** here (1,276 modules, 27 CPU minutes), not hours.
+- **The axioms.** `#print axioms Driver.Compiler.transf_clight2_program_correct`: `propext`,
+  `Classical.choice`, `Quot.sound`. No `sorry`, nothing native.
+- **A hand-written Clight program in the semantics2 form** (the scalars as temporaries, no
+  `fn_vars`): `P`, `mul_mod`, `pow_mod` (a loop), `inv_mod` on 64-bit words, `to_limbs` and
+  `of_limbs` (four words allocated by `malloc`, stored and read through `p + i` on a `u64*`), and
+  a `main` returning `0` on two samples of modinv and the round trip of the limbs. It passes
+  `ClightOk.programOk` and `ClightTy.programTy` (so Cshmgen succeeds and the Cminor is well
+  typed), and `transf_clight2_program` at `-O0` (the prototype's oracles: `cfg`, `selectionFor`,
+  `inlineCfg`, `Allocator.regalloc cfg .empty`, `enumeration`) gives an x86-64 Asm program of 8
+  definitions and 143 instructions, in 2 s. Its JSON for the OCaml bridge (`enc_AProgram`,
+  5.9 kB) is `out/spike.asm.json`.
+- **What a program must declare.** The instruction selection (`Selection.get_helpers`, through
+  `SplitLong`) requires the 15 runtime helpers of the 64-bit operations (`__compcert_i64_dtos` …
+  `__compcert_i64_smulh`) as `EF_runtime` externals, by name and signature, used or not (the C
+  frontend adds them to every program; the unused ones are dropped later). `malloc` is the
+  external `EF_malloc` with the parameter type `u64` (`Xsize_t` is `Xlong` at `ptr64`) and any
+  pointer result type: `Scall` of it, not `Sbuiltin`.
+- **The C text** (`PrintC`, trusted: types, expressions, statements, `Sloop body Sskip` as
+  `while (1)`, the library builtins and the helpers from the headers) compiles with `clang` here
+  and the executable returns `0`.
+- **Not done here.** The bridge (Asm JSON to assembly text, Linux x86-64 with an opam switch and
+  CompCert's checkout) has no machine: no Docker daemon on this one. The toolchains were not
+  aligned at the time (`backends/lean` on `v4.36.0-rc2`); on 2026-12-23 the branch was rebased on
+  main and moved to Lean/Mathlib `v4.38.0-rc2` (with Charon at main's pin `bea3fcc2`), the
+  toolchain of the pin of compcert4lean: stage 1 can add `backends/lean` to the pilot.
+- Lessons: Lean's core `Int64.repr` and `Int.repr` shadow compcert4lean's (qualify them);
+  `fundef` is ambiguous between `Ctypes.fundef` and `Clight.fundef` (use the latter); Z is the
+  inductive `Numbers.BinNums.Z` everywhere (`zOfInt`, `intOfZ`); a Coq string is `String.string`
+  of bytes (`PrintC.rocqStr`, `rocqOfString`).
+
+### Rebase on main, Lean 4.38, Charon at main's pin (2026-12-23)
+
+- **Rebase.** The 62 commits of `alix/deep_extract` replayed on `origin/main` (`6aaefc2b`); the
+  conflicts were the generated tests (main's versions kept, regenerated below) and three
+  markdown files (both sides kept).
+- **Lean `v4.38.0-rc2`, Mathlib `v4.38.0-rc2`** (main is on 4.36.0; compcert4lean's pin needs
+  4.38, phase K stage 1). Breakages met: `partial_fixpoint`'s `fixpoint_induct` and
+  `partial_correctness` take an approximation hypothesis (`rel f' f`) in their steps (the
+  tactic `DspecInduction` clears it; `loopU_of_loop`, `MemCorrect`, `CompileLInPlace`, the
+  tests); `native_decide` needs `trustEvalAsAxioms` (both lakefiles; `set_option` in the files
+  run by `lake env lean`, `TheoremDalek.lean`), and `#print axioms` then lists each native
+  evaluation as its own axiom; `#print axioms` of a theorem with imported dependencies runs
+  `lake collect-axioms`, which cannot parse hygienic names, so Mathlib's deprecated
+  `irreducible_def` (its hygienic `wrapped`) is replaced in `Std/Scalar/Core.lean` by
+  `@[irreducible] def` and explicit `_def` lemmas; `Environment.constants.find!` is gone; one
+  `grind` regression (`Nat.isPowerOfTwo'_iff`) and the `Hashmap` test's goals after
+  `split_conjs <;> try grind` changed.
+- **Charon `bea3fcc2`** (main's pin, release build): the item maps of the crate hold
+  `(decl, not_translated) result` (the deep printer reads globals through
+  `GAstUtils.GlobalDecls`). All 125 tests regenerate; the only changes are `Closures.lean`
+  (its `-deep` output, absent from main's copy) and `UintDivOps.lean` (three more external
+  types in its deep table). `tests/lean` builds.
+- **The dalek trial** retranslated under the new Charon and rebuilt on 4.38: the same numbers
+  as before (1,800 / 2,150 deep terms, C 1,590 / 1,700, L 1,615 / 1,700, all 19 entry points
+  closed, the crate theorem with 1,551 definitions). Two gotchas: the trial project's
+  `.lake/packages` is a symlink to Aeneas's, so `lake update` there must not run (it checks the
+  shared packages out at EllipticCurve's old revisions; its manifest is written by hand from
+  Aeneas's, Mathlib required first); and the basepoint tables exceed the
+  `set_option maxRecDepth 2048` Aeneas prints at the top of each file (`-max-recdepth`, which
+  overrides any lakefile value), so the translation passes `-max-recdepth 1000000`. Upstream
+  dalek will need the same (or a larger default in Aeneas) when it moves to 4.38.

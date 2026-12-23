@@ -4239,7 +4239,7 @@ theorem execM_ok_aux : ∀ k : Nat,
               ExecOK ρ h β v rb.roots g.2
                 (loopM (fun m h => (p.bindM σ m h).bind fun b => body.execM I (b.1 ++ me) b.2)
                   (cfM σ α β) m h))
-            (fun f ihf x v hx m h ρ hm hroot hinv hd => by
+            (fun f _ ihf x v hx m h ρ hm hroot hinv hd => by  -- `_`: the approximation hypothesis (Lean 4.38)
               obtain ⟨cf, hcf, hx⟩ := Option.bind_eq_some_iff.mp hx
               obtain ⟨es, h₂, ρ₂, hb, hs₂, hinvp⟩ := Pat.bindM_ok p hd g.1 r0.n hm hroot
               have hinv₂ := Inv.append hinvp (by

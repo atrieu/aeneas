@@ -125,7 +125,7 @@ theorem Nat.isPowerOfTwo'_iff (n : Nat) :
   Nat.isPowerOfTwo' n ↔ Nat.isPowerOfTwo n := by
   simp [Nat.isPowerOfTwo', Nat.isPowerOfTwo]
   constructor
-  · grind
+  · intro h; exact ⟨n.log2, by omega⟩
   · intro h
     have ⟨ k, h ⟩ := h
     have := @Nat.log2_two_pow k

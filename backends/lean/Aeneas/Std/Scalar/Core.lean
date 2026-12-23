@@ -94,63 +94,110 @@ is extremely expensive).
 
 @[expose] section
 
-irreducible_def UScalar.max (ty : UScalarTy) : Nat := 2^ty.numBits-1
-irreducible_def IScalar.min (ty : IScalarTy) : Int := -2^(ty.numBits - 1)
-irreducible_def IScalar.max (ty : IScalarTy) : Int := 2^(ty.numBits - 1)-1
+@[irreducible] def UScalar.max (ty : UScalarTy) : Nat := 2^ty.numBits-1
+theorem UScalar.max_def (ty : UScalarTy) : UScalar.max ty = 2^ty.numBits-1 := by with_unfolding_all rfl
+@[irreducible] def IScalar.min (ty : IScalarTy) : Int := -2^(ty.numBits - 1)
+theorem IScalar.min_def (ty : IScalarTy) : IScalar.min ty = -2^(ty.numBits - 1) := by with_unfolding_all rfl
+@[irreducible] def IScalar.max (ty : IScalarTy) : Int := 2^(ty.numBits - 1)-1
+theorem IScalar.max_def (ty : IScalarTy) : IScalar.max ty = 2^(ty.numBits - 1)-1 := by with_unfolding_all rfl
 
-irreducible_def UScalar.size (ty : UScalarTy) : Nat := 2^ty.numBits
-irreducible_def IScalar.size (ty : IScalarTy) : Int := 2^ty.numBits
+@[irreducible] def UScalar.size (ty : UScalarTy) : Nat := 2^ty.numBits
+theorem UScalar.size_def (ty : UScalarTy) : UScalar.size ty = 2^ty.numBits := by with_unfolding_all rfl
+@[irreducible] def IScalar.size (ty : IScalarTy) : Int := 2^ty.numBits
+theorem IScalar.size_def (ty : IScalarTy) : IScalar.size ty = 2^ty.numBits := by with_unfolding_all rfl
 
 /-! ## Num Bits -/
-irreducible_def U8.numBits    : Nat := UScalarTy.U8.numBits
-irreducible_def U16.numBits   : Nat := UScalarTy.U16.numBits
-irreducible_def U32.numBits   : Nat := UScalarTy.U32.numBits
-irreducible_def U64.numBits   : Nat := UScalarTy.U64.numBits
-irreducible_def U128.numBits  : Nat := UScalarTy.U128.numBits
-irreducible_def Usize.numBits : Nat := UScalarTy.Usize.numBits
+@[irreducible] def U8.numBits : Nat := UScalarTy.U8.numBits
+theorem U8.numBits_def : U8.numBits = UScalarTy.U8.numBits := by with_unfolding_all rfl
+@[irreducible] def U16.numBits : Nat := UScalarTy.U16.numBits
+theorem U16.numBits_def : U16.numBits = UScalarTy.U16.numBits := by with_unfolding_all rfl
+@[irreducible] def U32.numBits : Nat := UScalarTy.U32.numBits
+theorem U32.numBits_def : U32.numBits = UScalarTy.U32.numBits := by with_unfolding_all rfl
+@[irreducible] def U64.numBits : Nat := UScalarTy.U64.numBits
+theorem U64.numBits_def : U64.numBits = UScalarTy.U64.numBits := by with_unfolding_all rfl
+@[irreducible] def U128.numBits : Nat := UScalarTy.U128.numBits
+theorem U128.numBits_def : U128.numBits = UScalarTy.U128.numBits := by with_unfolding_all rfl
+@[irreducible] def Usize.numBits : Nat := UScalarTy.Usize.numBits
+theorem Usize.numBits_def : Usize.numBits = UScalarTy.Usize.numBits := by with_unfolding_all rfl
 
-irreducible_def I8.numBits    : Nat := IScalarTy.I8.numBits
-irreducible_def I16.numBits   : Nat := IScalarTy.I16.numBits
-irreducible_def I32.numBits   : Nat := IScalarTy.I32.numBits
-irreducible_def I64.numBits   : Nat := IScalarTy.I64.numBits
-irreducible_def I128.numBits  : Nat := IScalarTy.I128.numBits
-irreducible_def Isize.numBits : Nat := IScalarTy.Isize.numBits
+@[irreducible] def I8.numBits : Nat := IScalarTy.I8.numBits
+theorem I8.numBits_def : I8.numBits = IScalarTy.I8.numBits := by with_unfolding_all rfl
+@[irreducible] def I16.numBits : Nat := IScalarTy.I16.numBits
+theorem I16.numBits_def : I16.numBits = IScalarTy.I16.numBits := by with_unfolding_all rfl
+@[irreducible] def I32.numBits : Nat := IScalarTy.I32.numBits
+theorem I32.numBits_def : I32.numBits = IScalarTy.I32.numBits := by with_unfolding_all rfl
+@[irreducible] def I64.numBits : Nat := IScalarTy.I64.numBits
+theorem I64.numBits_def : I64.numBits = IScalarTy.I64.numBits := by with_unfolding_all rfl
+@[irreducible] def I128.numBits : Nat := IScalarTy.I128.numBits
+theorem I128.numBits_def : I128.numBits = IScalarTy.I128.numBits := by with_unfolding_all rfl
+@[irreducible] def Isize.numBits : Nat := IScalarTy.Isize.numBits
+theorem Isize.numBits_def : Isize.numBits = IScalarTy.Isize.numBits := by with_unfolding_all rfl
 
 /-! ## Bounds -/
-irreducible_def U8.max    : Nat := 2^U8.numBits - 1
-irreducible_def U16.max   : Nat := 2^U16.numBits - 1
-irreducible_def U32.max   : Nat := 2^U32.numBits - 1
-irreducible_def U64.max   : Nat := 2^U64.numBits - 1
-irreducible_def U128.max  : Nat := 2^U128.numBits - 1
-irreducible_def Usize.max : Nat := 2^Usize.numBits - 1
+@[irreducible] def U8.max : Nat := 2^U8.numBits - 1
+theorem U8.max_def : U8.max = 2^U8.numBits - 1 := by with_unfolding_all rfl
+@[irreducible] def U16.max : Nat := 2^U16.numBits - 1
+theorem U16.max_def : U16.max = 2^U16.numBits - 1 := by with_unfolding_all rfl
+@[irreducible] def U32.max : Nat := 2^U32.numBits - 1
+theorem U32.max_def : U32.max = 2^U32.numBits - 1 := by with_unfolding_all rfl
+@[irreducible] def U64.max : Nat := 2^U64.numBits - 1
+theorem U64.max_def : U64.max = 2^U64.numBits - 1 := by with_unfolding_all rfl
+@[irreducible] def U128.max : Nat := 2^U128.numBits - 1
+theorem U128.max_def : U128.max = 2^U128.numBits - 1 := by with_unfolding_all rfl
+@[irreducible] def Usize.max : Nat := 2^Usize.numBits - 1
+theorem Usize.max_def : Usize.max = 2^Usize.numBits - 1 := by with_unfolding_all rfl
 
-irreducible_def I8.min    : Int := -2^(I8.numBits - 1)
-irreducible_def I8.max    : Int := 2^(I8.numBits - 1) - 1
-irreducible_def I16.min   : Int := -2^(I16.numBits - 1)
-irreducible_def I16.max   : Int := 2^(I16.numBits - 1) - 1
-irreducible_def I32.min   : Int := -2^(I32.numBits - 1)
-irreducible_def I32.max   : Int := 2^(I32.numBits - 1) - 1
-irreducible_def I64.min   : Int := -2^(I64.numBits - 1)
-irreducible_def I64.max   : Int := 2^(I64.numBits - 1) - 1
-irreducible_def I128.min  : Int := -2^(I128.numBits - 1)
-irreducible_def I128.max  : Int := 2^(I128.numBits - 1) - 1
-irreducible_def Isize.min : Int := -2^(Isize.numBits - 1)
-irreducible_def Isize.max : Int := 2^(Isize.numBits - 1) - 1
+@[irreducible] def I8.min : Int := -2^(I8.numBits - 1)
+theorem I8.min_def : I8.min = -2^(I8.numBits - 1) := by with_unfolding_all rfl
+@[irreducible] def I8.max : Int := 2^(I8.numBits - 1) - 1
+theorem I8.max_def : I8.max = 2^(I8.numBits - 1) - 1 := by with_unfolding_all rfl
+@[irreducible] def I16.min : Int := -2^(I16.numBits - 1)
+theorem I16.min_def : I16.min = -2^(I16.numBits - 1) := by with_unfolding_all rfl
+@[irreducible] def I16.max : Int := 2^(I16.numBits - 1) - 1
+theorem I16.max_def : I16.max = 2^(I16.numBits - 1) - 1 := by with_unfolding_all rfl
+@[irreducible] def I32.min : Int := -2^(I32.numBits - 1)
+theorem I32.min_def : I32.min = -2^(I32.numBits - 1) := by with_unfolding_all rfl
+@[irreducible] def I32.max : Int := 2^(I32.numBits - 1) - 1
+theorem I32.max_def : I32.max = 2^(I32.numBits - 1) - 1 := by with_unfolding_all rfl
+@[irreducible] def I64.min : Int := -2^(I64.numBits - 1)
+theorem I64.min_def : I64.min = -2^(I64.numBits - 1) := by with_unfolding_all rfl
+@[irreducible] def I64.max : Int := 2^(I64.numBits - 1) - 1
+theorem I64.max_def : I64.max = 2^(I64.numBits - 1) - 1 := by with_unfolding_all rfl
+@[irreducible] def I128.min : Int := -2^(I128.numBits - 1)
+theorem I128.min_def : I128.min = -2^(I128.numBits - 1) := by with_unfolding_all rfl
+@[irreducible] def I128.max : Int := 2^(I128.numBits - 1) - 1
+theorem I128.max_def : I128.max = 2^(I128.numBits - 1) - 1 := by with_unfolding_all rfl
+@[irreducible] def Isize.min : Int := -2^(Isize.numBits - 1)
+theorem Isize.min_def : Isize.min = -2^(Isize.numBits - 1) := by with_unfolding_all rfl
+@[irreducible] def Isize.max : Int := 2^(Isize.numBits - 1) - 1
+theorem Isize.max_def : Isize.max = 2^(Isize.numBits - 1) - 1 := by with_unfolding_all rfl
 
 /-! ## Size -/
-irreducible_def U8.size    : Nat := 2^U8.numBits
-irreducible_def U16.size   : Nat := 2^U16.numBits
-irreducible_def U32.size   : Nat := 2^U32.numBits
-irreducible_def U64.size   : Nat := 2^U64.numBits
-irreducible_def U128.size  : Nat := 2^U128.numBits
-irreducible_def Usize.size : Nat := 2^Usize.numBits
+@[irreducible] def U8.size : Nat := 2^U8.numBits
+theorem U8.size_def : U8.size = 2^U8.numBits := by with_unfolding_all rfl
+@[irreducible] def U16.size : Nat := 2^U16.numBits
+theorem U16.size_def : U16.size = 2^U16.numBits := by with_unfolding_all rfl
+@[irreducible] def U32.size : Nat := 2^U32.numBits
+theorem U32.size_def : U32.size = 2^U32.numBits := by with_unfolding_all rfl
+@[irreducible] def U64.size : Nat := 2^U64.numBits
+theorem U64.size_def : U64.size = 2^U64.numBits := by with_unfolding_all rfl
+@[irreducible] def U128.size : Nat := 2^U128.numBits
+theorem U128.size_def : U128.size = 2^U128.numBits := by with_unfolding_all rfl
+@[irreducible] def Usize.size : Nat := 2^Usize.numBits
+theorem Usize.size_def : Usize.size = 2^Usize.numBits := by with_unfolding_all rfl
 
-irreducible_def I8.size    : Nat := 2^I8.numBits
-irreducible_def I16.size   : Nat := 2^I16.numBits
-irreducible_def I32.size   : Nat := 2^I32.numBits
-irreducible_def I64.size   : Nat := 2^I64.numBits
-irreducible_def I128.size  : Nat := 2^I128.numBits
-irreducible_def Isize.size : Nat := 2^Isize.numBits
+@[irreducible] def I8.size : Nat := 2^I8.numBits
+theorem I8.size_def : I8.size = 2^I8.numBits := by with_unfolding_all rfl
+@[irreducible] def I16.size : Nat := 2^I16.numBits
+theorem I16.size_def : I16.size = 2^I16.numBits := by with_unfolding_all rfl
+@[irreducible] def I32.size : Nat := 2^I32.numBits
+theorem I32.size_def : I32.size = 2^I32.numBits := by with_unfolding_all rfl
+@[irreducible] def I64.size : Nat := 2^I64.numBits
+theorem I64.size_def : I64.size = 2^I64.numBits := by with_unfolding_all rfl
+@[irreducible] def I128.size : Nat := 2^I128.numBits
+theorem I128.size_def : I128.size = 2^I128.numBits := by with_unfolding_all rfl
+@[irreducible] def Isize.size : Nat := 2^Isize.numBits
+theorem Isize.size_def : Isize.size = 2^Isize.numBits := by with_unfolding_all rfl
 
 /-! ## "Reduced" Constants -/
 /-! ### Size -/

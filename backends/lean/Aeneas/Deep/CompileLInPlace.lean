@@ -5373,7 +5373,7 @@ theorem loop_runO {Γ : List (Ty N)} {α β : Ty N} {Δ : List (Ty N)} {st st₁
       (fun m ws => RepF (W₀.instW R C) fr m lb β r ws ∧
         OutW (OwnBlock (own.unread ctx live) s₀) (top s₀.mem) m lb ws (cfBreak la.size ob)))
     ?_ x r hloop
-  intro loopU' ihl x r hstep
+  intro loopU' _ ihl x r hstep  -- `_`: the approximation hypothesis (Lean 4.38)
   obtain ⟨cfv, hbody, hmatch⟩ := Option.bind_eq_some_iff.mp hstep
   obtain ⟨NB, hB'⟩ := hB.2 _ cfv hbody
   -- the locals below the loop locals, past the body

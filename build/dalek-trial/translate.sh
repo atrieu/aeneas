@@ -73,7 +73,9 @@ echo "=== charon ==="
     -- --locked --no-default-features --features alloc,zeroize \
     -Zjson-target-spec -Zbuild-std=core,alloc)
 echo "=== aeneas ==="
-time "$AENEAS" -backend lean -split-files -emit-json -deep -namespace Curve25519Dalek \
+# -max-recdepth: under Lean 4.38 the basepoint tables (`Array.make`, `by simp` over the huge terms)
+# exceed the default 2048 of the generated `set_option maxRecDepth`
+time "$AENEAS" -backend lean -split-files -emit-json -deep -namespace Curve25519Dalek -max-recdepth 1000000 \
     -dest . -subdir Curve25519Dalek .llbc/curve25519_dalek.llbc
 # The external declarations are in ForHumans/Specs/External/ (their specs in Proofs/External/),
 # not in the {Types,Funs}External modules Aeneas imports.

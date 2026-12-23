@@ -1618,7 +1618,8 @@ let extract_closed_world (ctx : extraction_ctx) (fmt : F.formatter) : unit =
            are inlined (see [Translate.export_global]) *)
         let is_anon_const =
           match
-            GlobalDeclId.Map.find_opt id ctx.trans_ctx.crate.global_decls
+            Charon.GAstUtils.GlobalDecls.find_opt id
+              ctx.trans_ctx.crate.global_decls
           with
           | Some g -> LlbcAstUtils.global_decl_is_anon_const g
           | None -> false

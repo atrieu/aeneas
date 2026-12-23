@@ -166,18 +166,31 @@ set_option maxRecDepth 10000
 inductive TypeName where
   | core_panicking_AssertKind
   | core_fmt_Arguments
+  | core_fmt_Formatter
+  | core_result_Result
+  | core_fmt_Error
   deriving Repr, DecidableEq
 
 instance : Aeneas.Deep.TypeNames TypeName where
   denote
     | TypeName.core_panicking_AssertKind, _ => core.panicking.AssertKind
     | TypeName.core_fmt_Arguments, _ => core.fmt.Arguments
+    | TypeName.core_fmt_Formatter, _ => core.fmt.Formatter
+    | TypeName.core_result_Result, ρ => core.result.Result
+      (Aeneas.Deep.tyAt ρ.types 0) (Aeneas.Deep.tyAt ρ.types 1)
+    | TypeName.core_fmt_Error, _ => core.fmt.Error
   variants
     | TypeName.core_panicking_AssertKind => []
     | TypeName.core_fmt_Arguments => []
+    | TypeName.core_fmt_Formatter => []
+    | TypeName.core_result_Result => []
+    | TypeName.core_fmt_Error => []
   elim?
     | TypeName.core_panicking_AssertKind, _ => none
     | TypeName.core_fmt_Arguments, _ => none
+    | TypeName.core_fmt_Formatter, _ => none
+    | TypeName.core_result_Result, _ => none
+    | TypeName.core_fmt_Error, _ => none
 
 
 /-- The functions of the crate -/

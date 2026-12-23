@@ -216,6 +216,22 @@ elab "dspec_induction" func:ident : tactic => do
 
   let [g_admissible, g_main] ← goal.apply fi_app | throwError "this shouldn't happen 1"
 
+  -- Since Lean 4.38 the step case of `fixpoint_induct` also assumes the approximant below the
+  -- fixpoint (`∀ f', f' ⊑ f → motive f' → motive (body f')`); the scripts on this tactic
+  -- introduce `f'` and the induction hypothesis only, so that hypothesis is dropped here.
+  let g_main ← do
+    let ty ← g_main.getType
+    match ty with
+    | .forallE _ _ (.forallE _ hty _ _) _ =>
+      if hty.isAppOf ``Lean.Order.PartialOrder.rel then
+        let (f, g) ← g_main.intro1P
+        let (h, g) ← g.intro1P
+        let g ← g.clear h
+        let (_, g) ← g.revert #[f]
+        pure g
+      else pure g_main
+    | _ => pure g_main
+
   -- Prove the admissibility condition
   let _ ← withTransparency .default <| do -- using a more restricted reducibility doesn't work on some tests below
     let onError {α} : TacticM α := throwError "failed to prove admissibility condition"

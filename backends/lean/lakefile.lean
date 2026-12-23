@@ -3,13 +3,15 @@ open Lake DSL
 
 -- Important: mathlib imports std4 and quote4: we mustn't add a `require std4` line
 require mathlib from git
-  "https://github.com/leanprover-community/mathlib4.git" @ "v4.36.0"
+  "https://github.com/leanprover-community/mathlib4.git" @ "v4.38.0-rc2"
 
 package «aeneas» where
   preferReleaseBuild := true
   buildArchive := s!"lean-build-aeneas-{System.Platform.target}.tar.gz"
   -- Models of the Rust standard library mirror Rust paths (e.g. `core.clone.Clone.clone`)
-  leanOptions := #[⟨`weak.linter.dupNamespace, false⟩]
+  -- `native_decide` (the checks of the deep compilers' drivers, some tests) asserts what the
+  -- compiled code computes as an axiom; Lean 4.38 requires opting in
+  leanOptions := #[⟨`weak.linter.dupNamespace, false⟩, ⟨`trustEvalAsAxioms, true⟩]
 
 @[default_target] lean_lib «Aeneas» {}
 
